@@ -58,13 +58,10 @@
   ]
   const sectionName: Record<string, string> = Object.fromEntries(SETTINGS.slice(0, 6).map(([k, s]) => [s, k]))
 
-  // names a page had before, so a search with an old name still finds it
+  // names a page had before when no dedicated tab entry already carries them
   const FORMER: Record<string, string> = {
-    usage: 'günlük daily dağılım breakdown projeler projects',
-    efficiency: 'öneriler tips önbellek cache bağlam context deneyler experiments önce sonra before after',
     sessions: 'oturumlar sessions',
-    share: 'özet kartları summary cards pdf rapor report dışa aktar export csv json',
-    widget: 'widget menü çubuğu menu bar tepsi tray görev çubuğu taskbar',
+    widget: 'widget',
   }
 
   const projectName = (s: SessionRow) => (s.hidden ? `${t('projects.hidden')}${s.project_id !== null ? ` #${s.project_id}` : ''}` : s.project || t('projects.noProject'))
@@ -269,9 +266,11 @@
     active = 0
   })
 
+  let picked = false
   $effect(() => {
     if (!open) return
-    // however the palette closes, focus goes back to where it was
+    picked = false
+    // dismissing returns focus to where it was; picking a destination lets the target take focus
     const back = document.activeElement as HTMLElement | null
     query = ''
     active = 0
@@ -285,7 +284,7 @@
     ]
     return () => {
       stop.forEach((f) => f())
-      back?.focus()
+      if (!picked) back?.focus()
     }
   })
 
@@ -295,6 +294,7 @@
 
   function choose(i: Item | undefined) {
     if (!i) return
+    picked = true
     open = false
     i.run()
   }

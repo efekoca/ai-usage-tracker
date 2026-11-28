@@ -201,7 +201,8 @@
   }
   .who {
     display: flex;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 4px 8px;
     align-items: center;
   }
   .prov {
@@ -213,6 +214,7 @@
     color: var(--ink-2);
     text-transform: uppercase;
     letter-spacing: 0.04em;
+    white-space: nowrap;
   }
   .pill {
     font-size: 11px;
@@ -261,6 +263,7 @@
   .when {
     font-size: 12px;
     color: var(--ink-3);
+    white-space: nowrap;
   }
   .spacer {
     flex: 1;

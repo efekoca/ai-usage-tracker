@@ -98,46 +98,63 @@ export function navigate(target: string, { from = false } = {}) {
     back.top = pageEl()?.scrollTop ?? 0
   }
   app.view = view as View
+  const done = () => {
+    if (from) focusHeading()
+  }
   // the Limits page opens on its limits; a part lives on one of its tabs ("plans-budget" on "plans", and "plans" is that tab's first card)
   if (view === 'limits') {
     const tab = part?.split('-')[0] ?? 'current'
     app.limitsTab = tab === 'history' || tab === 'plans' ? tab : 'current'
-    if (!part || part === 'current' || part === 'history') return
+    if (!part || part === 'current' || part === 'history') return done()
   }
   if (view === 'usage') {
     const tab = part?.split('-')[0] ?? 'time'
     app.usageTab = tab === 'models' || tab === 'projects' ? tab : 'time'
-    if (!part || part === 'time' || part === 'models' || part === 'projects') return
+    if (!part || part === 'time' || part === 'models' || part === 'projects') return done()
   }
   if (view === 'efficiency') {
     const tab = part?.split('-')[0] ?? 'tips'
     app.efficiencyTab = tab === 'cache' || tab === 'context' || tab === 'experiments' ? tab : 'tips'
-    if (!part || part === 'tips' || part === 'cache' || part === 'context' || part === 'experiments') return
+    if (!part || part === 'tips' || part === 'cache' || part === 'context' || part === 'experiments') return done()
   }
   if (view === 'sessions') {
     const tab = part?.split('-')[0] ?? 'list'
     app.sessionsTab = tab === 'turns' ? 'turns' : 'list'
-    if (!part || part === 'list' || part === 'turns') return
+    if (!part || part === 'list' || part === 'turns') return done()
   }
   if (view === 'share') {
     const tab = part?.split('-')[0] ?? 'cards'
     app.shareTab = tab === 'pdf' || tab === 'export' ? tab : 'cards'
-    if (!part || part === 'cards' || part === 'pdf' || part === 'export') return
+    if (!part || part === 'cards' || part === 'pdf' || part === 'export') return done()
   }
   if (view === 'settings') {
     const head = part?.split('-')[0] ?? 'general'
     app.settingsTab = SETTINGS_TABS[head] ?? 'general'
-    if (!part || part === app.settingsTab) return
+    if (!part || part === app.settingsTab) return done()
   }
   if (view === 'widget') {
     const tab = part?.split('-')[0] ?? 'widget'
     app.widgetTab = tab === 'menubar' ? 'menubar' : 'widget'
     if (part === 'hotkey') reveal('widget-hotkey')
-    else if (!part || part === 'widget' || part === 'menubar') return
+    else if (!part || part === 'widget' || part === 'menubar') return done()
     else reveal(`${view}-${part}`)
     return
   }
   if (part) reveal(`${view}-${part}`)
+  else done()
+}
+
+function focusHeading() {
+  tick().then(() => {
+    if (typeof requestAnimationFrame !== 'function' || typeof document === 'undefined') return
+    requestAnimationFrame(() => {
+      if (typeof document === 'undefined') return
+      const h = document.querySelector<HTMLElement>('.content h1')
+      if (!h) return
+      if (!h.hasAttribute('tabindex')) h.tabIndex = -1
+      h.focus({ preventScroll: true })
+    })
+  })
 }
 
 /** A page's name: outside macOS the combined surface page is named after the taskbar. */
