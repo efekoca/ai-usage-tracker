@@ -121,12 +121,10 @@ describe('the Settings page', () => {
     expect(t.querySelector('#settings-notify')).not.toBeNull()
   })
 
-  it('shows the active export scope and full-archive backup note in Privacy and data', async () => {
+  it('shows the full-archive backup note in Privacy and data', async () => {
     navigate('settings:data')
     const t = await render()
     const text = t.querySelector('#settings-data')?.textContent ?? ''
-    expect(text).toContain('7 days')
-    expect(text).toContain('Codex')
     expect(text).toContain('independent of period and filters')
   })
 })

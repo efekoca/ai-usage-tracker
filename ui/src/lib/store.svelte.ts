@@ -3,12 +3,13 @@ import { api, on, type Account, type AppInfo, type Filter, type LimitView, type 
 import { i18n, localDate, named, resolveLang, t } from './i18n.svelte'
 import { scrollPageBack, scrollPageTo } from './scroll'
 
-const VIEWS = ['overview', 'limits', 'usage', 'sessions', 'efficiency', 'cards', 'automations', 'sources', 'widget', 'settings'] as const
+const VIEWS = ['overview', 'limits', 'usage', 'sessions', 'efficiency', 'share', 'automations', 'sources', 'widget', 'settings'] as const
 export type View = (typeof VIEWS)[number]
 export type LimitsTab = 'current' | 'history' | 'plans'
 export type UsageTab = 'time' | 'models' | 'projects'
 export type EfficiencyTab = 'tips' | 'cache' | 'context' | 'experiments'
 export type SessionsTab = 'list' | 'turns'
+export type ShareTab = 'cards' | 'pdf' | 'export'
 export type WidgetTab = 'widget' | 'menubar'
 export type SettingsTab = 'general' | 'appearance' | 'notify' | 'pricing' | 'data' | 'about'
 
@@ -31,6 +32,7 @@ export const app = $state({
   usageTab: 'time' as UsageTab,
   efficiencyTab: 'tips' as EfficiencyTab,
   sessionsTab: 'list' as SessionsTab,
+  shareTab: 'cards' as ShareTab,
   widgetTab: 'widget' as WidgetTab,
   settingsTab: 'general' as SettingsTab,
   /** A session the Sessions page opens once it loads (`tool` + `session_id`), set from the command palette. */
@@ -77,14 +79,18 @@ const VIEW_ALIASES: Record<string, [View, string?]> = {
   context: ['efficiency', 'context'],
   experiments: ['efficiency', 'experiments'],
   turns: ['sessions', 'turns'],
+  cards: ['share', 'cards'],
+  report: ['share', 'pdf'],
+  export: ['share', 'export'],
   menubar: ['widget', 'menubar'],
 }
 
 export function navigate(target: string, { from = false } = {}) {
   const [rawView, rawPart] = target.split(':')
   const alias = VIEW_ALIASES[rawView]
-  const view = rawView === 'settings' && (rawPart === 'widget' || rawPart === 'hotkey') ? 'widget' : (alias?.[0] ?? rawView)
-  const part = rawPart ?? alias?.[1]
+  const settingsShare = rawView === 'settings' && rawPart === 'report'
+  const view = settingsShare ? 'share' : rawView === 'settings' && (rawPart === 'widget' || rawPart === 'hotkey') ? 'widget' : (alias?.[0] ?? rawView)
+  const part = settingsShare ? 'pdf' : (rawPart ?? alias?.[1])
   if (!(VIEWS as readonly string[]).includes(view)) return
   if (!from) back.view = null
   else if (view !== app.view) {
@@ -112,6 +118,11 @@ export function navigate(target: string, { from = false } = {}) {
     const tab = part?.split('-')[0] ?? 'list'
     app.sessionsTab = tab === 'turns' ? 'turns' : 'list'
     if (!part || part === 'list' || part === 'turns') return
+  }
+  if (view === 'share') {
+    const tab = part?.split('-')[0] ?? 'cards'
+    app.shareTab = tab === 'pdf' || tab === 'export' ? tab : 'cards'
+    if (!part || part === 'cards' || part === 'pdf' || part === 'export') return
   }
   if (view === 'settings') {
     const head = part?.split('-')[0] ?? 'general'

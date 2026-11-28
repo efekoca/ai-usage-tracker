@@ -15,7 +15,7 @@
   import Efficiency from './views/Efficiency.svelte'
   import WidgetBar from './views/WidgetBar.svelte'
   import Sessions from './views/Sessions.svelte'
-  import Cards from './views/Cards.svelte'
+  import Share from './views/Share.svelte'
   import CommandPalette from './components/CommandPalette.svelte'
   import RefreshConsent from './components/RefreshConsent.svelte'
   import { NAV } from './lib/nav'
@@ -205,7 +205,7 @@
         {:else if app.view === 'settings'}<SettingsView />
         {:else if app.view === 'sessions'}<Sessions />
         {:else if app.view === 'widget'}<WidgetBar />
-        {:else if app.view === 'cards'}<Cards />
+        {:else if app.view === 'share'}<Share />
         {/if}
       </div>
     </main>
