@@ -229,7 +229,7 @@
             {#if topTip.share}<span class="subtle small">{t('tips.share', { pct: topTip.share })}</span>{/if}
           </span>
         {/if}
-        <button class="btn ghost small" onclick={() => navigate('tips', { from: true })}>
+        <button class="btn ghost small" onclick={() => navigate('efficiency:tips', { from: true })}>
           {t('overview.seeTips')}<Icon name="chevron" size={13} />
         </button>
       </div>

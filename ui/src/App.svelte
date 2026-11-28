@@ -12,13 +12,11 @@
   import Sources from './views/Sources.svelte'
   import Automations from './views/Automations.svelte'
   import SettingsView from './views/Settings.svelte'
-  import Cache from './views/Cache.svelte'
+  import Efficiency from './views/Efficiency.svelte'
   import WidgetStudio from './views/WidgetStudio.svelte'
   import MenuBar from './views/MenuBar.svelte'
   import Sessions from './views/Sessions.svelte'
-  import Context from './views/Context.svelte'
-  import Tips from './views/Tips.svelte'
-import Cards from './views/Cards.svelte'
+  import Cards from './views/Cards.svelte'
   import CommandPalette from './components/CommandPalette.svelte'
   import RefreshConsent from './components/RefreshConsent.svelte'
   import { NAV } from './lib/nav'
@@ -63,7 +61,9 @@ import Cards from './views/Cards.svelte'
   })
 
   const nav = NAV
-  const withToolbar: View[] = ['overview', 'usage', 'tips', 'sessions', 'cache', 'context']
+  const withToolbar: View[] = ['overview', 'usage', 'efficiency', 'sessions']
+  // Before and after compares its own date ranges instead of the shared toolbar period
+  const showToolbar = $derived(withToolbar.includes(app.view) && !(app.view === 'efficiency' && app.efficiencyTab === 'experiments'))
 
   // dismissed for this run only (not persisted)
   let updateDismissed = $state('')
@@ -156,7 +156,7 @@ import Cards from './views/Cards.svelte'
       {/if}
     </nav>
     <main class="content">
-      {#if withToolbar.includes(app.view)}
+      {#if showToolbar}
         <Toolbar />
       {/if}
       {#if back.view && back.view !== app.view}
@@ -164,7 +164,7 @@ import Cards from './views/Cards.svelte'
           <button class="btn ghost small" onclick={goBack}><Icon name="chevron" size={13} />{t('nav.back', { page: navLabel(back.view) })}</button>
         </div>
       {/if}
-      <div class="page" class:titled={!withToolbar.includes(app.view)} bind:this={page} aria-busy={app.loading}>
+      <div class="page" class:titled={!showToolbar} bind:this={page} aria-busy={app.loading}>
         {#if app.error}
           <div class="banner error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: app.error })}</div>
         {/if}
@@ -199,14 +199,12 @@ import Cards from './views/Cards.svelte'
         {/if}
         {#if app.view === 'overview'}<Overview />
         {:else if app.view === 'usage'}<Usage />
-        {:else if app.view === 'tips'}<Tips />
+        {:else if app.view === 'efficiency'}<Efficiency />
         {:else if app.view === 'limits'}<Limits />
         {:else if app.view === 'automations'}<Automations />
         {:else if app.view === 'sources'}<Sources />
         {:else if app.view === 'settings'}<SettingsView />
-        {:else if app.view === 'cache'}<Cache />
         {:else if app.view === 'sessions'}<Sessions />
-        {:else if app.view === 'context'}<Context />
         {:else if app.view === 'widget'}<WidgetStudio />
         {:else if app.view === 'menubar'}<MenuBar />
         {:else if app.view === 'cards'}<Cards />

@@ -171,13 +171,13 @@ describe('the Live caches list', () => {
     const full = await render([cache({ project: 'notes' })], true)
     expect(full.target.querySelector('.strip-item .cname')?.textContent).toBe('notes')
     full.target.querySelector<HTMLButtonElement>('button.strip')!.click()
-    expect(app.view).toBe('cache')
+    expect([app.view, app.efficiencyTab]).toEqual(['efficiency', 'cache'])
 
     app.view = 'overview'
     const empty = await render([], true)
     expect(empty.target.querySelector('.strip-item')).toBeNull()
     expect(empty.target.querySelector('.strip-open')?.textContent).toBe('Open cache')
     empty.target.querySelector<HTMLButtonElement>('button.strip')!.click()
-    expect(app.view).toBe('cache')
+    expect([app.view, app.efficiencyTab]).toEqual(['efficiency', 'cache'])
   })
 })

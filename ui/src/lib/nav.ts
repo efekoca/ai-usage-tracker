@@ -7,9 +7,7 @@ export const NAV: { section: string; items: { id: View; icon: string }[] }[] = [
     { id: 'limits', icon: 'limits' },
     { id: 'usage', icon: 'chart' },
     { id: 'sessions', icon: 'sessions' },
-    { id: 'tips', icon: 'tips' },
-    { id: 'cache', icon: 'cache' },
-    { id: 'context', icon: 'context' },
+    { id: 'efficiency', icon: 'tips' },
     { id: 'cards', icon: 'share' },
   ] },
   { section: 'nav.section.manage', items: [

@@ -171,7 +171,7 @@
 </script>
 
 {#if strip}
-  <button class="card strip" onclick={() => navigate('cache', { from: true })}>
+  <button class="card strip" onclick={() => navigate('efficiency:cache', { from: true })}>
     <Icon name="cache" size={15} />
     {#if app.settings?.cache_timer && live.length}
       <span class="strip-items">
