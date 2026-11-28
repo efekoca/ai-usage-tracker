@@ -1,0 +1,69 @@
+// @vitest-environment happy-dom
+import { flushSync, mount, unmount } from 'svelte'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SessionRow, Sessions as SessionsReport, Turns as TurnsReport } from '../lib/api'
+
+const mocks = vi.hoisted(() => ({
+  sessions: vi.fn(),
+  turnCosts: vi.fn(),
+}))
+vi.mock('../lib/api', () => ({ api: mocks, on: () => Promise.resolve(() => {}) }))
+
+const { app } = await import('../lib/store.svelte')
+const { default: SessionsView } = await import('./Sessions.svelte')
+
+const now = Date.now()
+const row: SessionRow = {
+  tool: 'claude_code',
+  client: 'cli',
+  session_id: 's1',
+  project_id: 1,
+  project: 'notes',
+  hidden: false,
+  started_ms: now - 600_000,
+  ended_ms: now - 60_000,
+  max_context: 40_000,
+  avg_context: 20_000,
+  totals: { events: 4, tokens: { input: 1000, output: 500, cache_read: 9000, cache_write: 1000, cache_write_1h: 0, reasoning: 0 }, total_tokens: 11_500, cost: { input: 0.1, output: 0.2, cache_read: 0.1, cache_write: 0.2, web_search: 0 }, cost_usd: 0.6, unpriced_events: 0, unpriced_tokens: 0, cache_read_with_writes: 9000, cache_write_with_reads: 1000, cache_savings_usd: 0.5 },
+  models: [{ model: 'claude-sonnet-4-5', events: 4, total_tokens: 11_500, cost_usd: 0.6, unpriced: false }],
+} as unknown as SessionRow
+
+let done: (() => void)[] = []
+beforeEach(() => {
+  app.view = 'sessions'
+  app.sessionsTab = 'list'
+  app.openSession = null
+  mocks.sessions.mockResolvedValue({ sessions: [row], events_without_session: 0 } satisfies SessionsReport)
+  mocks.turnCosts.mockResolvedValue({ turns: [], tracked: false, requests_outside: 0 } satisfies TurnsReport)
+})
+afterEach(() => {
+  done.forEach((d) => d())
+  done = []
+  vi.clearAllMocks()
+})
+
+const settle = async () => {
+  for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0))
+  flushSync()
+}
+
+describe('the Sessions page', () => {
+  it('defaults to the sessions list and puts turns in their own tab', async () => {
+    const target = document.body.appendChild(document.createElement('div'))
+    const c = mount(SessionsView, { target })
+    done.push(() => {
+      unmount(c)
+      target.remove()
+    })
+    await settle()
+
+    const tabs = [...target.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+    expect(tabs.map((b) => b.textContent?.trim())).toEqual(['List', 'Turns'])
+    expect(target.querySelector('.table-card')?.textContent).toContain('notes')
+
+    tabs[1].click()
+    await settle()
+    expect(app.sessionsTab).toBe('turns')
+    expect(target.textContent).toContain('No turn began in this period.')
+  })
+})

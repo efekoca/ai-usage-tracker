@@ -6,6 +6,7 @@
   import { rowToggles, scrollPageTo } from '../lib/scroll'
   import StatTile from '../components/StatTile.svelte'
   import Icon from '../components/Icon.svelte'
+  import Segmented from '../components/Segmented.svelte'
   import SessionTimeline from '../components/SessionTimeline.svelte'
   import Turns from '../components/Turns.svelte'
 
@@ -69,9 +70,9 @@
     if (!key || !data) return
     const s = data.sessions.find((x) => x.tool + x.session_id === key)
     if (s) {
+      app.sessionsTab = 'list'
       query = s.session_id
       open = key
-      // the list lies below the turns, out of view on a short window
       void tick().then(() => requestAnimationFrame(() => scrollPageTo(() => list)))
     }
     app.openSession = null
@@ -121,25 +122,39 @@
   ]
 </script>
 
-{#if failed}
-  <div class="banner error"><Icon name="warning" size={16} />{t('common.error', { e: failed })}</div>
-{:else if !data}
-  <p class="muted">{t('common.loading')}</p>
-{:else}
-  <section class="tiles card">
-    <StatTile hero label={t('sessions.count')} value={fmtInt(summary.n)} />
-    <StatTile label={t('sessions.avgDuration')} hint={t('sessions.durationHelp')} value={summary.n ? fmtSpan(summary.avgDuration) : '—'} />
-    <StatTile label={t('sessions.avgCost')} hint={t('metric.apiEq.help')} value={summary.n ? fmtMoney(summary.avgCost) : '—'} />
-    <StatTile label={t('sessions.maxContext')} value={summary.n ? fmtCompact(summary.maxContext) : '—'}>
-      {#if summary.costliest}
-        <span class="subtle">{t('sessions.costliest')}: {fmtMoney(summary.costliest.totals.cost_usd)}</span>
-      {/if}
-    </StatTile>
-  </section>
+<header class="bar">
+  <h1>{t('nav.sessions')}</h1>
+  <Segmented
+    tabs
+    label={t('nav.sessions')}
+    bind:value={app.sessionsTab}
+    options={[
+      { value: 'list', label: t('sessions.tab.list') },
+      { value: 'turns', label: t('sessions.tab.turns') },
+    ]}
+  />
+</header>
 
-  <Turns />
+<div role="tabpanel">
+  {#if app.sessionsTab === 'turns'}
+    <Turns always />
+  {:else if failed}
+    <div class="banner error"><Icon name="warning" size={16} />{t('common.error', { e: failed })}</div>
+  {:else if !data}
+    <p class="muted">{t('common.loading')}</p>
+  {:else}
+    <section class="tiles card">
+      <StatTile hero label={t('sessions.count')} value={fmtInt(summary.n)} />
+      <StatTile label={t('sessions.avgDuration')} hint={t('sessions.durationHelp')} value={summary.n ? fmtSpan(summary.avgDuration) : '—'} />
+      <StatTile label={t('sessions.avgCost')} hint={t('metric.apiEq.help')} value={summary.n ? fmtMoney(summary.avgCost) : '—'} />
+      <StatTile label={t('sessions.maxContext')} value={summary.n ? fmtCompact(summary.maxContext) : '—'}>
+        {#if summary.costliest}
+          <span class="subtle">{t('sessions.costliest')}: {fmtMoney(summary.costliest.totals.cost_usd)}</span>
+        {/if}
+      </StatTile>
+    </section>
 
-  <section class="card table-card" bind:this={list}>
+    <section class="card table-card" bind:this={list}>
     <div class="head">
       <h2>{t('sessions.list')}</h2>
       <span class="spacer"></span>
@@ -256,9 +271,18 @@
       {#if data.events_without_session > 0}{t('sessions.withoutId', { n: fmtInt(data.events_without_session) })}{/if}
     </p>
   </section>
-{/if}
+  {/if}
+</div>
 
 <style>
+  .bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 16px;
+  }
   .tiles {
     display: grid;
     grid-template-columns: 1.4fr 1fr 1fr 1fr;

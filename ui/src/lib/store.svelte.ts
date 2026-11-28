@@ -8,6 +8,7 @@ export type View = (typeof VIEWS)[number]
 export type LimitsTab = 'current' | 'history' | 'plans'
 export type UsageTab = 'time' | 'models' | 'projects'
 export type EfficiencyTab = 'tips' | 'cache' | 'context' | 'experiments'
+export type SessionsTab = 'list' | 'turns'
 export type SettingsTab = 'general' | 'appearance' | 'notify' | 'pricing' | 'data' | 'about'
 
 export const app = $state({
@@ -28,6 +29,7 @@ export const app = $state({
   limitsTab: 'current' as LimitsTab,
   usageTab: 'time' as UsageTab,
   efficiencyTab: 'tips' as EfficiencyTab,
+  sessionsTab: 'list' as SessionsTab,
   settingsTab: 'general' as SettingsTab,
   /** A session the Sessions page opens once it loads (`tool` + `session_id`), set from the command palette. */
   openSession: null as string | null,
@@ -72,6 +74,7 @@ const VIEW_ALIASES: Record<string, [View, string?]> = {
   cache: ['efficiency', 'cache'],
   context: ['efficiency', 'context'],
   experiments: ['efficiency', 'experiments'],
+  turns: ['sessions', 'turns'],
 }
 
 export function navigate(target: string, { from = false } = {}) {
@@ -101,6 +104,11 @@ export function navigate(target: string, { from = false } = {}) {
     const tab = part?.split('-')[0] ?? 'tips'
     app.efficiencyTab = tab === 'cache' || tab === 'context' || tab === 'experiments' ? tab : 'tips'
     if (!part || part === 'tips' || part === 'cache' || part === 'context' || part === 'experiments') return
+  }
+  if (view === 'sessions') {
+    const tab = part?.split('-')[0] ?? 'list'
+    app.sessionsTab = tab === 'turns' ? 'turns' : 'list'
+    if (!part || part === 'list' || part === 'turns') return
   }
   if (view === 'settings') {
     const head = part?.split('-')[0] ?? 'general'

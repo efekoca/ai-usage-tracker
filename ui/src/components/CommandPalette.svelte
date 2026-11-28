@@ -93,6 +93,8 @@
       const label = t(key)
       out.push({ id: `page:efficiency:${tab}`, group: 'pages', label, detail: t('nav.efficiency'), icon, keys: `${label} ${t('nav.efficiency')} ${former}`, run: () => go('efficiency', tab) })
     }
+    const turnsLabel = t('sessions.tab.turns')
+    out.push({ id: 'page:sessions:turns', group: 'pages', label: turnsLabel, detail: t('nav.sessions'), icon: 'sessions', keys: `${turnsLabel} ${t('nav.sessions')} turlar turns`, run: () => go('sessions', 'turns') })
     const autostart = app.info && app.info.platform !== 'windows' ? 'settings.autostart.mac' : 'settings.autostart'
     // only rows the Settings page shows now
     const absent = new Set([
