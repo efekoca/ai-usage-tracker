@@ -257,7 +257,7 @@ fn skip_mistyped<T>(row: rusqlite::Result<T>, out: &mut ParseOutput, what: &str)
     match row {
         Ok(r) => Ok(Some(r)),
         Err(e @ (rusqlite::Error::InvalidColumnType(..) | rusqlite::Error::FromSqlConversionFailure(..) | rusqlite::Error::IntegralValueOutOfRange(..))) => {
-            out.warn(format!("{what}: {e}"));
+            out.warn(format!("antigravity_row_type:{what}: {e}"));
             Ok(None)
         }
         Err(e) => Err(e),
@@ -310,7 +310,7 @@ fn read(path: &Path) -> Result<ParseOutput, Box<dyn std::error::Error + Send + S
     let snap = Snapshot::open(path)?;
     let conn = snap.conn();
     if !has_table(conn, "gen_metadata") || !has_table(conn, "steps") {
-        out.warn("not an Antigravity conversation database");
+        out.warn("not_antigravity_db");
         return Ok(out);
     }
 
@@ -365,14 +365,14 @@ fn read(path: &Path) -> Result<ParseOutput, Box<dyn std::error::Error + Send + S
         let Some(g) = data.as_deref().and_then(|d| msg(d, 1)) else { continue };
         let Some(usage) = msg(g, 4) else { continue };
         let Some(tokens) = usage_tokens(usage) else {
-            out.warn(format!("generation {idx}: implausible token count"));
+            out.warn(format!("antigravity_implausible_tokens:{idx}"));
             continue;
         };
         if tokens.total() == 0 {
             continue;
         }
         let Some(model) = text(g, 19) else {
-            out.warn(format!("generation {idx}: no model id"));
+            out.warn(format!("antigravity_no_model:{idx}"));
             continue;
         };
         let last_step = msgs(g, 20)
@@ -382,12 +382,12 @@ fn read(path: &Path) -> Result<ParseOutput, Box<dyn std::error::Error + Send + S
         let step_ts = |i: i64| steps.get(&i).and_then(|s| s.ts_ms);
         let ts_ms = last_step.and_then(|l| l.checked_add(1).and_then(step_ts).or_else(|| step_ts(l))).or(created_ms);
         let Some(ts_ms) = ts_ms else {
-            out.warn(format!("generation {idx}: no timestamp"));
+            out.warn(format!("antigravity_no_timestamp:{idx}"));
             continue;
         };
         let calls: Vec<&[u8]> = msgs(g, 17).filter_map(|c| msg(c, 2)).collect();
         if calls.iter().any(|c| usage_tokens(c).is_none()) {
-            out.warn(format!("generation {idx}: implausible token count"));
+            out.warn(format!("antigravity_implausible_tokens:{idx}"));
             continue;
         }
         // every count is below MAX_COUNT here, so these sums cannot overflow

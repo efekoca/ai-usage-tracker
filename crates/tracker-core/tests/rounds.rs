@@ -78,7 +78,7 @@ fn damaged_lines_are_all_counted_but_only_a_sample_is_kept() {
     assert_eq!(read.warning_count, 1_000);
     assert_eq!(read.warnings.len(), tracker_core::sources::MAX_WARNING_DETAILS);
     let last_bad = lines[..999].iter().map(|l| l.len() + 1).sum::<usize>();
-    assert_eq!(read.warnings.last().unwrap(), &format!("invalid JSON at byte {last_bad}"), "the latest warning is kept");
+    assert_eq!(read.warnings.last().unwrap(), &format!("invalid_json_at:{last_bad}"), "the latest warning is kept");
     assert_eq!(totals(&store), (1, 1));
     let (count, last): (i64, String) =
         store.conn().query_row("SELECT warnings, last_warning FROM file_checkpoint", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();

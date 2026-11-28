@@ -154,8 +154,10 @@ export function goBack() {
 
 // a part that waits for its data is looked for again for a while
 function reveal(id: string, tries = 15) {
-  tick().then(() =>
+  tick().then(() => {
+    if (typeof requestAnimationFrame !== 'function' || typeof document === 'undefined') return
     requestAnimationFrame(() => {
+      if (typeof document === 'undefined') return
       const el = document.getElementById(id)
       if (!el) {
         if (tries > 0) setTimeout(() => reveal(id, tries - 1), 100)
@@ -169,8 +171,8 @@ function reveal(id: string, tries = 15) {
       if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
         el.animate([{ boxShadow: '0 0 0 2px var(--accent)' }, { boxShadow: '0 0 0 2px transparent' }], { duration: 1800, delay: 300, easing: 'ease-in' })
       }
-    }),
-  )
+    })
+  })
 }
 
 export function applyAppearance(s: Settings, info: AppInfo | null) {

@@ -103,7 +103,7 @@ fn ingests_exact_totals_without_double_counting() {
     assert_eq!(store.limit_count().unwrap(), 12);
 
     // the malformed line is reported, content-free
-    assert!(rep.warnings.iter().any(|(p, w)| p.ends_with("session-a.jsonl") && w.starts_with("invalid JSON at byte")));
+    assert!(rep.warnings.iter().any(|(p, w)| p.ends_with("session-a.jsonl") && w.starts_with("invalid_json_at:")));
 }
 
 #[test]
@@ -194,7 +194,7 @@ fn a_record_dated_ahead_of_the_clock_is_read_again_until_the_clock_reaches_it() 
     writeln!(f, "{}", line("msg_ahead", at(2))).unwrap();
     let rep = run(&mut store, &m.env);
     assert_eq!(rep.new_events(), 0);
-    assert!(rep.warnings.iter().any(|(_, w)| w.contains("ahead of the clock")), "{:?}", rep.warnings);
+    assert!(rep.warnings.iter().any(|(_, w)| w == "future_records"), "{:?}", rep.warnings);
     assert_eq!(run(&mut store, &m.env).files_read, 1, "the held line is read again");
 
     // a date far beyond any clock error is damage: dropped, and the file is not held for it
@@ -208,7 +208,7 @@ fn a_record_dated_ahead_of_the_clock_is_read_again_until_the_clock_reaches_it() 
     tracker_core::store::shift_clock_for_tests(3 * 86_400_000);
     let rep = run(&mut store, &m.env);
     assert_eq!(rep.new_events(), 1);
-    assert!(rep.warnings.iter().all(|(_, w)| !w.contains("ahead of the clock")), "{:?}", rep.warnings);
+    assert!(rep.warnings.iter().all(|(_, w)| w != "future_records"), "{:?}", rep.warnings);
     assert_eq!(run(&mut store, &m.env).files_read, 0);
     tracker_core::store::shift_clock_for_tests(0);
 }
@@ -285,7 +285,7 @@ fn a_compressed_rollout_damaged_partway_keeps_the_records_before_the_damage() {
     let mut store = Store::open_in_memory().unwrap();
     let rep = run(&mut store, &h.env);
     assert!(rep.errors.is_empty(), "{:?}", rep.errors);
-    assert!(rep.warnings.iter().any(|(_, w)| w.contains("damaged compressed data")), "{:?}", rep.warnings);
+    assert!(rep.warnings.iter().any(|(_, w)| w.starts_with("damaged_compressed:")), "{:?}", rep.warnings);
     assert_eq!(codex_rows(&store).len(), 1, "the request before the damage");
     assert_eq!(count(&store, "SELECT count(*) FROM limit_snapshot WHERE source = 'codex_rollout'"), 1);
     assert_eq!(run(&mut store, &h.env).files_read, 0, "not read again until it changes");
@@ -520,8 +520,8 @@ fn garbage_and_unknown_formats_warn_instead_of_failing() {
     let mut store = Store::open_in_memory().unwrap();
     let rep = run(&mut store, &m.env);
     assert!(rep.errors.is_empty());
-    assert!(rep.warnings.iter().any(|(_, w)| w.contains("unrecognised format")));
-    assert!(rep.warnings.iter().any(|(_, w)| w.contains("unknown plan-usage-history version")));
+    assert!(rep.warnings.iter().any(|(_, w)| w == "unrecognised_no_type"));
+    assert!(rep.warnings.iter().any(|(_, w)| w.starts_with("claude_plan_unknown_version:")));
     assert!(!store.files_with_warnings().unwrap().is_empty());
 }
 

@@ -140,7 +140,7 @@ pub fn parse_file(path: &Path, offset: u64, state: &Value, ctx: &ClaudeCtx) -> s
     for line in lines.by_ref() {
         out.lines_total += 1;
         let Some(v) = &line.value else {
-            out.warn(format!("invalid JSON at byte {}", line.offset));
+            out.warn(format!("invalid_json_at:{}", line.offset));
             continue;
         };
         if v.get("type").is_some() {
@@ -208,7 +208,7 @@ pub fn parse_file(path: &Path, offset: u64, state: &Value, ctx: &ClaudeCtx) -> s
         }
     }
     if out.lines_total >= 20 && typed == 0 {
-        out.warn("unrecognised format: no line has a `type` field");
+        out.warn("unrecognised_no_type");
     }
     out.warn_undated(undated);
     let from = prompts.len().saturating_sub(PROMPTS_KEPT);
@@ -702,7 +702,7 @@ mod tests {
         let out = parse_file(&p, 0, &Value::Null, &ClaudeCtx { client_override: None, source: "test" }).unwrap();
         assert_eq!((out.events.len(), out.limits.len()), (1, 0));
         assert_eq!(out.warning_count, 3);
-        assert_eq!(out.warnings, ["3 lines skipped: their time could not be read"]);
+        assert_eq!(out.warnings, ["undated_lines:3"]);
     }
 
     #[test]

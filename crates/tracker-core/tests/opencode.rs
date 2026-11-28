@@ -397,7 +397,7 @@ fn a_file_that_is_not_opencodes_database_is_reported_not_read() {
     let mut store = Store::open_in_memory().unwrap();
     let rep = run(&mut store, &db.env);
     assert!(rep.errors.is_empty());
-    assert!(rep.warnings.iter().any(|(_, w)| w.contains("not an OpenCode database")));
+    assert!(rep.warnings.iter().any(|(_, w)| w == "not_opencode_db"));
     assert!(events(&store).is_empty());
 }
 
@@ -418,7 +418,7 @@ fn rows_that_are_not_json_or_a_damaged_session_do_not_stop_the_rest() {
     let mut store = Store::open_in_memory().unwrap();
     let rep = run(&mut store, &db.env);
     assert!(rep.errors.is_empty(), "{:?}", rep.errors);
-    assert!(rep.warnings.iter().any(|(_, w)| w.contains("a session with unexpected fields")), "{:?}", rep.warnings);
+    assert!(rep.warnings.iter().any(|(_, w)| w == "opencode_session_fields"), "{:?}", rep.warnings);
     assert_eq!(events(&store).len(), 4);
 }
 
@@ -429,7 +429,7 @@ fn a_damaged_record_is_read_once_it_is_whole_again() {
     c.execute("INSERT INTO part VALUES('prt_cut', 'msg_001', ?1, ?2, ?2, '{\"type\":\"step-finish\",\"tokens\":{\"in')", params![MAIN, T0 + 1700]).unwrap();
     let mut store = Store::open_in_memory().unwrap();
     let rep = run(&mut store, &db.env);
-    assert!(rep.warnings.iter().any(|(_, w)| w.contains("damaged records")), "{:?}", rep.warnings);
+    assert!(rep.warnings.iter().any(|(_, w)| w.starts_with("opencode_damaged_records:")), "{:?}", rep.warnings);
     assert_eq!(events(&store).len(), 4);
     // the same row, whole now: no new row or message tells the session changed
     c.execute(
@@ -453,7 +453,7 @@ fn a_part_with_a_count_of_the_wrong_type_is_skipped_and_the_rest_is_read() {
     let mut store = Store::open_in_memory().unwrap();
     let rep = run(&mut store, &db.env);
     assert!(rep.errors.is_empty(), "{:?}", rep.errors);
-    assert!(rep.warnings.iter().any(|(_, w)| w.contains("unexpected fields")), "{:?}", rep.warnings);
+    assert!(rep.warnings.iter().any(|(_, w)| w.starts_with("opencode_part_fields:")), "{:?}", rep.warnings);
     assert_eq!(events(&store).len(), 4);
 }
 
@@ -468,7 +468,7 @@ fn an_invalid_field_repaired_in_place_is_read_again() {
     .unwrap();
     let mut store = Store::open_in_memory().unwrap();
     let first = run(&mut store, &db.env);
-    assert!(first.warnings.iter().any(|(_, w)| w.contains("unexpected fields")));
+    assert!(first.warnings.iter().any(|(_, w)| w.starts_with("opencode_part_fields:")));
     assert_eq!(events(&store).len(), 4);
     c.execute("UPDATE part SET data = json_set(data, '$.tokens.input', 10), time_updated = time_updated + 1 WHERE id = 'prt_repaired'", []).unwrap();
     let second = run(&mut store, &db.env);

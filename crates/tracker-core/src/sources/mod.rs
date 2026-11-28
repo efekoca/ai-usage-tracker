@@ -153,7 +153,7 @@ impl ParseOutput {
     /// says so, since a changed time format would otherwise lose usage without a sign.
     pub fn warn_undated(&mut self, lines: u64) {
         if lines > 0 {
-            self.warn(format!("{lines} lines skipped: their time could not be read"));
+            self.warn(format!("undated_lines:{lines}"));
             self.warning_count += lines as usize - 1;
         }
     }
@@ -208,7 +208,7 @@ impl JsonlReader {
     /// said so; call once the lines are read.
     pub fn warn_damage(&self, out: &mut ParseOutput) {
         if let Some(at) = self.damaged_at {
-            out.warn(format!("damaged compressed data after byte {at}: the rest of the file is not read"));
+            out.warn(format!("damaged_compressed:{at}"));
         }
     }
 
@@ -373,7 +373,7 @@ mod tests {
         assert_eq!(values, [Some(serde_json::json!({"a": 1})), Some(serde_json::json!({"b": 2}))]);
         let mut out = ParseOutput::default();
         r.warn_damage(&mut out);
-        assert_eq!(out.warnings, ["damaged compressed data after byte 16: the rest of the file is not read"]);
+        assert_eq!(out.warnings, ["damaged_compressed:16"]);
         assert_eq!(r.finish().unwrap(), 16);
     }
 

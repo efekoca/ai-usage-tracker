@@ -205,7 +205,7 @@ pub fn parse_file(path: &Path, offset: u64, state: &Value) -> std::io::Result<Pa
     for line in lines.by_ref() {
         out.lines_total += 1;
         let Some(v) = &line.value else {
-            out.warn(format!("invalid JSON at byte {}", line.offset));
+            out.warn(format!("invalid_json_at:{}", line.offset));
             continue;
         };
         let Some(kind) = str_at(v, "type") else { continue };
@@ -391,7 +391,7 @@ pub fn parse_file(path: &Path, offset: u64, state: &Value) -> std::io::Result<Pa
     }
     st.replaying = replay && stopped;
     if out.lines_total >= 20 && typed == 0 {
-        out.warn("unrecognised format: no line has a `type` field");
+        out.warn("unrecognised_no_type");
     }
     out.warn_undated(undated);
     lines.warn_damage(&mut out);
@@ -658,7 +658,7 @@ mod tests {
         std::fs::write(&p, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
         let out = parse_file(&p, 0, &Value::Null).unwrap();
         assert_eq!((out.events.len(), out.limits.len(), out.tool_calls.len()), (1, 0, 0));
-        assert_eq!((out.warning_count, out.warnings.as_slice()), (2, &["2 lines skipped: their time could not be read".to_owned()][..]));
+        assert_eq!((out.warning_count, out.warnings.as_slice()), (2, &["undated_lines:2".to_owned()][..]));
     }
 
     #[test]

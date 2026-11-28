@@ -144,62 +144,55 @@
         <div class="top">
           <div class="txt">
             <b>{t(`cap.${kind}.name`)}</b>
-            <span class="subtle small">{t(`cap.${kind}.what`)}</span>
+            <span class="status small">
+              {#if busy === kind}
+                <span class="spin" aria-hidden="true"></span> {t(missing(kind) ? `cap.${kind}.installing` : 'cap.working')}
+              {:else if kind === 'claude'}
+                {#if !st.claude_candidates_found}<span class="muted">{t('cap.claude.notInstalled')}</span>{@render installRow('claude')}
+                {:else if on && st.claude.last_error}<Icon name="warning" size={13} /> <span class="msg">{explain('claude', st.claude.last_error, false)}</span>
+                {:else if on}<Icon name="check" size={13} /> {t('cap.codex.ok', { t: ago(st.claude.last_ok_ms) })}
+                {:else}<span class="subtle">{t('common.off')}</span>{/if}
+              {:else if kind === 'codex'}
+                {#if !st.codex_candidates_found}<span class="muted">{t('cap.codex.notInstalled')}</span>{@render installRow('codex')}
+                {:else if on && st.codex.last_error}<Icon name="warning" size={13} /> <span class="msg">{explain('codex', st.codex.last_error, false)}</span>
+                {:else if on}<Icon name="check" size={13} /> {t('cap.codex.ok', { t: ago(st.codex.last_ok_ms) })}
+                {:else}<span class="subtle">{t('common.off')}</span>{/if}
+              {:else if kind === 'antigravity'}
+                {#if !st.antigravity_candidates_found}<span class="muted">{t('cap.antigravity.notInstalled')}</span>{@render installRow('antigravity')}
+                {:else if on && st.antigravity.last_error}<Icon name="warning" size={13} /> <span class="msg">{explain('antigravity', st.antigravity.last_error, false)}</span>
+                {:else if on}<Icon name="check" size={13} /> {t('cap.codex.ok', { t: ago(st.antigravity.last_ok_ms) })}
+                {:else}<span class="subtle">{t('common.off')}</span>{/if}
+              {:else if kind === 'statusline'}
+                {#if on}<Icon name="check" size={13} /> {t('cap.statusline.ok', { t: ago(st.statusline_last_ms) })}{#if st.statusline_chained}{' '}<span class="trail">{t('cap.statusline.chained')}</span>{/if}
+                {:else}<span class="subtle">{t('common.off')}</span>{/if}
+              {:else}
+                {#if on && st.otel_listening}<Icon name="check" size={13} /> {t('cap.otel.ok', { port: st.otel_port, n: fmtInt(st.otel_events), t: ago(st.otel_last_ms) })}
+                {:else if on || st.otel_error}<Icon name="warning" size={13} /> <span class="msg">{st.otel_error ? explain('otel', st.otel_error, false) : t('cap.otel.notListening')}</span>
+                {:else}<span class="subtle">{t('common.off')}</span>{/if}
+              {/if}
+            </span>
           </div>
           <Toggle checked={on} label={t(`cap.${kind}.name`)} disabled={busy !== null} onchange={(v) => toggle(kind, v)} />
         </div>
-        <dl>
-          <dt>{t('cap.changes')}</dt>
-          <dd>
-            {#if kind === 'codex' || kind === 'claude' || kind === 'antigravity'}{t(`cap.${kind}.changes`)}
-            {:else}{t(`cap.${kind}.changes`)} <code>{st.settings_file}</code>{/if}
-          </dd>
-          {#if kind === 'claude' || kind === 'codex' || kind === 'antigravity'}
-            <dt>{t('cap.interval')}</dt>
-            <dd>
-              {#key unsaved}
-                <Select label={listText([t(`cap.${kind}.name`), t('cap.interval')])} value={String(every(kind))} options={steps(kind)} onchange={(v) => setEvery(kind, Number(v))} />
-              {/key}
-              {#if kind === 'claude'}<span class="subtle small">{t('cap.claude.idle')}</span>{/if}
-              {#if everyError[kind]}<Icon name="warning" size={13} /> <span class="msg">{everyError[kind]}</span>{/if}
-            </dd>
-          {/if}
-          {#if kind === 'statusline' && on && app.settings}
-            <dt>{t('cap.statusline.cost')}</dt>
-            <dd class="cost">
-              <Toggle small checked={app.settings.statusline_cost} label={t('cap.statusline.cost')} onchange={(v) => saveSettings({ statusline_cost: v })} />
-              <span class="subtle small">{t('cap.statusline.cost.help')}</span>
-            </dd>
-          {/if}
-          <dt>{t('cap.status')}</dt>
-          <dd class="status">
-            {#if busy === kind}
-              <span class="spin" aria-hidden="true"></span> {t(missing(kind) ? `cap.${kind}.installing` : 'cap.working')}
-            {:else if kind === 'claude'}
-              {#if !st.claude_candidates_found}<span class="muted">{t('cap.claude.notInstalled')}</span>{@render installRow('claude')}
-              {:else if on && st.claude.last_error}<Icon name="warning" size={13} /> <span class="msg">{explain('claude', st.claude.last_error, false)}</span>
-              {:else if on}<Icon name="check" size={13} /> {t('cap.codex.ok', { t: ago(st.claude.last_ok_ms) })}
-              {:else}{t('common.off')}{/if}
-            {:else if kind === 'codex'}
-              {#if !st.codex_candidates_found}<span class="muted">{t('cap.codex.notInstalled')}</span>{@render installRow('codex')}
-              {:else if on && st.codex.last_error}<Icon name="warning" size={13} /> <span class="msg">{explain('codex', st.codex.last_error, false)}</span>
-              {:else if on}<Icon name="check" size={13} /> {t('cap.codex.ok', { t: ago(st.codex.last_ok_ms) })}
-              {:else}{t('common.off')}{/if}
-            {:else if kind === 'antigravity'}
-              {#if !st.antigravity_candidates_found}<span class="muted">{t('cap.antigravity.notInstalled')}</span>{@render installRow('antigravity')}
-              {:else if on && st.antigravity.last_error}<Icon name="warning" size={13} /> <span class="msg">{explain('antigravity', st.antigravity.last_error, false)}</span>
-              {:else if on}<Icon name="check" size={13} /> {t('cap.codex.ok', { t: ago(st.antigravity.last_ok_ms) })}
-              {:else}{t('common.off')}{/if}
-            {:else if kind === 'statusline'}
-              {#if on}<Icon name="check" size={13} /> {t('cap.statusline.ok', { t: ago(st.statusline_last_ms) })}{#if st.statusline_chained}{' '}<span class="trail">{t('cap.statusline.chained')}</span>{/if}
-              {:else}{t('common.off')}{/if}
-            {:else}
-              {#if on && st.otel_listening}<Icon name="check" size={13} /> {t('cap.otel.ok', { port: st.otel_port, n: fmtInt(st.otel_events), t: ago(st.otel_last_ms) })}
-              {:else if on || st.otel_error}<Icon name="warning" size={13} /> <span class="msg">{st.otel_error ? explain('otel', st.otel_error, false) : t('cap.otel.notListening')}</span>
-              {:else}{t('common.off')}{/if}
-            {/if}
-          </dd>
-        </dl>
+
+        {#if on && (kind === 'claude' || kind === 'codex' || kind === 'antigravity')}
+          <div class="ctrl small">
+            <span class="subtle">{t('cap.interval')}</span>
+            {#key unsaved}
+              <Select label={listText([t(`cap.${kind}.name`), t('cap.interval')])} value={String(every(kind))} options={steps(kind)} onchange={(v) => setEvery(kind, Number(v))} />
+            {/key}
+            {#if kind === 'claude'}<span class="subtle">{t('cap.claude.idle')}</span>{/if}
+            {#if everyError[kind]}<Icon name="warning" size={13} /> <span class="msg">{everyError[kind]}</span>{/if}
+          </div>
+        {/if}
+
+        {#if kind === 'statusline' && on && app.settings}
+          <div class="ctrl small">
+            <Toggle small checked={app.settings.statusline_cost} label={t('cap.statusline.cost')} onchange={(v) => saveSettings({ statusline_cost: v })} />
+            <span class="subtle">{t('cap.statusline.cost.help')}</span>
+          </div>
+        {/if}
+
         {#if asking === kind && (kind === 'statusline' || kind === 'otel')}
           <div class="consent-wrap">
             <ConsentPanel
@@ -224,7 +217,21 @@
         {#if note[kind] && asking !== kind}
           <p class="note small" class:bad={!note[kind].ok}>{note[kind].text}</p>
         {/if}
-        <p class="subtle small risk icon-text"><Icon name="info" size={12} /> {t(`cap.${kind}.note`)}</p>
+
+        <details class="method-details">
+          <summary>{t('sources.details')}</summary>
+          <div class="details-body">
+            <p class="subtle small">{t(`cap.${kind}.what`)}</p>
+            <dl>
+              <dt>{t('cap.changes')}</dt>
+              <dd>
+                {#if kind === 'codex' || kind === 'claude' || kind === 'antigravity'}{t(`cap.${kind}.changes`)}
+                {:else}{t(`cap.${kind}.changes`)} <code>{st.settings_file}</code>{/if}
+              </dd>
+            </dl>
+            <p class="subtle small risk icon-text"><Icon name="info" size={12} /> {t(`cap.${kind}.note`)}</p>
+          </div>
+        </details>
       </div>
     {/each}
   {/if}
@@ -243,7 +250,7 @@
   .method {
     border: 0.5px solid var(--hairline);
     border-radius: 12px;
-    padding: 14px 16px;
+    padding: 12px 16px;
     margin-top: 10px;
     background: var(--surface);
     transition: border-color var(--dur) var(--ease);
@@ -254,19 +261,73 @@
   .top {
     display: flex;
     gap: 16px;
-    align-items: center;
+    align-items: flex-start;
   }
   .txt {
     flex: 1;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 3px;
+    min-width: 0;
+  }
+  .status {
+    color: var(--ink-2);
+    display: flex;
+    align-items: flex-start;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .status > :global(svg) {
+    height: 1lh;
+  }
+  .status > .spin {
+    align-self: center;
+  }
+  .ctrl {
+    margin-top: 10px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .method-details {
+    margin-top: 8px;
+  }
+  .method-details summary {
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--ink-3);
+    user-select: none;
+    list-style: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .method-details summary::-webkit-details-marker {
+    display: none;
+  }
+  .method-details summary::before {
+    content: '▸';
+    font-size: 10px;
+    transition: transform var(--dur) var(--ease);
+  }
+  .method-details[open] summary::before {
+    transform: rotate(90deg);
+  }
+  .method-details summary:hover {
+    color: var(--ink-2);
+  }
+  .details-body {
+    margin-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
   }
   dl {
     display: grid;
     grid-template-columns: 110px 1fr;
     gap: 4px 12px;
-    margin: 12px 0 0;
+    margin: 0;
     font-size: 12.5px;
   }
   dt {
@@ -279,19 +340,6 @@
     align-items: center;
     gap: 5px;
     flex-wrap: wrap;
-  }
-  /* a status message can wrap; its icon stays on the first line */
-  .status {
-    align-items: flex-start;
-  }
-  .cost {
-    gap: 10px;
-  }
-  .status > :global(svg) {
-    height: 1lh;
-  }
-  .status > .spin {
-    align-self: center;
   }
   .install {
     flex-basis: 100%;
@@ -320,7 +368,6 @@
     color: var(--bad-ink);
   }
   .risk {
-    margin-top: 8px;
     display: flex;
     gap: 5px;
     align-items: flex-start;

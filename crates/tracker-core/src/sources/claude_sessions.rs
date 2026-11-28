@@ -27,7 +27,7 @@ pub fn parse_file(path: &Path) -> std::io::Result<ParseOutput> {
     let mut out = ParseOutput { next_offset: bytes.len() as u64, lines_total: 1, ..Default::default() };
     let org_dir = path.parent();
     let (Some(org), Some(_)) = (named(org_dir), named(org_dir.and_then(Path::parent))) else {
-        out.warn("not inside an account and organisation folder");
+        out.warn("claude_sessions_folder");
         return Ok(out);
     };
     // a session not started yet has no Claude Code session
