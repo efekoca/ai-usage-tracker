@@ -3,10 +3,12 @@
   import { api, on, type LiveCache } from '../lib/api'
   import { app, navigate } from '../lib/store.svelte'
   import { clockCase, fmtCompact, fmtMoney, listText, t } from '../lib/i18n.svelte'
-  import { cacheClient, cacheName, cacheProject, cacheSince, cacheTone, cacheTwin, mmss, refreshError, shortModel } from '../lib/caches'
+  import { cacheClient, cacheName, cacheProject, cacheSince, cacheTone, cacheTwin, clip, mmss, refreshError, shortModel } from '../lib/caches'
   import { ensureRefresh, loadRefreshInfo, refresh } from '../lib/refresh.svelte'
   import CachePie from './CachePie.svelte'
   import Icon from './Icon.svelte'
+
+  let { strip = false }: { strip?: boolean } = $props()
 
   let caches = $state<LiveCache[]>([])
   let now = $state(Date.now())
@@ -18,12 +20,21 @@
 
   let gen = 0
   async function load() {
+    if (strip && !app.settings?.cache_timer) {
+      caches = []
+      return
+    }
     const mine = ++gen
     try {
-      const [list, gone] = await Promise.all([api.liveCaches(), api.droppedCaches(), loadRefreshInfo()])
-      if (mine === gen) {
-        caches = list
-        dropped = gone
+      if (strip) {
+        const list = await api.liveCaches()
+        if (mine === gen) caches = list
+      } else {
+        const [list, gone] = await Promise.all([api.liveCaches(), api.droppedCaches(), loadRefreshInfo()])
+        if (mine === gen) {
+          caches = list
+          dropped = gone
+        }
       }
     } catch {
       /* backend busy; the next refresh retries */
@@ -33,22 +44,27 @@
   onMount(() => {
     load()
     const subs = [on('data-changed', load)]
-    // the countdown ticks by the second; a new request reaches the list with the next scan
-    const tick = setInterval(() => (now = Date.now()), 1000)
     const poll = setInterval(load, 20_000)
+    const tick = strip ? undefined : setInterval(() => (now = Date.now()), 1000)
     const away = (e: PointerEvent) => {
       if (!(e.target as Element | null)?.closest?.('.menu-wrap')) menu = null
     }
-    window.addEventListener('pointerdown', away)
+    if (!strip) window.addEventListener('pointerdown', away)
     return () => {
-      clearInterval(tick)
+      if (tick) clearInterval(tick)
       clearInterval(poll)
-      window.removeEventListener('pointerdown', away)
+      if (!strip) window.removeEventListener('pointerdown', away)
       subs.forEach((p) => p.then((u) => u()))
     }
   })
 
   const live = $derived(caches.filter((c) => c.expires_ms > now))
+  // in strip mode only tick while a countdown is actually visible
+  $effect(() => {
+    if (!strip || !live.length) return
+    const id = setInterval(() => (now = Date.now()), 1000)
+    return () => clearInterval(id)
+  })
   const gone = $derived(dropped.filter((c) => c.expires_ms > now))
   $effect(() => {
     if (!gone.length) showDropped = false
@@ -154,7 +170,31 @@
   }
 </script>
 
-{#if app.settings?.cache_timer}
+{#if strip}
+  <button class="card strip" onclick={() => navigate('cache', { from: true })}>
+    <Icon name="cache" size={15} />
+    {#if app.settings?.cache_timer && live.length}
+      <span class="strip-items">
+        {#each live.slice(0, 3) as c (c.session_id)}
+          {@const left = c.expires_ms - now}
+          {@const tone = cacheTone(c, left)}
+          <span class="strip-item">
+            <CachePie frac={left / c.ttl_ms} {tone} size={15} />
+            <b class="time {tone}">{mmss(left)}</b>
+            <span class="cname">{clip(cacheName(c), 24)}</span>
+          </span>
+        {/each}
+        {#if live.length > 3}<span class="subtle small">{t('overview.moreCaches', { n: live.length - 3 })}</span>{/if}
+      </span>
+      <span class="grow"></span>
+      <span class="strip-open subtle small">{t('overview.openCache')}</span>
+    {:else}
+      <span class="strip-open">{t('overview.openCache')}</span>
+      <span class="grow"></span>
+    {/if}
+    <Icon name="chevron" size={14} />
+  </button>
+{:else if app.settings?.cache_timer}
   <section class="card live" aria-labelledby="live-caches">
     <div class="head">
       <h2 id="live-caches">{t('cache.live.title')}</h2>
@@ -255,6 +295,49 @@
 {/if}
 
 <style>
+  .strip {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    margin-bottom: 16px;
+    padding: 10px 16px;
+    color: var(--ink);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .strip:hover {
+    background: var(--surface-hover);
+  }
+  .strip-items {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    min-width: 0;
+  }
+  .strip-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: 13px;
+  }
+  .strip-item .time {
+    font-size: 13.5px;
+  }
+  .cname {
+    color: var(--ink-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .strip-open {
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
   .live {
     margin-bottom: 16px;
     padding-bottom: 6px;

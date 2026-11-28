@@ -44,10 +44,10 @@ const settle = async () => {
   flushSync()
 }
 
-async function render(caches: LiveCache[]) {
+async function render(caches: LiveCache[], strip = false) {
   mocks.liveCaches.mockResolvedValue(caches)
   const target = document.body.appendChild(document.createElement('div'))
-  const c = mount(LiveCaches, { target })
+  const c = mount(LiveCaches, { target, props: { strip } })
   await settle()
   done.push(() => {
     unmount(c)
@@ -164,5 +164,20 @@ describe('the Live caches list', () => {
     expect(row('site')).toBeDefined()
     expect(document.activeElement).toBe(row('site').querySelector('.menu-wrap > button'))
     expect([...target.querySelectorAll('.gone-row .name')].map((n) => n.textContent)).toEqual(['notes'])
+  })
+
+  it('shows live timers or a one-line link in strip mode and opens the Cache page', async () => {
+    app.view = 'overview'
+    const full = await render([cache({ project: 'notes' })], true)
+    expect(full.target.querySelector('.strip-item .cname')?.textContent).toBe('notes')
+    full.target.querySelector<HTMLButtonElement>('button.strip')!.click()
+    expect(app.view).toBe('cache')
+
+    app.view = 'overview'
+    const empty = await render([], true)
+    expect(empty.target.querySelector('.strip-item')).toBeNull()
+    expect(empty.target.querySelector('.strip-open')?.textContent).toBe('Open cache')
+    empty.target.querySelector<HTMLButtonElement>('button.strip')!.click()
+    expect(app.view).toBe('cache')
   })
 })

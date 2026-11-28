@@ -11,6 +11,8 @@
   import Explain from './Explain.svelte'
   import Select from './Select.svelte'
 
+  let { compact = false }: { compact?: boolean } = $props()
+
   let plans = $state<PlansFile | null>(null)
   let value = $state<PlanValue | null>(null)
   let failed = $state('')
@@ -92,6 +94,23 @@
   const cycles = $derived(used.map((p) => (app.accounts.some((a) => a.provider === p) && split(p).parts.length ? split(p).cycle : row(p).cycle)))
   const lead = $derived(cycles.length && cycles.every(Boolean) ? 'value.leadCycle' : cycles.some(Boolean) ? 'value.leadMixed' : 'value.lead')
   const anyRenewal = $derived(Object.keys(app.settings?.renewal_days ?? {}).length > 0)
+  const summary = $derived.by(() => {
+    const lines: { provider: Provider; ratio: number; cycle: boolean }[] = []
+    let missing = false
+    if (!value || !plans) return { lines, missing }
+    for (const p of used) {
+      const m = app.accounts.some((a) => a.provider === p) ? split(p) : null
+      if (m && m.parts.length) {
+        if (m.missing) missing = true
+        else if (m.share > 0 && m.events > 0 && m.ratio !== null) lines.push({ provider: p, ratio: m.ratio, cycle: !!m.cycle })
+      } else {
+        const r = row(p)
+        if (!r.plan || (r.plan.id !== 'api' && r.price.usd === null)) missing = true
+        else if (r.share && r.share > 0 && r.pv && r.pv.events > 0 && r.ratio !== null) lines.push({ provider: p, ratio: r.ratio, cycle: !!r.cycle })
+      }
+    }
+    return { lines, missing }
+  })
 </script>
 
 {#snippet usage(p: Provider, pv: ProviderValue | undefined)}
@@ -155,6 +174,33 @@
   </p>
 {/snippet}
 
+{#if compact}
+  {#if value && plans && (summary.lines.length || summary.missing)}
+    <section class="card value-strip">
+      <div class="strip-lines">
+        {#if summary.lines.length}
+          {#each summary.lines as item (item.provider)}
+            <span class="cline">
+              <BrandIcon provider={item.provider} size={13} color={markTint(item.provider)} />
+              <span>{t(item.cycle ? 'value.compact.cycle' : 'value.compact.rolling', { provider: t(`provider.${item.provider}`), n: fmtDec(item.ratio, item.ratio < 10 ? 1 : 0) })}</span>
+            </span>
+          {/each}
+        {:else}
+          <span class="cline muted">{t('value.compact.none')}</span>
+        {/if}
+      </div>
+      <div class="strip-acts">
+        <Explain>
+          <p>{t('value.notSavings')}</p>
+          <p>{t('value.lowerBound')}</p>
+        </Explain>
+        <button class="btn ghost small" onclick={() => navigate('limits:plans', { from: true })}>
+          {t(summary.missing && !summary.lines.length ? 'value.pickPlan' : 'limits.details')}<Icon name="chevron" size={13} />
+        </button>
+      </div>
+    </section>
+  {/if}
+{:else}
 <section class="card value">
   <div class="card-head">
     <h2>{t('value.title')}</h2>
@@ -286,8 +332,37 @@
     {/if}
   {/if}
 </section>
+{/if}
 
 <style>
+  .value-strip {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 16px;
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+  }
+  .strip-lines {
+    flex: 1 1 280px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .cline {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13.5px;
+    line-height: 1.4;
+  }
+  .strip-acts {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+  }
   section {
     margin-bottom: 16px;
   }

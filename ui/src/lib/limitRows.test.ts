@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { LimitView } from './api'
-import { groupLimits, rowKind } from './limitRows'
+import { groupLimits, pickHeadline, rowKind } from './limitRows'
 
 const view = (over: Partial<LimitView>): LimitView =>
   ({ provider: 'anthropic', account: null, active: true, limit_id: '', window: 'five_hour', window_minutes: 300, used_pct: 40, resets_at: 1, observed_ms: 0, source: 'claude_usage', status: null, plan: null, accuracy: 'exact', state: 'fresh', blocked: false, ...over }) as LimitView
@@ -41,5 +41,21 @@ describe('limit cards', () => {
       ['google::3p', ['five_hour']],
       ['openai:b:codex', ['five_hour']],
     ])
+  })
+
+  it('picks the fullest current window to headline an overview row', () => {
+    const five = view({ window: 'five_hour', window_minutes: 300, used_pct: 32 })
+    const week = view({ window: 'seven_day', window_minutes: 10080, used_pct: 78 })
+    const opus = view({ window: 'seven_day_opus', window_minutes: 10080, used_pct: 15 })
+    expect(pickHeadline([five, week, opus])).toEqual({ main: week, rest: [five, opus] })
+
+    const locked = view({ window: 'five_hour', blocked: true, used_pct: 0, resets_at: null })
+    const fullWeek = view({ window: 'seven_day', window_minutes: 10080, used_pct: 100 })
+    expect(pickHeadline([locked, fullWeek])?.main).toBe(fullWeek)
+
+    const old = view({ window: 'five_hour', state: 'behind', used_pct: 46 })
+    const idle = view({ window: 'seven_day', window_minutes: 10080, used_pct: 0, resets_at: null })
+    expect(pickHeadline([old, idle])?.main).toBe(old)
+    expect(pickHeadline([])).toBeNull()
   })
 })

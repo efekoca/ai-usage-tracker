@@ -1,21 +1,43 @@
 <script lang="ts">
-  import { accountOf, app, navigate, saveSettings, toolColor } from '../lib/store.svelte'
-  import type { Accuracy } from '../lib/api'
-  import { fmtCompact, fmtDate, fmtHour, fmtMoney, fmtPct, hourLabels, limitName, limitWindow, listText, t, toolLabel, weekdayNames } from '../lib/i18n.svelte'
+  import { accountOf, app, latest, markTint, navigate, tint, toolColor } from '../lib/store.svelte'
+  import { api, type Accuracy, type LimitView, type Provider, type Tips } from '../lib/api'
+  import { fmtCompact, fmtDuration, fmtHour, fmtLimit, fmtMoney, fmtPct, fmtTime, fmtWhen, hourLabels, limitName, limitShown, listText, t, toolLabel, weekdayNames, windowLabel } from '../lib/i18n.svelte'
+  import { groupLimits, pickHeadline, rowKind } from '../lib/limitRows'
+  import { formatTip } from '../lib/tips'
   import StatTile from '../components/StatTile.svelte'
   import Segmented from '../components/Segmented.svelte'
   import AreaChart from '../components/charts/AreaChart.svelte'
-  import Composition from '../components/charts/Composition.svelte'
   import BarList from '../components/charts/BarList.svelte'
-  import LimitMeter from '../components/LimitMeter.svelte'
   import AccuracyBadge from '../components/AccuracyBadge.svelte'
+  import BrandIcon from '../components/BrandIcon.svelte'
   import Icon from '../components/Icon.svelte'
   import PlanValue from '../components/PlanValue.svelte'
   import BudgetCard from '../components/BudgetCard.svelte'
   import LimitNotices from '../components/LimitNotices.svelte'
+  import LiveCaches from '../components/LiveCaches.svelte'
   import EmptyState from '../components/EmptyState.svelte'
 
   let metric: 'tokens' | 'cost' = $state(app.settings?.primary_metric ?? 'tokens')
+  let covered = $state<Provider[]>([])
+  let tips = $state<Tips | null>(null)
+  let now = $state(Date.now())
+
+  $effect(() => {
+    const id = setInterval(() => (now = Date.now()), 30_000)
+    return () => clearInterval(id)
+  })
+
+  $effect(() => {
+    void app.tick
+    const period = $state.snapshot(app.period)
+    const filter = $state.snapshot(app.filter)
+    return latest(
+      () => api.tips(period, filter),
+      (d) => (tips = d),
+      () => (tips = null),
+    )
+  })
+
   const r = $derived(app.report)
   const toolsPresent = $derived((r?.by_tool ?? []).map((g) => g.key).filter((k) => k in toolColor).sort())
   const series = $derived(toolsPresent.map((k) => ({ key: k, label: toolLabel(k), color: toolColor[k] })))
@@ -24,28 +46,21 @@
   const values = $derived(points.map((d) => (metric === 'tokens' ? d.by_tool : d.cost_by_tool)))
   const labels = $derived(r?.hourly.length ? hourLabels : {})
   const fmt = $derived(metric === 'tokens' ? fmtCompact : (v: number) => fmtMoney(v, { compact: true }))
-  const headline = $derived(
-    app.limits.filter((l) => l.active && (l.window === 'five_hour' || l.window === 'seven_day' || l.source === 'user_threshold')),
-  )
-  // the by-tool card joins the column that leaves the smaller difference at the bottom
-  let hComposition = $state(0)
-  let hModels = $state(0)
-  let hLimits = $state(0)
-  let hTools = $state(0)
-  const byToolLeft = $derived.by(() => {
-    const left = hComposition + 16 + hModels
-    const tools = hTools + 16
-    return Math.abs(left + tools - hLimits) < Math.abs(hLimits + tools - left)
-  })
   const hasClaude = $derived(toolsPresent.includes('claude_code'))
-  // dismissal covers only the listed models; a newly unpriced one still warns
-  const unpriced = $derived((app.report?.unpriced_models ?? []).filter((m) => !(app.settings?.dismissed_unpriced ?? []).includes(m)))
-  const cataloged = $derived((app.report?.catalog_models ?? []).filter((m) => !(app.settings?.dismissed_unpriced ?? []).includes(m)))
-  function dismissUnpriced() {
-    const now = [...unpriced, ...cataloged]
-    saveSettings((c) => ({ dismissed_unpriced: [...new Set([...c.dismissed_unpriced, ...now])] }))
-  }
-  // the badge names the least certain source in the period; the tooltip gives the mix
+  const unpriced = $derived(r?.unpriced_models ?? [])
+  const cataloged = $derived(r?.catalog_models ?? [])
+
+  const mode = $derived(app.settings?.limit_display ?? 'used')
+  const warnAt = $derived(app.settings?.widget.warn_at ?? 70)
+  const highAt = $derived(app.settings?.widget.high_at ?? 90)
+  const level = (pct: number) => (pct >= 99.5 ? 'full' : pct >= highAt ? 'high' : pct >= warnAt ? 'warn' : 'ok')
+  const ago = (ms: number | null) => (ms === null ? '' : fmtDuration(now - ms))
+  const limitRows = $derived(
+    groupLimits(app.limits.filter((l) => l.active))
+      .map((g) => ({ g, pick: pickHeadline(g.rows) }))
+      .filter((x): x is { g: (typeof x)['g']; pick: NonNullable<(typeof x)['pick']> } => x.pick !== null),
+  )
+
   const accuracy = $derived.by(() => {
     const by = r?.by_accuracy ?? {}
     const kinds = (['estimated', 'captured', 'exact'] as Accuracy[]).filter((k) => (by[k] ?? 0) > 0)
@@ -55,38 +70,105 @@
       detail: kinds.length > 1 ? listText(kinds.map((k) => `${t(`acc.${k}`)} ${fmtPct((by[k] / total) * 100, 0)}`)) : '',
     }
   })
+
+  const topTip = $derived(tips?.tips[0] ? formatTip(tips.tips[0]) : null)
+
+  function secondaryText(l: LimitView): string {
+    const k = rowKind(l)
+    const used = Math.max(0, Math.min(100, l.used_pct ?? 0))
+    if (k === 'current' || k === 'estimate') return `${k === 'estimate' ? '≈ ' : ''}${fmtLimit(used, mode)}`
+    if (k === 'outdated') return `${l.observed_ms ? `${t('limits.row.ago', { t: ago(l.observed_ms) })} ` : ''}${fmtLimit(used, mode)}`
+    if (k === 'locked') return t('limits.row.locked')
+    if (k === 'unused') return t('limits.row.unused')
+    return l.state === 'reset' ? t('limits.row.waiting') : t('limits.row.noPct')
+  }
 </script>
+
+<!-- Limits and live caches stay visible even when the chosen period has no usage. -->
+<section class="card limits-card">
+  <div class="card-head">
+    <h2>{t('overview.limitsNow')}</h2>
+    <span class="spacer"></span>
+    <button class="btn ghost small" aria-label={t('overview.openLimits')} title={t('overview.openLimits')} onclick={() => navigate('limits', { from: true })}>
+      {t('nav.limits')}<Icon name="chevron" size={13} />
+    </button>
+  </div>
+  <LimitNotices bind:covered />
+  {#if limitRows.length === 0 && covered.length === 0}
+    <p class="muted small">{t('limits.none')}</p>
+  {:else if limitRows.length > 0}
+    <div class="lrows">
+      {#each limitRows as { g, pick } (g.key)}
+        {@const main = pick.main}
+        {@const k = rowKind(main)}
+        {@const used = Math.max(0, Math.min(100, main.used_pct ?? 0))}
+        {@const color = tint(g.provider)}
+        <div class="lrow">
+          <div class="ltop">
+            <span class="lwho" lang="en">
+              <BrandIcon provider={g.provider} size={13} color={markTint(g.provider)} />
+              <span>{limitName(g.provider, g.limit_id, accountOf(main))}</span>
+            </span>
+            <span class="lwin">{windowLabel(main.window)}</span>
+            {#if k === 'current' || k === 'estimate'}
+              <b class="lval num">{k === 'estimate' ? '≈ ' : ''}{fmtLimit(used, mode)}</b>
+            {:else if k === 'outdated'}
+              <span class="lval num muted" title={t('limits.state.behind.help')}>{#if main.observed_ms}{t('limits.row.ago', { t: ago(main.observed_ms) })}{' '}{/if}{fmtLimit(used, mode)}</span>
+            {:else if k === 'locked'}
+              <span class="lval muted icon-text"><Icon name="lock" size={13} />{t('limits.row.locked')}</span>
+            {:else if k === 'unused'}
+              <span class="lval muted">{t('limits.row.unused')}</span>
+            {:else}
+              <span class="lval muted">{main.state === 'reset' ? t('limits.row.waiting') : t('limits.row.noPct')}</span>
+            {/if}
+            <span class="spacer"></span>
+            {#if k === 'current' && main.resets_at}
+              <span class="lwhen" title={fmtTime(main.resets_at * 1000)}>{t('limits.resetsIn', { t: fmtDuration(main.resets_at * 1000 - now) })}</span>
+            {:else if (k === 'current' || k === 'waiting') && main.observed_ms}
+              <span class="lwhen">{t('limits.observed', { t: ago(main.observed_ms) })}</span>
+            {:else if k === 'estimate'}
+              <span class="lwhen">{t('limits.row.estimate')}</span>
+            {/if}
+          </div>
+          {#if k === 'current' || k === 'estimate' || k === 'outdated'}
+            <div class="track" role="meter" aria-label={limitName(g.provider, g.limit_id, accountOf(main))} aria-valuemin="0" aria-valuemax="100" aria-valuenow={limitShown(used, mode)} aria-valuetext={fmtLimit(used, mode)}>
+              <span class="fill {k === 'outdated' ? 'old' : level(used)}" style:width="{limitShown(used, mode)}%" style:--fill={color}></span>
+            </div>
+          {/if}
+          {#if pick.rest.length || (k === 'current' && main.forecast?.kind === 'fills' && main.forecast.fills_at_ms && used < 99.5)}
+            <div class="lsub small">
+              {#if k === 'current' && main.forecast?.kind === 'fills' && main.forecast.fills_at_ms && used < 99.5}
+                <span class="fills icon-text" title={t('forecast.help')}><Icon name="warning" size={12} />{t('forecast.fillsShort', { t: fmtWhen(main.forecast.fills_at_ms) })}</span>
+              {/if}
+              {#each pick.rest as w (w.window + w.source)}
+                <span class="subtle" title={w.resets_at ? fmtTime(w.resets_at * 1000) : ''}>{windowLabel(w.window)} <span class="num">{secondaryText(w)}</span></span>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      {/each}
+    </div>
+  {/if}
+</section>
+
+<LiveCaches strip />
 
 {#if !r}
   <p class="muted">{t('common.loading')}</p>
 {:else if r.totals.events === 0}
   <EmptyState />
 {:else}
-  {#if unpriced.length || cataloged.length}
-    <div class="banner" role="status">
-      <span class="icon-text">
-        <Icon name="info" size={16} />
-        <span>
-          {#if unpriced.length}{t('overview.unpriced', { n: unpriced.length, models: unpriced.join(', ') })}{/if}
-          {#if unpriced.length && cataloged.length}<br />{/if}
-          {#if cataloged.length}{t('overview.catalog', { n: cataloged.length, models: cataloged.join(', ') })}{/if}
-        </span>
-      </span>
-      <button class="btn" onclick={() => navigate('settings:pricing', { from: true })}>{t('overview.unpricedAction')}</button>
-      <button class="btn ghost dismiss" aria-label={t('overview.unpricedDismiss')} title={t('overview.unpricedDismiss')} onclick={dismissUnpriced}><Icon name="close" size={14} /></button>
-    </div>
-  {/if}
-
   <section class="tiles card">
     <StatTile hero label={t('overview.totalTokens')} hint={hasClaude ? t('overview.excludesAux') : ''} value={fmtCompact(r.totals.total_tokens)} current={r.totals.total_tokens} previous={r.previous.total_tokens}>
       <AccuracyBadge kind={accuracy.kind} detail={accuracy.detail} />
     </StatTile>
-    <StatTile label={t('overview.cost')} hint={t('metric.apiEq.help')} value={fmtMoney(r.totals.cost_usd)} current={r.totals.cost_usd} previous={r.previous.cost_usd} />
-    <StatTile label={t('overview.avgDaily')} value={fmtCompact(r.avg_daily_tokens)}>
-      <span class="subtle">{fmtMoney(r.avg_daily_cost)}</span>
-    </StatTile>
-    <StatTile label={t('overview.activeDays')} value="{r.active_days} / {r.days_in_range}">
-      {#if r.peak_day}<span class="subtle">{t('overview.peakDay')}: {fmtDate(r.peak_day.date, 'short')}</span>{/if}
+    <StatTile hero label={t('metric.apiEq')} hint={t('metric.apiEq.help')} value={fmtMoney(r.totals.cost_usd)} current={r.totals.cost_usd} previous={r.previous.cost_usd}>
+      {#if unpriced.length}
+        <button class="inline-link" title={unpriced.join(', ')} onclick={() => navigate('settings:pricing', { from: true })}>{t('overview.excludedModels', { n: unpriced.length })}</button>
+      {/if}
+      {#if cataloged.length}
+        <button class="inline-link" title={cataloged.join(', ')} onclick={() => navigate('settings:pricing', { from: true })}>{t('overview.catalogShort', { n: cataloged.length })}</button>
+      {/if}
     </StatTile>
   </section>
 
@@ -106,144 +188,200 @@
     />
   </section>
 
-  <div class="plan"><PlanValue /></div>
-  {#if (app.settings?.monthly_budget_usd ?? 0) > 0}<BudgetCard />{/if}
-
-  {#snippet byTool()}
-    <section class="card" bind:offsetHeight={hTools}>
-      <div class="card-head"><h2>{t('overview.byTool')}</h2></div>
-      <BarList
-        ariaLabel={t('overview.byTool')}
-        items={r.by_tool.map((g) => ({ key: g.key, label: toolLabel(g.key), value: metric === 'tokens' ? g.totals.total_tokens : g.totals.cost_usd, color: toolColor[g.key] }))}
-        format={fmt}
-      />
+  <section class="card">
+    <div class="card-head">
+      <h2>{t('overview.byTool')}</h2>
+      <span class="spacer"></span>
+      <button class="btn ghost small" onclick={() => navigate('projects', { from: true })}>
+        {t('overview.seeProjects')}<Icon name="chevron" size={13} />
+      </button>
+    </div>
+    <BarList
+      ariaLabel={t('overview.byTool')}
+      items={r.by_tool.map((g) => ({ key: g.key, label: toolLabel(g.key), value: metric === 'tokens' ? g.totals.total_tokens : g.totals.cost_usd, color: toolColor[g.key] }))}
+      format={fmt}
+    />
+    {#if r.peak_hour !== null || r.peak_weekday !== null}
       <div class="facts small muted">
         {#if r.peak_hour !== null}<span>{t('overview.peakHour')}: <b>{fmtHour(r.peak_hour)}</b></span>{/if}
         {#if r.peak_weekday !== null}<span>{weekdayNames()[r.peak_weekday]}</span>{/if}
       </div>
-    </section>
-  {/snippet}
+    {/if}
+  </section>
 
-  <div class="grid2">
-    <div class="col">
-      <section class="card" bind:offsetHeight={hComposition}>
-        <div class="card-head"><h2>{t('overview.composition')}</h2></div>
-        <Composition tokens={r.totals.tokens} />
-      </section>
-      <section class="card" bind:offsetHeight={hModels}>
-        <div class="card-head"><h2>{t('overview.topModels')}</h2></div>
-        <BarList
-          ariaLabel={t('overview.topModels')}
-          max={6}
-          items={r.by_model.map((g) => ({ key: g.key, label: g.label, value: metric === 'tokens' ? g.totals.total_tokens : g.totals.cost_usd, sub: g.totals.unpriced_events ? '—' : undefined }))}
-          format={fmt}
-        />
-      </section>
-      {#if byToolLeft}{@render byTool()}{/if}
-    </div>
-    <div class="col">
-      <section class="card" bind:offsetHeight={hLimits}>
-        <div class="card-head">
-          <h2>{t('overview.limitsNow')}</h2>
-          <span class="spacer"></span>
-          <button class="btn ghost" aria-label={t('overview.openLimits')} title={t('overview.openLimits')} onclick={() => navigate('limits', { from: true })}><Icon name="chevron" size={14} /></button>
-        </div>
-        <LimitNotices />
-        {#if headline.length === 0}
-          <p class="muted small">{t('limits.none')}</p>
-        {:else}
-          <div class="meters">
-            {#each headline as l (l.provider + l.limit_id + l.window)}
-              <LimitMeter
-                compact
-                title={limitWindow(limitName(l.provider, l.limit_id, accountOf(l)), l.window)}
-                brand={l.provider}
-                window={l.window}
-                used={l.used_pct}
-                state={l.state}
-                accuracy={l.accuracy}
-                resetsAt={l.resets_at}
-                observedMs={l.observed_ms}
-                forecast={l.forecast}
-                blocked={l.blocked}
-              />
-            {/each}
-          </div>
+  <PlanValue compact />
+
+  {#if (app.settings?.monthly_budget_usd ?? 0) > 0}<BudgetCard />{/if}
+
+  {#if topTip}
+    <article class="card tip-card">
+      <div class="tip-head">
+        <span class="mark" aria-hidden="true"><Icon name={topTip.icon} size={15} /></span>
+        <h3>{topTip.title}</h3>
+        {#if topTip.amount}
+          <span class="tip-amount">
+            <b class="num">{topTip.amount}</b>
+            {#if topTip.share}<span class="subtle small">{t('tips.share', { pct: topTip.share })}</span>{/if}
+          </span>
         {/if}
-      </section>
-      {#if !byToolLeft}{@render byTool()}{/if}
-    </div>
-  </div>
-
+        <button class="btn ghost small" onclick={() => navigate('tips', { from: true })}>
+          {t('overview.seeTips')}<Icon name="chevron" size={13} />
+        </button>
+      </div>
+      <p class="tip-body small">{topTip.body}</p>
+    </article>
+  {/if}
 {/if}
 
 <style>
-  section {
+  section,
+  .tip-card {
     margin-bottom: 16px;
-  }
-  .tiles {
-    display: grid;
-    grid-template-columns: 1.4fr 1fr 1fr 1fr;
-    gap: 24px;
-  }
-  @container main (max-width: 940px) {
-    .tiles {
-      grid-template-columns: 1fr 1fr;
-    }
   }
   .card-head {
     display: flex;
     align-items: center;
     gap: 10px;
     margin-bottom: 12px;
-    min-height: 30px;
+    min-height: 28px;
   }
   .spacer {
     flex: 1;
   }
-  .grid2 {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 16px;
-    align-items: start;
-    margin-bottom: 16px;
-  }
-  .plan {
-    margin-bottom: 16px;
-  }
-  .col {
+  .lrows {
     display: flex;
     flex-direction: column;
-    gap: 16px;
-    min-width: 0;
+    gap: 12px;
   }
-  .col section {
-    margin-bottom: 0;
+  .lrow {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
   }
-  @container main (max-width: 900px) {
-    .grid2 {
+  .ltop {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+  }
+  .lwho {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .lwin {
+    font-size: 12.5px;
+    color: var(--ink-2);
+  }
+  .lval {
+    font-size: 14px;
+  }
+  b.lval {
+    font-weight: 650;
+  }
+  .lval.muted {
+    font-size: 12.5px;
+  }
+  .lwhen {
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .track {
+    height: 6px;
+    border-radius: 3px;
+    background: var(--surface-hover);
+    overflow: hidden;
+  }
+  .fill {
+    display: block;
+    height: 100%;
+    border-radius: 3px;
+    background: var(--fill, var(--accent));
+    transition: width 600ms var(--ease);
+  }
+  .fill.warn {
+    background: var(--serious);
+  }
+  .fill.high,
+  .fill.full {
+    background: var(--critical);
+  }
+  .fill.old {
+    background: var(--ink-3);
+    opacity: 0.45;
+  }
+  .lsub {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 14px;
+  }
+  .fills {
+    color: var(--ink);
+  }
+  .fills :global(svg) {
+    color: var(--serious);
+  }
+  .tiles {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 24px;
+  }
+  @container main (max-width: 620px) {
+    .tiles {
       grid-template-columns: 1fr;
     }
   }
-  .meters {
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-  }
-  .banner {
-    margin-bottom: 16px;
-    align-items: center;
-  }
-  .dismiss {
-    width: 28px;
-    height: 28px;
+  .inline-link {
+    border: 0;
     padding: 0;
-    justify-content: center;
-    margin-right: -6px;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    cursor: pointer;
+  }
+  .inline-link:hover {
+    text-decoration: underline;
   }
   .facts {
     display: flex;
     gap: 14px;
     margin-top: 10px;
+  }
+  .tip-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+  }
+  .mark {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    flex: none;
+    background: var(--surface-hover);
+    color: var(--ink-2);
+  }
+  .tip-head h3 {
+    flex: 1 1 200px;
+    margin: 0;
+    font-size: 14.5px;
+    font-weight: 600;
+  }
+  .tip-amount {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+  }
+  .tip-body {
+    margin: 0;
+    color: var(--ink-2);
+    line-height: 1.5;
   }
 </style>

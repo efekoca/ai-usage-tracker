@@ -45,7 +45,7 @@
           {#if it.sub}<span class="sub">{it.sub}</span>{/if}
         </span>
         <span class="val num">{format(it.value)}</span>
-        <span class="track" aria-hidden="true"><span class="fill" style="width:{Math.max(0.5, (it.value / top) * 100)}%"></span></span>
+        <span class="track" aria-hidden="true"><span class="fill" style:width="{Math.max(0.5, (it.value / top) * 100)}%" style:background={it.color}></span></span>
       </svelte:element>
     </li>
   {/each}

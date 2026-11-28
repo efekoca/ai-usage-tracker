@@ -56,3 +56,20 @@ export function sortGroups(groups: LimitGroup[]): LimitGroup[] {
   const rank = (g: LimitGroup) => (g.active ? 0 : 10) + PROVIDERS.indexOf(g.provider)
   return groups.map((g, i) => ({ g, i })).sort((a, b) => rank(a.g) - rank(b.g) || a.i - b.i).map(({ g }) => g)
 }
+
+const HEADLINE_RANK: Record<RowKind, number> = { current: 0, estimate: 0, outdated: 1, locked: 2, waiting: 3, unused: 4 }
+
+/** Picks the fullest window to headline a provider's Overview row, leaving the rest in order. */
+export function pickHeadline(rows: LimitView[]): { main: LimitView; rest: LimitView[] } | null {
+  if (!rows.length) return null
+  const main = rows.reduce((best, r) => {
+    const rb = HEADLINE_RANK[rowKind(best)]
+    const rr = HEADLINE_RANK[rowKind(r)]
+    if (rr !== rb) return rr < rb ? r : best
+    const pb = best.used_pct ?? -1
+    const pr = r.used_pct ?? -1
+    if (pr !== pb) return pr > pb ? r : best
+    return minutes(r) < minutes(best) ? r : best
+  })
+  return { main, rest: rows.filter((r) => r !== main) }
+}

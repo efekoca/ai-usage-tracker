@@ -61,7 +61,7 @@ The **Tips** page turns your own records into findings, such as the cache writte
 
 **Before and after.** Mark the day you changed something, such as adding an MCP server or shortening `CLAUDE.md`. The app compares the days before and after it: cost per session, starting load, tool error rate and cache hit rate. It shows what changed around that day, not that your change caused it.
 
-**Plan value.** The **Overview** compares each provider's API-equivalent use over the last 30 days with your plan price ("4.7×") and marks the day the plan paid for itself. List prices come from [`config/plans.json`](config/plans.json), checked against the official [Claude](https://claude.com/pricing) and [ChatGPT](https://learn.chatgpt.com/docs/pricing) pages. Enter your own price or renewal day on the **Limits** page. Chat use is not in local logs, so the real value can be higher.
+**Plan value.** The **Overview** summarizes how each provider's API-equivalent use over the last 30 days compares with your plan price ("4.7×"), and the **Plans and accounts** tab of **Limits** shows the full curve and marks the day the plan paid for itself. List prices come from [`config/plans.json`](config/plans.json), checked against the official [Claude](https://claude.com/pricing) and [ChatGPT](https://learn.chatgpt.com/docs/pricing) pages. Enter your own price or renewal day on the **Plans and accounts** tab. Chat use is not in local logs, so the real value can be higher.
 
 **Monthly budget.** Set a monthly limit for API-equivalent cost on the **Plans and accounts** tab of the **Limits** page. The **Overview** then shows this month's spend, the days left and where the month is heading. A notification tells you when you reach 80% and when you go over.
 
