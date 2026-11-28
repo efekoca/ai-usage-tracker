@@ -5,6 +5,7 @@
   import { backToSwitch } from '../lib/focus'
   import { fmtClock, fmtDuration, fmtWhen, has, hookError, named, t, windowLabel } from '../lib/i18n.svelte'
   import AutoCard from './AutoCard.svelte'
+  import ConsentPanel from './ConsentPanel.svelte'
   import Icon from './Icon.svelte'
   import HooksOff from './HooksOff.svelte'
 
@@ -117,27 +118,22 @@
 {/snippet}
 
 {#if info}
-  <AutoCard title={t('limits.resume.title')} help={t('limits.resume.help')} {tag} {on} disabled={busy} onchange={toggle} {icon} {about} attention={asking || !!error || (on && !!info.hooks_off)}>
+  <AutoCard id="automations-resume" title={t('limits.resume.title')} help={t('limits.resume.help')} {tag} {on} disabled={busy} onchange={toggle} {icon} {about} attention={asking || !!error || (on && !!info.hooks_off)}>
     {#if asking}
-      <div class="inset ask" role="group" aria-label={t('limits.resume.ask.title')}>
-        <div class="ask-head">
-          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5M12 12v5M9.5 14.5h5" /></svg>
-          <div>
-            <b>{t('limits.resume.ask.title')}</b>
-            <code>{info.settings_file}</code>
-          </div>
-        </div>
-        <ul>
-          <li>{t('limits.resume.ask.runs')}</li>
-          <li>{t('limits.resume.ask.only')}</li>
-          <li>{t('limits.resume.ask.off')}</li>
-        </ul>
-        {#if error}<p class="error small" role="alert">{t('refresh.consent.failed', { why: hookError(error) })}</p>{/if}
-        <div class="actions">
-          <button class="btn" disabled={busy} onclick={(e) => backToSwitch(e, () => ((asking = false), (error = '')), () => !asking)}>{t('common.cancel')}</button>
-          <button class="btn primary" disabled={busy} onclick={(e) => backToSwitch(e, () => set(true), () => !asking)}>{t('limits.resume.ok')}</button>
-        </div>
-      </div>
+      <ConsentPanel
+        title={t('limits.resume.ask.title')}
+        when={t('limits.resume.ask.runs')}
+        scope={t('limits.resume.ask.scope')}
+        files={t('limits.resume.ask.only')}
+        paths={info.settings_file ? [info.settings_file] : []}
+        requests={t('limits.resume.note.permissions')}
+        off={t('limits.resume.ask.off')}
+        okLabel={t('limits.resume.ok')}
+        {busy}
+        error={error ? t('refresh.consent.failed', { why: hookError(error) }) : ''}
+        oncancel={(e) => backToSwitch(e, () => ((asking = false), (error = '')), () => !asking)}
+        onconfirm={(e) => backToSwitch(e, () => set(true), () => !asking)}
+      />
     {:else if error}
       <p class="error small" role="alert">{t('common.error', { e: hookError(error) })}</p>
     {/if}
@@ -302,68 +298,6 @@
   .how-list svg {
     flex: none;
     margin-top: 2px;
-  }
-  .ask {
-    display: grid;
-    gap: 14px;
-    padding: 18px 20px;
-    border-color: var(--hairline-strong);
-  }
-  .ask-head {
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-  }
-  .ask-head svg {
-    flex: none;
-    margin-top: 1px;
-    color: var(--tint-ink);
-  }
-  .ask-head div {
-    display: grid;
-    gap: 8px;
-    justify-items: start;
-    min-width: 0;
-  }
-  .ask-head b {
-    font-size: 14px;
-    font-weight: 600;
-  }
-  code {
-    max-width: 100%;
-    padding: 3px 9px;
-    border-radius: 7px;
-    background: var(--surface-2);
-    color: var(--ink-2);
-    font: 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-    overflow-wrap: anywhere;
-  }
-  .ask ul {
-    margin: 0;
-    padding: 0 0 0 30px;
-    list-style: none;
-    display: grid;
-    gap: 7px;
-    color: var(--ink-2);
-    font-size: 13px;
-  }
-  .ask li {
-    display: flex;
-    gap: 9px;
-  }
-  .ask li::before {
-    content: '•';
-    color: var(--tint-ink);
-  }
-  .actions {
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: 1fr;
-    justify-self: end;
-    gap: 8px;
-  }
-  .actions .btn {
-    justify-content: center;
   }
   .error {
     margin: 0;

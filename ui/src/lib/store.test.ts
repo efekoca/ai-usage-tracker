@@ -129,6 +129,8 @@ describe('moving between pages', () => {
     expect(app.settingsTab).toBe('about')
     navigate('settings:widget')
     expect(app.view).toBe('widget')
+    navigate('automations:resume', { from: true })
+    expect(app.view).toBe('automations')
     navigate('daily')
     expect(app.view).toBe('daily')
     expect(back.view).toBeNull()

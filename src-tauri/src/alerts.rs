@@ -544,12 +544,18 @@ pub(crate) fn resumed(app: &AppHandle, s: &Settings, session: &str, label: Optio
     send(app, &format!("resume-{session}"), title, &label.unwrap_or_else(|| "Claude Code".into()), |_| {});
 }
 
-fn open(app: &AppHandle, tag: &str) {
-    crate::windows::show_main_at(app, Some(match tag {
+fn target(tag: &str) -> &'static str {
+    match tag {
         "budget" => "overview",
         t if t.starts_with("cache") => "cache",
+        t if t.starts_with("resume-") => "automations:resume",
+        t if t.starts_with("handoff-") => "automations:handoff",
         _ => "limits",
-    }));
+    }
+}
+
+fn open(app: &AppHandle, tag: &str) {
+    crate::windows::show_main_at(app, Some(target(tag)));
 }
 
 fn wanted(a: &Alert, n: &NotifySettings) -> bool {
@@ -1253,5 +1259,14 @@ mod tests {
         assert_eq!(told.len(), 1, "one that ran out is forgotten");
         assert_eq!(cache_text(&first[0], 1, true), ("Önbellek 1 dakika sonra silinecek".into(), "notes (main)".into()));
         assert_eq!(cache_text(&cache("x", 0, 0), 5, false).0, "Cache runs out in 5 minutes");
+    }
+
+    #[test]
+    fn notification_clicks_open_their_target_page() {
+        assert_eq!(target("budget"), "overview");
+        assert_eq!(target("cache-abc"), "cache");
+        assert_eq!(target("resume-s1"), "automations:resume");
+        assert_eq!(target("handoff-h1"), "automations:handoff");
+        assert_eq!(target("limit-claude"), "limits");
     }
 }

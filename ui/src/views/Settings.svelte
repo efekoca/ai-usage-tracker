@@ -70,7 +70,7 @@
     {#if app.settingsTab === 'general'}
       <GeneralSection {guard} />
     {:else if app.settingsTab === 'appearance'}
-      <AppearanceSection {guard} />
+      <AppearanceSection />
     {:else if app.settingsTab === 'notify'}
       <NotifySection />
     {:else if app.settingsTab === 'pricing'}

@@ -2,15 +2,19 @@
   import { onMount } from 'svelte'
   import { app, saveSettings } from '../lib/store.svelte'
   import { api, type CaptureKind, type CaptureStatus } from '../lib/api'
+  import { backToSwitch } from '../lib/focus'
   import { fmtDuration, fmtInt, listText, t } from '../lib/i18n.svelte'
   import Toggle from './Toggle.svelte'
   import Select from './Select.svelte'
   import Icon from './Icon.svelte'
   import Explain from './Explain.svelte'
   import SignInSteps from './SignInSteps.svelte'
+  import ConsentPanel from './ConsentPanel.svelte'
 
   let st = $state<CaptureStatus | null>(null)
   let busy = $state<string | null>(null)
+  let asking = $state<'statusline' | 'otel' | null>(null)
+  let opener: HTMLElement | null = null
   let note = $state<Record<string, { ok: boolean; text: string }>>({})
   let now = $state(Date.now())
 
@@ -45,17 +49,29 @@
     return s === key ? (ok ? t('settings.data.done') : raw) : s
   }
 
-  async function toggle(kind: CaptureKind, on: boolean) {
+  async function applyToggle(kind: CaptureKind, on: boolean) {
     busy = kind
     try {
       const r = await api.setCapture(kind, on)
       note[kind] = { ok: true, text: explain(kind, r, true) }
+      if (asking === kind) asking = null
     } catch (e) {
       note[kind] = { ok: false, text: explain(kind, String(e), false) }
     } finally {
       busy = null
       await load()
     }
+  }
+  // statusline and otel edit Claude Code's settings file, so turning them on asks first
+  function toggle(kind: CaptureKind, on: boolean) {
+    if (on && (kind === 'statusline' || kind === 'otel')) {
+      delete note[kind]
+      opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      asking = kind
+      return
+    }
+    if (!on && asking === kind) asking = null
+    applyToggle(kind, on)
   }
   async function install(kind: 'claude' | 'codex' | 'antigravity') {
     busy = kind
@@ -184,10 +200,28 @@
             {/if}
           </dd>
         </dl>
+        {#if asking === kind && (kind === 'statusline' || kind === 'otel')}
+          <div class="consent-wrap">
+            <ConsentPanel
+              title={t(`cap.${kind}.ask.title`)}
+              when={t(`cap.${kind}.ask.when`)}
+              scope={t(`cap.${kind}.ask.scope`)}
+              files={t(`cap.${kind}.changes`)}
+              paths={st.settings_file ? [st.settings_file] : []}
+              requests={t(`cap.${kind}.ask.requests`)}
+              off={t(`cap.${kind}.ask.off`)}
+              okLabel={t('refresh.consent.ok')}
+              busy={busy === kind}
+              error={note[kind] && !note[kind].ok ? note[kind].text : ''}
+              oncancel={(e) => backToSwitch(e, () => ((asking = null), delete note[kind]), () => asking !== kind, opener)}
+              onconfirm={(e) => backToSwitch(e, () => applyToggle(kind, true), () => asking !== kind, opener)}
+            />
+          </div>
+        {/if}
         {#if on && busy !== kind && signIn(kind) && (kind === 'claude' || kind === 'codex' || kind === 'antigravity')}
           <SignInSteps {kind} binary={st[kind].binary} />
         {/if}
-        {#if note[kind]}
+        {#if note[kind] && asking !== kind}
           <p class="note small" class:bad={!note[kind].ok}>{note[kind].text}</p>
         {/if}
         <p class="subtle small risk icon-text"><Icon name="info" size={12} /> {t(`cap.${kind}.note`)}</p>
@@ -274,6 +308,9 @@
     font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
     font-size: 11.5px;
     word-break: break-all;
+  }
+  .consent-wrap {
+    margin-top: 12px;
   }
   .note {
     margin-top: 10px;

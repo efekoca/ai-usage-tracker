@@ -4,6 +4,7 @@
   import { backToSwitch } from '../lib/focus'
   import { fmtClock, fmtWhen, has, hookError, t } from '../lib/i18n.svelte'
   import AutoCard from './AutoCard.svelte'
+  import ConsentPanel from './ConsentPanel.svelte'
   import Icon from './Icon.svelte'
   import HooksOff from './HooksOff.svelte'
   import Toggle from './Toggle.svelte'
@@ -123,56 +124,43 @@
   {/if}
 {/snippet}
 
-{#snippet head(title: string, file: string)}
-  <div class="ask-head">
-    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5M12 12v5M9.5 14.5h5" /></svg>
-    <div>
-      <b>{title}</b>
-      <code>{file}</code>
-    </div>
-  </div>
-{/snippet}
-
 {#if info}
-  <AutoCard title={t('limits.handoff.title')} help={t('limits.handoff.help')} {tag} {on} disabled={busy} onchange={toggleAll} {icon} {about} attention={asking.length > 0 || !!error || moved > 0 || (claudeOn && !!info.hooks_off) || (on && info.notes.length > 0)}>
+  <AutoCard id="automations-handoff" title={t('limits.handoff.title')} help={t('limits.handoff.help')} {tag} {on} disabled={busy} onchange={toggleAll} {icon} {about} attention={asking.length > 0 || !!error || moved > 0 || (claudeOn && !!info.hooks_off) || (on && info.notes.length > 0)}>
     {#if asking.length}
-      <div class="inset ask" role="group" aria-label={t('limits.handoff.title')}>
-        {#if asking.includes('claude')}
-          <section class="part claude">
-            {@render head(t('limits.handoff.ask.title'), info.settings_file)}
-            <ul>
-              <li>{t('limits.handoff.ask.runs')}</li>
-              <li>{t('limits.handoff.ask.intro')}</li>
-              <li>
-                <span class="folder">{t('limits.handoff.ask.folder')}<code>{info.folder}</code></span>
-              </li>
-            </ul>
-          </section>
-        {/if}
-        {#if asking.includes('codex')}
-          <section class="part codex">
-            {@render head(t('limits.handoff.ask.codex.title'), info.codex_hooks_file)}
-            <ul>
-              <li>{t('limits.handoff.ask.codex.runs')}</li>
-              <li>{t('limits.handoff.ask.codex.intro')}</li>
-              <li>{t('limits.handoff.ask.codex.trust')}</li>
-              <li>
-                <span class="folder">{t('limits.handoff.ask.codex.folder')}<code>{info.codex_folder}</code></span>
-              </li>
-              <li>{t('limits.handoff.ask.codex.same')}</li>
-            </ul>
-          </section>
-        {/if}
-        <ul class="common">
-          <li>{t('limits.handoff.ask.only')}</li>
-          <li>{t('limits.handoff.ask.off')}</li>
-        </ul>
-        {#if error}<p class="error small" role="alert">{t('refresh.consent.failed', { why: hookError(error) })}</p>{/if}
-        <div class="actions">
-          <button class="btn" disabled={busy} onclick={(e) => backToSwitch(e, () => ((asking = []), (error = '')), () => !asking.length, opener)}>{t('common.cancel')}</button>
-          <button class="btn primary" disabled={busy} onclick={(e) => backToSwitch(e, () => apply(Object.fromEntries(asking.map((tool) => [tool, true]))), () => !asking.length, opener)}>{t('limits.handoff.ok')}</button>
-        </div>
-      </div>
+      {@const both = asking.includes('claude') && asking.includes('codex')}
+      <ConsentPanel
+        title={both ? t('limits.handoff.title') : asking.includes('codex') ? t('limits.handoff.ask.codex.title') : t('limits.handoff.ask.title')}
+        when={both ? t('limits.handoff.ask.when.both') : asking.includes('codex') ? t('limits.handoff.ask.codex.runs') : t('limits.handoff.ask.runs')}
+        scope={t('limits.handoff.ask.scope')}
+        requests={t('limits.handoff.ask.requests')}
+        off={t('limits.handoff.ask.off')}
+        okLabel={t('limits.handoff.ok')}
+        {busy}
+        error={error ? t('refresh.consent.failed', { why: hookError(error) }) : ''}
+        oncancel={(e) => backToSwitch(e, () => ((asking = []), (error = '')), () => !asking.length, opener)}
+        onconfirm={(e) => backToSwitch(e, () => apply(Object.fromEntries(asking.map((tool) => [tool, true]))), () => !asking.length, opener)}
+      >
+        {#snippet filesExtra()}
+          {#if info && asking.includes('claude')}
+            <div class="part claude">
+              <b>{t('limits.handoff.ask.title')}</b>
+              <code>{info.settings_file}</code>
+              <span class="subtle small">{t('limits.handoff.ask.intro')}</span>
+              <span class="folder">{t('limits.handoff.ask.folder')}<code>{info.folder}</code></span>
+            </div>
+          {/if}
+          {#if info && asking.includes('codex')}
+            <div class="part codex">
+              <b>{t('limits.handoff.ask.codex.title')}</b>
+              <code>{info.codex_hooks_file}</code>
+              <span class="subtle small">{t('limits.handoff.ask.codex.intro')} {t('limits.handoff.ask.codex.trust')}</span>
+              <span class="folder">{t('limits.handoff.ask.codex.folder')}<code>{info.codex_folder}</code></span>
+              <span class="subtle small">{t('limits.handoff.ask.codex.same')}</span>
+            </div>
+          {/if}
+          <span class="subtle small">{t('limits.handoff.ask.only')}</span>
+        {/snippet}
+      </ConsentPanel>
     {:else if error}
       <p class="error small" role="alert">{t('common.error', { e: hookError(error) })}</p>
     {/if}
@@ -303,39 +291,21 @@
     flex: none;
     margin-top: 2px;
   }
-  .ask {
-    display: grid;
-    gap: 14px;
-    padding: 18px 20px;
-    border-color: var(--hairline-strong);
-  }
   .part {
     display: grid;
-    gap: 12px;
-  }
-  .part + .part {
-    padding-top: 14px;
-    border-top: 1px solid var(--hairline);
-  }
-  .ask-head {
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-  }
-  .ask-head svg {
-    flex: none;
-    margin-top: 1px;
-    color: var(--tint-ink);
-  }
-  .ask-head div {
-    display: grid;
-    gap: 8px;
+    gap: 6px;
     justify-items: start;
     min-width: 0;
   }
-  .ask-head b {
-    font-size: 14px;
+  .part + .part {
+    padding-top: 10px;
+    border-top: 0.5px solid var(--hairline);
+    width: 100%;
+  }
+  .part b {
+    font-size: 12.5px;
     font-weight: 600;
+    color: var(--ink);
   }
   code {
     max-width: 100%;
@@ -348,37 +318,9 @@
   }
   .folder {
     display: grid;
-    gap: 6px;
+    gap: 4px;
     justify-items: start;
     min-width: 0;
-  }
-  .ask ul {
-    margin: 0;
-    padding: 0 0 0 30px;
-    list-style: none;
-    display: grid;
-    gap: 7px;
-    color: var(--ink-2);
-    font-size: 13px;
-  }
-  .ask li {
-    display: flex;
-    gap: 9px;
-    min-width: 0;
-  }
-  .ask li::before {
-    content: '•';
-    color: var(--tint-ink);
-  }
-  .actions {
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: 1fr;
-    justify-self: end;
-    gap: 8px;
-  }
-  .actions .btn {
-    justify-content: center;
   }
   .moved {
     margin: 0;
