@@ -56,7 +56,7 @@
 </script>
 
 {#if history && history.advice.length}
-  <h2 class="section">{t('advice.title')}</h2>
+  <h2 class="section">{t('advice.title')}{' '}<span class="subtle small basis">{t('limits.advice.basis', { n: 28 })}</span></h2>
   <div class="advice-grid">
     {#each history.advice as a (a.provider + (a.account ?? ''))}
       <PlanAdvice advice={a} {plans} compact />
@@ -122,7 +122,14 @@
 
 <style>
   .section {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
     margin: 8px 0 10px;
+  }
+  .section .basis {
+    margin: 0;
+    font-weight: 400;
   }
   .advice-grid {
     display: grid;

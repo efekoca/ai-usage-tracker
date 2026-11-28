@@ -40,6 +40,10 @@
   // 99.5 already prints as 100 %, so it counts as full here too
   const level = (pct: number) => (pct >= 99.5 ? 'full' : pct >= highAt ? 'high' : pct >= warnAt ? 'warn' : 'ok')
   const ago = (ms: number | null) => (ms === null ? '' : fmtDuration(now - ms))
+  const newestObserved = $derived.by(() => {
+    const times = group.rows.map((r) => r.observed_ms).filter((ms): ms is number => ms !== null)
+    return times.length ? Math.max(...times) : null
+  })
 
   let open = $state(false)
   const details = (l: LimitView) => {
@@ -64,6 +68,7 @@
     {#if acct}<span class="acct" title={acct}>{acct}</span>{/if}
     {#if group.plan}<span class="pill">{group.plan}</span>{/if}
     {#if acct && group.active}<span class="pill in-use">{t('accounts.inUse')}</span>{/if}
+    {#if newestObserved}<span class="spacer"></span><span class="when">{t('limits.observed', { t: ago(newestObserved) })}</span>{/if}
   </div>
 
   {#if group.rows.length === 0}
