@@ -154,6 +154,12 @@ describe('moving between pages', () => {
     expect([app.view, app.sessionsTab]).toEqual(['sessions', 'turns'])
     navigate('sessions')
     expect([app.view, app.sessionsTab]).toEqual(['sessions', 'list'])
+    navigate('cards')
+    expect([app.view, app.shareTab]).toEqual(['share', 'cards'])
+    navigate('settings:report')
+    expect([app.view, app.shareTab]).toEqual(['share', 'pdf'])
+    navigate('export')
+    expect([app.view, app.shareTab]).toEqual(['share', 'export'])
   })
 
   it('ignores a page it does not know', () => {

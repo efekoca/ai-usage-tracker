@@ -11,6 +11,8 @@
   import Toggle from '../components/Toggle.svelte'
   import Icon from '../components/Icon.svelte'
 
+  let { embedded = false }: { embedded?: boolean } = $props()
+
   const KINDS: CardKind[] = ['day', 'week', 'month', 'year']
   const FORMATS: CardFormat[] = ['story', 'square', 'landscape', 'wallpaper']
   const THEMES: CardTheme[] = ['navy', 'light', 'sunset', 'aurora']
@@ -226,9 +228,11 @@
     })
 </script>
 
-<header class="bar">
-  <h1>{t('nav.cards')}</h1>
-</header>
+{#if !embedded}
+  <header class="bar">
+    <h1>{t('nav.cards')}</h1>
+  </header>
+{/if}
 <p class="subtle small help">{t('cards.help')}</p>
 
 <div class="controls">

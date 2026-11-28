@@ -63,6 +63,7 @@
     usage: 'günlük daily dağılım breakdown projeler projects',
     efficiency: 'öneriler tips önbellek cache bağlam context deneyler experiments önce sonra before after',
     sessions: 'oturumlar sessions',
+    share: 'özet kartları summary cards pdf rapor report dışa aktar export csv json',
     widget: 'widget menü çubuğu menu bar tepsi tray görev çubuğu taskbar',
   }
 
@@ -95,6 +96,14 @@
     }
     const turnsLabel = t('sessions.tab.turns')
     out.push({ id: 'page:sessions:turns', group: 'pages', label: turnsLabel, detail: t('nav.sessions'), icon: 'sessions', keys: `${turnsLabel} ${t('nav.sessions')} turlar turns`, run: () => go('sessions', 'turns') })
+    for (const [tab, key, icon, former] of [
+      ['cards', 'share.tab.cards', 'images', 'özet kartları summary cards'],
+      ['pdf', 'share.tab.pdf', 'report', 'pdf rapor report'],
+      ['export', 'share.tab.export', 'download', 'csv json dışa aktar export'],
+    ] as const) {
+      const label = t(key)
+      out.push({ id: `page:share:${tab}`, group: 'pages', label, detail: t('nav.share'), icon, keys: `${label} ${t('nav.share')} ${former}`, run: () => go('share', tab) })
+    }
     const barLabel = t(app.info?.platform === 'macos' ? 'nav.menubar' : 'nav.taskbar')
     out.push({ id: 'page:widget:menubar', group: 'pages', label: barLabel, detail: navLabel('widget'), icon: 'menubar', keys: `${barLabel} ${navLabel('widget')} menü çubuğu menu bar tepsi tray görev çubuğu taskbar`, run: () => go('widget', 'menubar') })
     const autostart = app.info && app.info.platform !== 'windows' ? 'settings.autostart.mac' : 'settings.autostart'
