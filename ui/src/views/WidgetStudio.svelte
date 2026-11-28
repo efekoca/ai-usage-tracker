@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte'
-  import { accountName, app, latest, saveSettings } from '../lib/store.svelte'
-  import { api, PROVIDERS, type AntigravityPool, type Provider, type WidgetData, type WidgetItemKind, type WidgetSettings } from '../lib/api'
+  import { accountName, app, latest, navigate, saveSettings } from '../lib/store.svelte'
+  import { api, on, PROVIDERS, type AntigravityPool, type HotkeyStatus, type Provider, type WidgetData, type WidgetItemKind, type WidgetSettings } from '../lib/api'
   import { fmtPct, searchKey, t } from '../lib/i18n.svelte'
   import Segmented from '../components/Segmented.svelte'
   import Select from '../components/Select.svelte'
@@ -9,7 +9,7 @@
   import ColorPick from '../components/ColorPick.svelte'
   import Icon from '../components/Icon.svelte'
   import WidgetView from '../components/WidgetView.svelte'
-  import { cacheShown, setCacheShown } from '../lib/caches'
+  import { cacheShown } from '../lib/caches'
 
   // Windows sees a full-screen program; macOS lets the widget join one only without a Dock icon
   const behaviorKeys = $derived(
@@ -29,8 +29,68 @@
 
   let fonts = $state<string[]>([])
   let fontQuery = $state('')
+  const DEFAULT_HOTKEY = 'Ctrl+Alt+Shift+W'
+  let hk: HotkeyStatus | null = $state(null)
+  let recording = $state(false)
+  let hkError = $state('')
+  const NAMED: Record<string, string> = {
+    Space: 'Space', ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Home: 'Home', End: 'End',
+    PageUp: 'PageUp', PageDown: 'PageDown', Insert: 'Insert', Delete: 'Delete', Backquote: 'Backquote', Minus: 'Minus',
+    Equal: 'Equal', BracketLeft: 'BracketLeft', BracketRight: 'BracketRight', Backslash: 'Backslash', Semicolon: 'Semicolon',
+    Quote: 'Quote', Comma: 'Comma', Period: 'Period', Slash: 'Slash', Pause: 'Pause', PrintScreen: 'PrintScreen',
+  }
+  function keyName(code: string): string | null {
+    if (/^Key[A-Z]$/.test(code)) return code.slice(3)
+    if (/^Digit\d$/.test(code)) return code.slice(5)
+    if (/^F([1-9]|1\d|2[0-4])$/.test(code)) return code
+    if (/^Numpad\d$/.test(code)) return code
+    return NAMED[code] ?? null
+  }
+  const needsModifier = () =>
+    t(app.info?.platform === 'macos' ? 'settings.hotkey.err.hotkey_needs_modifier.mac' : app.info?.platform === 'windows' ? 'settings.hotkey.err.hotkey_needs_modifier' : 'settings.hotkey.err.hotkey_needs_modifier.linux')
+  const MAC_KEYS: Record<string, string> = { Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Super: '⌘', Up: '↑', Down: '↓', Left: '←', Right: '→' }
+  const MAC_ORDER = ['Ctrl', 'Alt', 'Shift', 'Super']
+  const keycaps = (v: string) => {
+    const parts = v.split('+')
+    if (app.info?.platform === 'windows') return parts.map((k) => (k === 'Super' ? 'Win' : k))
+    if (app.info?.platform !== 'macos') return parts
+    const rank = (k: string) => (MAC_ORDER.includes(k) ? MAC_ORDER.indexOf(k) : MAC_ORDER.length)
+    return [...parts].sort((a, b) => rank(a) - rank(b)).map((k) => MAC_KEYS[k] ?? k)
+  }
+  function onRecordKey(e: KeyboardEvent) {
+    e.preventDefault()
+    e.stopPropagation()
+    const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Super'].filter(Boolean) as string[]
+    if (e.key === 'Escape' && mods.length === 0) {
+      recording = false
+      hkError = ''
+      return
+    }
+    if (['Control', 'Alt', 'Shift', 'Meta', 'AltGraph'].includes(e.key)) return
+    const key = keyName(e.code)
+    if (!key) return
+    if (mods.length === 0) {
+      hkError = needsModifier()
+      return
+    }
+    setHotkey([...mods, key].join('+'))
+  }
+  async function setHotkey(v: string) {
+    try {
+      hk = await api.setHotkey(v)
+      ws.hotkey = hk.hotkey
+      if (app.settings) app.settings = { ...app.settings, widget: { ...app.settings.widget, hotkey: hk.hotkey } }
+      hkError = ''
+      recording = false
+    } catch (e) {
+      hkError = String(e) === 'hotkey_needs_modifier' ? needsModifier() : t(String(e) === 'hotkey_unknown_key' ? 'settings.hotkey.err.unknown' : 'settings.hotkey.err.taken')
+    }
+  }
   onMount(() => {
     api.listFonts().then((f) => (fonts = f)).catch(() => {})
+    api.hotkeyStatus().then((h) => (hk = h)).catch(() => {})
+    const sub = on('hotkey-changed', async () => (hk = await api.hotkeyStatus().catch(() => hk)))
+    return () => void sub.then((off) => off())
   })
   // follows new data like the widget does; a failed read keeps the last preview
   $effect(() => {
@@ -150,14 +210,13 @@
       layout: 'horizontal',
       items: (['primary', 'cost', 'limit_five_hour', 'limit_seven_day', 'opencode', 'tools', 'week_tokens', 'week_cost', 'month_cost', 'updated'] as WidgetItemKind[]).map((k, i) => ({ kind: k, enabled: i < 5 })),
       providers: [], provider_order: ['anthropic', 'google', 'openai'], antigravity_pool: 'fullest', accounts: [], primary_period: 'today', primary_metric: 'tokens', limit_style: 'ring', theme: 'system', accent: '',
-      corner_radius: 14, border: true, shadow: false, show_labels: true, show_icons: false, show_reset_time: false, warn_at: 70, high_at: 90,
+      corner_radius: 14, border: true, shadow: false, show_labels: true, show_icons: false, show_reset_time: false, warn_at: ws.warn_at, high_at: ws.high_at,
       always_on_top: true, lock_position: false, click_action: 'open_dashboard',
       font_family: '', text_scale: 1, number_scale: 1, number_weight: 700, tabular_nums: true,
-      // the shortcut changes only in Settings (it must register first)
       hotkey: ws.hotkey,
     }
     ws = d
-    commit(...(Object.keys(d) as Key[]).filter((k) => k !== 'visible' && k !== 'x' && k !== 'y' && k !== 'points' && k !== 'anchor' && k !== 'hotkey'))
+    commit(...(Object.keys(d) as Key[]).filter((k) => !['visible', 'x', 'y', 'points', 'anchor', 'hotkey', 'warn_at', 'high_at'].includes(k)))
     api.placeWidget('bottom-right')
   }
   const providers: Provider[] = PROVIDERS
@@ -209,12 +268,12 @@
         <Segmented label={t('ws.metric')} value={ws.primary_metric} options={[{ value: 'tokens', label: t('metric.tokens') }, { value: 'cost', label: t('metric.cost') }]} onchange={(v) => set('primary_metric', v)} />
       </div>
       <div class="item">
-        <span>{t('limits.mode')}<span class="subtle small block">{t('limits.mode.help')}</span></span>
-        <Segmented label={t('limits.mode')} value={app.settings?.limit_display ?? 'used'} options={[{ value: 'used', label: t('limits.mode.used') }, { value: 'remaining', label: t('limits.mode.remaining') }]} onchange={(v) => saveSettings({ limit_display: v })} />
+        <span>{t('limits.mode')}<span class="subtle small block">{t('settings.usesApp', { v: t(`limits.mode.${app.settings?.limit_display ?? 'used'}`) })}</span></span>
+        <button class="btn ghost small" onclick={() => navigate('settings:appearance-display', { from: true })}>{t('settings.change')}</button>
       </div>
       <div class="item">
-        <span>{t('ws.cache')}<span class="subtle small block">{t('ws.cache.help')}</span></span>
-        <Toggle checked={cacheShown('cache_widget')} label={t('ws.cache')} onchange={(v) => setCacheShown('cache_widget', v)} />
+        <span>{t('ws.cache')}<span class="subtle small block">{t(cacheShown('cache_widget') ? 'settings.on' : 'settings.off')}</span></span>
+        <button class="btn ghost small" onclick={() => navigate('settings:cache', { from: true })}>{t('settings.change')}</button>
       </div>
       <div class="item stack">
         <span>{t('ws.providers')}<span class="subtle small block">{t('ws.providers.help')}</span></span>
@@ -344,20 +403,6 @@
     </section>
 
     <section class="card group">
-      <h2>{t('ws.thresholds')}</h2>
-      <p class="subtle small">{t('ws.thresholds.help')}</p>
-      {#each [['warn_at', 'ws.warn'], ['high_at', 'ws.high']] as const as [key, label] (key)}
-        <div class="item">
-          <span><i class="dot {key}"></i>{t(label)}</span>
-          <div class="row slider">
-            <input type="range" min="1" max="100" step="1" value={ws[key]} aria-label={t(label)} oninput={(e) => set(key, Number(e.currentTarget.value))} />
-            <span class="num val">{fmtPct(ws[key])}</span>
-          </div>
-        </div>
-      {/each}
-    </section>
-
-    <section class="card group">
       <h2>{t('ws.behavior')}</h2>
       {#each behaviorKeys as key (key)}
         <div class="item">
@@ -365,6 +410,35 @@
           <Toggle checked={ws[key]} label={t(`ws.${key}`)} onchange={(v) => set(key, v)} />
         </div>
       {/each}
+      <div class="item" id="widget-hotkey">
+        <div>
+          <span>{t('settings.hotkey')}</span>
+          <div class="subtle small">{t('settings.hotkey.help')}</div>
+          {#if hk?.desktop}<div class="subtle small">{t('settings.hotkey.desktop')}</div>{/if}
+          {#if hkError || hk?.error}<div class="small err" role="alert">{hkError || t(hk?.error === 'hotkey_declined' ? 'settings.hotkey.err.declined' : hk?.error === 'hotkey_unknown_key' ? 'settings.hotkey.err.unknown' : 'settings.hotkey.err.taken')}</div>{/if}
+        </div>
+        <div class="row wrap end">
+          {#if recording}
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+            <div class="recorder" tabindex="0" role="textbox" aria-label={t('settings.hotkey.record')} onkeydown={onRecordKey} onblur={() => (recording = false)} {@attach (el: HTMLElement) => el.focus()}>
+              {t('settings.hotkey.record')}
+            </div>
+          {:else if ws.hotkey}
+            <span class="keys"><span class="sr-only">{ws.hotkey}</span>{#each keycaps(ws.hotkey) as k, i (i)}<kbd aria-hidden="true">{k}</kbd>{/each}</span>
+          {:else}
+            <span class="subtle small">{t('settings.hotkey.none')}</span>
+          {/if}
+          {#if !recording}
+            <button class="btn small" onclick={() => { hkError = ''; recording = true }}><Icon name="keyboard" size={14} />{t('settings.hotkey.change')}</button>
+            {#if ws.hotkey}<button class="btn ghost small" onclick={() => setHotkey('')}>{t('settings.hotkey.clear')}</button>{/if}
+            {#if ws.hotkey !== DEFAULT_HOTKEY}<button class="btn ghost small" onclick={() => setHotkey(DEFAULT_HOTKEY)}>{t('settings.hotkey.reset')}</button>{/if}
+          {/if}
+        </div>
+      </div>
+      <div class="item">
+        <span>{t('ws.thresholds')}<span class="subtle small block">{t('ws.warn')} {fmtPct(ws.warn_at)}, {t('ws.high')} {fmtPct(ws.high_at)}</span></span>
+        <button class="btn ghost small" onclick={() => navigate('settings:notify-thresholds', { from: true })}>{t('settings.change')}</button>
+      </div>
       <div class="item">
         <span>{t('ws.click')}</span>
         <Segmented label={t('ws.click')} value={ws.click_action} options={[{ value: 'open_dashboard', label: t('ws.click.open') }, { value: 'none', label: t('ws.click.none') }]} onchange={(v) => set('click_action', v)} />
@@ -581,18 +655,35 @@
     display: block;
     margin-top: 2px;
   }
-  .dot {
-    display: inline-block;
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    margin-right: 8px;
+  .err {
+    color: var(--bad-ink);
+    margin-top: 4px;
   }
-  .dot.warn_at {
-    background: var(--serious);
+  .wrap {
+    flex-wrap: wrap;
   }
-  .dot.high_at {
-    background: var(--critical);
+  .end {
+    justify-content: flex-end;
+  }
+  .keys {
+    display: inline-flex;
+    gap: 4px;
+  }
+  kbd {
+    font: 600 12px/1 var(--font);
+    padding: 5px 7px;
+    border-radius: 6px;
+    background: var(--surface-2);
+    border: 0.5px solid var(--hairline-strong);
+    box-shadow: 0 1px 0 var(--hairline-strong);
+  }
+  .recorder {
+    font-size: 13px;
+    padding: 7px 12px;
+    border-radius: 8px;
+    border: 1px dashed var(--accent);
+    color: var(--ink-2);
+    outline: none;
   }
   .corners {
     display: grid;

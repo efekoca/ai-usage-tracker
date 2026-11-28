@@ -6,6 +6,7 @@ import { scrollPageBack, scrollPageTo } from './scroll'
 const VIEWS = ['overview', 'tips', 'daily', 'breakdown', 'sessions', 'cache', 'context', 'limits', 'projects', 'cards', 'sources', 'widget', 'menubar', 'settings'] as const
 export type View = (typeof VIEWS)[number]
 export type LimitsTab = 'current' | 'history' | 'plans'
+export type SettingsTab = 'general' | 'appearance' | 'notify' | 'pricing' | 'data' | 'about'
 
 export const app = $state({
   ready: false,
@@ -23,6 +24,7 @@ export const app = $state({
   scan: null as ScanStatus | null,
   update: null as UpdateStatus | null,
   limitsTab: 'current' as LimitsTab,
+  settingsTab: 'general' as SettingsTab,
   /** A session the Sessions page opens once it loads (`tool` + `session_id`), set from the command palette. */
   openSession: null as string | null,
   /** Folders "Delete all data" could not empty, for the first setup to name. */
@@ -42,8 +44,23 @@ const pageEl = () => document.querySelector<HTMLElement>('main.content > .page')
  * Opens a page, or one part of it as `view:part`; that part's element has the id `view-part`.
  * `from` marks a link inside a page: the page it leaves is kept for the way back.
  */
+const SETTINGS_TABS: Record<string, SettingsTab> = {
+  general: 'general',
+  budget: 'general',
+  appearance: 'appearance',
+  cache: 'appearance',
+  notify: 'notify',
+  pricing: 'pricing',
+  data: 'data',
+  privacy: 'data',
+  report: 'data',
+  about: 'about',
+  updates: 'about',
+}
+
 export function navigate(target: string, { from = false } = {}) {
-  const [view, part] = target.split(':')
+  const [rawView, part] = target.split(':')
+  const view = rawView === 'settings' && (part === 'widget' || part === 'hotkey') ? 'widget' : rawView
   if (!(VIEWS as readonly string[]).includes(view)) return
   if (!from) back.view = null
   else if (view !== app.view) {
@@ -56,6 +73,15 @@ export function navigate(target: string, { from = false } = {}) {
     const tab = part?.split('-')[0] ?? 'current'
     app.limitsTab = tab === 'history' || tab === 'plans' ? tab : 'current'
     if (!part || part === 'current' || part === 'history') return
+  }
+  if (view === 'settings') {
+    const head = part?.split('-')[0] ?? 'general'
+    app.settingsTab = SETTINGS_TABS[head] ?? 'general'
+    if (!part || part === app.settingsTab) return
+  }
+  if (view === 'widget' && rawView === 'settings') {
+    if (part === 'hotkey') reveal('widget-hotkey')
+    return
   }
   if (part) reveal(`${view}-${part}`)
 }
