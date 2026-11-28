@@ -1,22 +1,23 @@
 <script lang="ts">
-  import { untrack } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import { accountKey, app, latest, navLabel, providerAccount, setFilter, setPeriod } from '../lib/store.svelte'
   import { localDate, t, toolLabel } from '../lib/i18n.svelte'
   import { api, type Period, type Tool } from '../lib/api'
-  import Segmented from './Segmented.svelte'
+  import { lastMonthRange, lastWeekRange, MORE_CHOICES, periodChoice, QUICK_CHOICES, type MoreChoice, type PeriodChoice } from '../lib/periods'
   import Select from './Select.svelte'
   import Icon from './Icon.svelte'
 
-  type Kind = Period['kind']
-  const kinds: Kind[] = ['today', 'days7', 'month1', 'months3', 'months6', 'year1', 'all', 'custom']
   const twoWeeks = (today: string) => {
     const d = new Date(`${today}T00:00:00`)
     return { from: localDate(new Date(d.getFullYear(), d.getMonth(), d.getDate() - 13)), to: today }
   }
   const start = app.period.kind === 'custom' ? app.period : twoWeeks(app.today)
-  let kind: Kind = $state(app.period.kind)
   let from = $state(start.from)
   let to = $state(start.to)
+  let customOpen = $state(periodChoice(app.period, app.today) === 'custom')
+  let moreOpen = $state(false)
+  let moreWrap: HTMLDivElement | undefined = $state()
+
   // until a custom range is applied, the one offered moves on at midnight
   $effect(() => {
     const next = twoWeeks(app.today)
@@ -24,65 +25,152 @@
     from = next.from
     to = next.to
   })
+
+  onMount(() => {
+    const away = (e: PointerEvent) => {
+      if (moreOpen && moreWrap && !moreWrap.contains(e.target as Node)) moreOpen = false
+    }
+    window.addEventListener('pointerdown', away)
+    return () => window.removeEventListener('pointerdown', away)
+  })
+
   let showFilters = $state(false)
   let models: string[] = $state([])
   let projects: { id: number; name: string; hidden: boolean }[] = $state([])
 
-  // refetched on every data change too, so hiding a project never leaves its real name in the list
   $effect(() => {
-    if (!showFilters) return
+    const needProjects = showFilters || (app.filter.projects?.length ?? 0) > 0
+    if (!showFilters && !needProjects) return
     void app.tick
-    const stop = [latest(() => api.models(), (m) => (models = m)), latest(() => api.projects(), (p) => (projects = p))]
+    const stop: (() => void)[] = []
+    if (showFilters) stop.push(latest(() => api.models(), (m) => (models = m)))
+    if (needProjects) stop.push(latest(() => api.projects(), (p) => (projects = p)))
     return () => stop.forEach((f) => f())
   })
 
+  const choice = $derived<PeriodChoice>(customOpen ? 'custom' : periodChoice(app.period, app.today))
+  const moreActive = $derived((MORE_CHOICES as readonly string[]).includes(choice))
   const customError = $derived(!from || !to ? t('period.invalid.empty') : from > to ? t('period.invalid.order') : '')
-  function pick(k: Kind) {
-    // the dates shown apply at once, so the selected period always matches the data
-    if (k !== 'custom') return setPeriod({ kind: k } as Period)
-    // dates left half-typed give way to the range in use, else the last two weeks
-    if (customError) {
-      const r = app.period.kind === 'custom' ? app.period : twoWeeks(app.today)
+
+  function pick(c: PeriodChoice) {
+    moreOpen = false
+    if (c === 'custom') {
+      customOpen = true
+      if (customError) {
+        const r = app.period.kind === 'custom' ? app.period : twoWeeks(app.today)
+        from = r.from
+        to = r.to
+      }
+      applyCustom()
+      return
+    }
+    customOpen = false
+    if (c === 'lastWeek') {
+      const r = lastWeekRange(app.today)
       from = r.from
       to = r.to
+      setPeriod({ kind: 'custom', ...r })
+      return
     }
-    applyCustom()
+    if (c === 'lastMonth') {
+      const r = lastMonthRange(app.today)
+      from = r.from
+      to = r.to
+      setPeriod({ kind: 'custom', ...r })
+      return
+    }
+    setPeriod({ kind: c } as Period)
   }
   function applyCustom() {
     if (customError) return
     setPeriod({ kind: 'custom', from, to })
   }
+  function onMenuKey(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      moreOpen = false
+    }
+  }
+
   const activeFilters = $derived((app.filter.tools?.length ?? 0) + (app.filter.models?.length ?? 0) + (app.filter.projects?.length ?? 0) + (app.filter.accounts?.length ?? 0))
   const pickedAccount = $derived(app.filter.accounts?.[0] ?? '')
   const tools: Tool[] = ['claude_code', 'codex', 'antigravity', 'opencode']
+
+  type Chip = { id: string; label: string; remove: () => void }
+  const chips = $derived.by((): Chip[] => {
+    const out: Chip[] = []
+    for (const tl of app.filter.tools ?? []) {
+      out.push({ id: `t:${tl}`, label: toolLabel(tl), remove: () => setFilter({ ...app.filter, tools: (app.filter.tools ?? []).filter((x) => x !== tl) }) })
+    }
+    for (const m of app.filter.models ?? []) {
+      out.push({ id: `m:${m}`, label: m, remove: () => setFilter({ ...app.filter, models: (app.filter.models ?? []).filter((x) => x !== m) }) })
+    }
+    for (const id of app.filter.projects ?? []) {
+      const p = projects.find((x) => x.id === id)
+      const label = !p || p.hidden || app.settings?.hide_project_names ? `${t('projects.hidden')} #${id}` : p.name
+      out.push({ id: `p:${id}`, label, remove: () => setFilter({ ...app.filter, projects: (app.filter.projects ?? []).filter((x) => x !== id) }) })
+    }
+    for (const ak of app.filter.accounts ?? []) {
+      const a = app.accounts.find((x) => accountKey(x.provider, x.id) === ak)
+      const label = a ? providerAccount(a.provider, a.id) : ak
+      out.push({ id: `a:${ak}`, label, remove: () => setFilter({ ...app.filter, accounts: (app.filter.accounts ?? []).filter((x) => x !== ak) }) })
+    }
+    return out
+  })
 </script>
 
 <header class="bar">
   <h1>{navLabel(app.view)}</h1>
   <div class="spacer"></div>
-  <span class="wide"><Segmented label={t('period.label')} options={kinds.map((k) => ({ value: k, label: t(`period.${k}`) }))} bind:value={kind} onchange={pick} /></span>
-  <span class="narrow">
-    <Select
-      label={t('period.label')}
-      value={kind}
-      minWidth={150}
-      options={kinds.map((k) => ({ value: k, label: t(`period.${k}`) }))}
-      onchange={(v) => {
-        kind = v as Kind
-        pick(kind)
-      }}
-    />
-  </span>
+  <div class="periods" role="group" aria-label={t('period.label')}>
+    {#each QUICK_CHOICES as q (q)}
+      <button class="pbtn" class:active={choice === q} aria-pressed={choice === q} onclick={() => pick(q)}>{t(`period.${q}`)}</button>
+    {/each}
+    <div class="more-wrap" bind:this={moreWrap}>
+      <button
+        class="pbtn more-btn"
+        class:active={moreActive}
+        aria-haspopup="menu"
+        aria-expanded={moreOpen}
+        onclick={() => (moreOpen = !moreOpen)}
+        onkeydown={onMenuKey}
+      >
+        <span>{moreActive ? t(`period.${choice}`) : t('period.more')}</span>
+        <span class="chev" class:open={moreOpen}><Icon name="chevron" size={11} /></span>
+      </button>
+      {#if moreOpen}
+        <div class="pmenu" role="menu" tabindex="-1" aria-label={t('period.more')} onkeydown={onMenuKey}>
+          {#each MORE_CHOICES as m (m)}
+            <button role="menuitemradio" aria-checked={choice === m} class:active={choice === m} onclick={() => pick(m as MoreChoice)}>
+              <span>{t(`period.${m}`)}</span>
+              {#if choice === m}<Icon name="check" size={13} />{/if}
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  </div>
   <button class="btn" class:primary={activeFilters > 0} aria-expanded={showFilters} onclick={() => (showFilters = !showFilters)}>
     <Icon name="filter" size={15} />{t('common.filters')}{activeFilters ? ` (${activeFilters})` : ''}
   </button>
 </header>
-{#if kind === 'custom'}
+{#if customOpen}
   <div class="sub">
     <label>{t('period.from')} <input class="field" type="date" bind:value={from} max={to} /></label>
     <label>{t('period.to')} <input class="field" type="date" bind:value={to} min={from} /></label>
     <button class="btn primary" onclick={applyCustom} disabled={!!customError}>{t('period.apply')}</button>
     {#if customError}<span class="err" role="alert">{customError}</span>{/if}
+  </div>
+{/if}
+{#if !showFilters && chips.length}
+  <div class="sub chips">
+    {#each chips as c (c.id)}
+      <button class="chip" aria-label={t('common.removeFilter', { name: c.label })} onclick={c.remove}>
+        <span>{c.label}</span>
+        <Icon name="close" size={11} />
+      </button>
+    {/each}
+    <button class="btn ghost small" onclick={() => setFilter({})}>{t('common.clearAll')}</button>
   </div>
 {/if}
 {#if showFilters}
@@ -119,7 +207,7 @@
       </label>
     {/if}
     {#if activeFilters}
-      <button class="btn ghost" onclick={() => setFilter({})}>{t('common.clear')}</button>
+      <button class="btn ghost" onclick={() => setFilter({})}>{t('common.clearAll')}</button>
     {/if}
   </div>
 {/if}
@@ -128,17 +216,102 @@
   .bar {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 10px 12px;
     padding: 22px 28px 12px;
     flex-wrap: wrap;
   }
   .spacer {
     flex: 1;
   }
+  .periods {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 10px;
+    background: var(--surface-2);
+    border: 0.5px solid var(--hairline);
+  }
+  .pbtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 11px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .pbtn:hover {
+    color: var(--ink);
+  }
+  .pbtn.active {
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: var(--shadow);
+  }
+  .more-wrap {
+    position: relative;
+  }
+  .chev {
+    display: inline-flex;
+    transform: rotate(90deg);
+    transition: transform var(--dur) var(--ease);
+  }
+  .chev.open {
+    transform: rotate(-90deg);
+  }
+  .pmenu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    z-index: 20;
+    min-width: 168px;
+    padding: 4px;
+    border-radius: 10px;
+    background: var(--surface);
+    border: 0.5px solid var(--hairline-strong);
+    box-shadow: var(--shadow-pop);
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .pmenu button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    padding: 7px 10px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .pmenu button:hover,
+  .pmenu button:focus-visible {
+    background: var(--surface-hover);
+    outline: none;
+  }
+  .pmenu button.active {
+    font-weight: 600;
+    color: var(--accent);
+  }
   .sub {
     display: flex;
     align-items: center;
-    gap: 14px;
+    gap: 10px 14px;
     padding: 0 28px 12px;
     flex-wrap: wrap;
     font-size: 13px;
@@ -149,19 +322,28 @@
     align-items: center;
     gap: 8px;
   }
+  .chips {
+    gap: 6px 8px;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 999px;
+    border: 0.5px solid var(--hairline-strong);
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+  .chip:hover {
+    background: var(--surface-hover);
+  }
   .err {
     color: var(--bad-ink);
-  }
-  .narrow {
-    display: none;
-  }
-  @container main (max-width: 680px) {
-    .wide {
-      display: none;
-    }
-    .narrow {
-      display: contents;
-    }
   }
   @container main (max-width: 1040px) {
     .bar {
@@ -171,5 +353,4 @@
       padding: 0 20px 12px;
     }
   }
-
 </style>

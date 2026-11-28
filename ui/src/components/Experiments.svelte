@@ -139,7 +139,7 @@
   const muchUnpriced = (m: MarkerView) => [m.before, m.after].some((s) => s.requests > 0 && s.unpriced_requests / s.requests > UNPRICED)
 </script>
 
-<h2 class="section">{t('experiment.title')}</h2>
+<h2 class="section">{t('experiment.title')}{' '}<span class="subtle small scope-tag">{t('experiment.scope')}</span></h2>
 <p class="subtle small lead">{t('experiment.lead')}</p>
 
 <form
@@ -225,7 +225,13 @@
 
 <style>
   .section {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
     margin: 24px 0 4px;
+  }
+  .scope-tag {
+    font-weight: 400;
   }
   .lead {
     margin: 0 0 12px;

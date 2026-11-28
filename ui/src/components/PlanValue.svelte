@@ -204,6 +204,7 @@
 <section class="card value">
   <div class="card-head">
     <h2>{t('value.title')}</h2>
+    <span class="pill scope">{t(cycles.some(Boolean) ? 'value.scope.cycle' : 'value.scope.rolling')}</span>
     <Explain>
       <p>{t('value.notSavings')}</p>
       <p>{t('value.lowerBound')}</p>

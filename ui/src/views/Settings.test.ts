@@ -125,7 +125,7 @@ describe('the Settings page', () => {
     navigate('settings:data')
     const t = await render()
     const text = t.querySelector('#settings-data')?.textContent ?? ''
-    expect(text).toContain('7D')
+    expect(text).toContain('7 days')
     expect(text).toContain('Codex')
     expect(text).toContain('independent of period and filters')
   })

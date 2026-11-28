@@ -60,6 +60,10 @@
       .map((g) => ({ g, pick: pickHeadline(g.rows) }))
       .filter((x): x is { g: (typeof x)['g']; pick: NonNullable<(typeof x)['pick']> } => x.pick !== null),
   )
+  const newestObserved = $derived.by(() => {
+    const times = limitRows.flatMap(({ g }) => g.rows.map((r) => r.observed_ms)).filter((ms): ms is number => ms !== null)
+    return times.length ? Math.max(...times) : null
+  })
 
   const accuracy = $derived.by(() => {
     const by = r?.by_accuracy ?? {}
@@ -88,6 +92,7 @@
 <section class="card limits-card">
   <div class="card-head">
     <h2>{t('overview.limitsNow')}</h2>
+    {#if newestObserved}<span class="subtle small">{t('limits.observed', { t: ago(newestObserved) })}</span>{/if}
     <span class="spacer"></span>
     <button class="btn ghost small" aria-label={t('overview.openLimits')} title={t('overview.openLimits')} onclick={() => navigate('limits', { from: true })}>
       {t('nav.limits')}<Icon name="chevron" size={13} />
