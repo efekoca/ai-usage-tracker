@@ -5,14 +5,12 @@
   import { fmtClock, fmtWhen, has, hookError, t } from '../lib/i18n.svelte'
   import AutoCard from './AutoCard.svelte'
   import ConsentPanel from './ConsentPanel.svelte'
-  import Icon from './Icon.svelte'
   import HooksOff from './HooksOff.svelte'
   import Toggle from './Toggle.svelte'
 
   let info = $state<HandoffInfo | null>(null)
   // which tools the consent panel is for
   let asking = $state<HandoffAgent[]>([])
-  let how = $state(false)
   let busy = $state(false)
   let error = $state('')
   let failed = $state<{ id: string; why: string } | null>(null)
@@ -103,25 +101,20 @@
 {/snippet}
 
 {#snippet about()}
-  <button class="how" aria-expanded={how} aria-controls="handoff-how" onclick={() => (how = !how)}>
-    {t('limits.resume.how')}<span class="chev" class:up={how}><Icon name="chevron" size={11} /></span>
-  </button>
-  {#if how}
-    <ul class="how-list" id="handoff-how">
-      <li>
-        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
-        <span>{t('limits.handoff.note.status')}</span>
-      </li>
-      <li>
-        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4-1 11-11-3-3L5 16z" /></svg>
-        <span>{t('limits.handoff.note.once')}</span>
-      </li>
-      <li>
-        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
-        <span>{t('limits.handoff.note.keep')}</span>
-      </li>
-    </ul>
-  {/if}
+  <ul class="how-list" id="handoff-how">
+    <li>
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
+      <span>{t('limits.handoff.note.status')}</span>
+    </li>
+    <li>
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4-1 11-11-3-3L5 16z" /></svg>
+      <span>{t('limits.handoff.note.once')}</span>
+    </li>
+    <li>
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
+      <span>{t('limits.handoff.note.keep')}</span>
+    </li>
+  </ul>
 {/snippet}
 
 {#if info}
@@ -239,57 +232,6 @@
   }
   .empty-line svg {
     flex: none;
-  }
-  .how {
-    justify-self: start;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    margin-top: 2px;
-    padding: 0;
-    border: 0;
-    border-radius: 4px;
-    background: none;
-    color: var(--tint-ink);
-    font: inherit;
-    font-size: 12.5px;
-    font-weight: 500;
-    cursor: pointer;
-  }
-  .how:hover {
-    color: var(--ink);
-  }
-  .how:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-  .chev {
-    display: inline-flex;
-    transform: rotate(90deg);
-    transition: transform var(--dur) var(--ease);
-  }
-  .chev.up {
-    transform: rotate(-90deg);
-  }
-  .how-list {
-    margin: 4px 0 0;
-    padding: 0;
-    max-width: 640px;
-    list-style: none;
-    display: grid;
-    gap: 7px;
-    font-size: 12.5px;
-    line-height: 1.45;
-    color: var(--ink-3);
-  }
-  .how-list li {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-  }
-  .how-list svg {
-    flex: none;
-    margin-top: 2px;
   }
   .part {
     display: grid;

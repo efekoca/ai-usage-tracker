@@ -15,8 +15,41 @@
   let from = $state(start.from)
   let to = $state(start.to)
   let customOpen = $state(periodChoice(app.period, app.today) === 'custom')
-  let moreOpen = $state(false)
+  let moreHover = $state(false)
+  let morePin = $state(false)
+  const moreOpen = $derived(moreHover || morePin)
   let moreWrap: HTMLDivElement | undefined = $state()
+  let moreOpenTimer: ReturnType<typeof setTimeout> | undefined
+  let moreCloseTimer: ReturnType<typeof setTimeout> | undefined
+
+  const clearMoreTimers = () => {
+    clearTimeout(moreOpenTimer)
+    clearTimeout(moreCloseTimer)
+  }
+  function closeMore() {
+    clearMoreTimers()
+    moreHover = false
+    morePin = false
+  }
+  function moreEnter() {
+    clearTimeout(moreCloseTimer)
+    if (moreOpen) return
+    moreOpenTimer = setTimeout(() => (moreHover = true), 120)
+  }
+  function moreLeave() {
+    clearTimeout(moreOpenTimer)
+    if (!moreHover) return
+    moreCloseTimer = setTimeout(() => (moreHover = false), 180)
+  }
+  function toggleMore() {
+    clearMoreTimers()
+    if (morePin) {
+      morePin = false
+      moreHover = false
+    } else {
+      morePin = true
+    }
+  }
 
   // until a custom range is applied, the one offered moves on at midnight
   $effect(() => {
@@ -28,10 +61,13 @@
 
   onMount(() => {
     const away = (e: PointerEvent) => {
-      if (moreOpen && moreWrap && !moreWrap.contains(e.target as Node)) moreOpen = false
+      if (moreOpen && moreWrap && !moreWrap.contains(e.target as Node)) closeMore()
     }
     window.addEventListener('pointerdown', away)
-    return () => window.removeEventListener('pointerdown', away)
+    return () => {
+      clearMoreTimers()
+      window.removeEventListener('pointerdown', away)
+    }
   })
 
   let showFilters = $state(false)
@@ -53,7 +89,7 @@
   const customError = $derived(!from || !to ? t('period.invalid.empty') : from > to ? t('period.invalid.order') : '')
 
   function pick(c: PeriodChoice) {
-    moreOpen = false
+    closeMore()
     if (c === 'custom') {
       customOpen = true
       if (customError) {
@@ -88,7 +124,7 @@
   function onMenuKey(e: KeyboardEvent) {
     if (e.key === 'Escape') {
       e.preventDefault()
-      moreOpen = false
+      closeMore()
     }
   }
 
@@ -126,13 +162,13 @@
     {#each QUICK_CHOICES as q (q)}
       <button class="pbtn" class:active={choice === q} aria-pressed={choice === q} onclick={() => pick(q)}>{t(`period.${q}`)}</button>
     {/each}
-    <div class="more-wrap" bind:this={moreWrap}>
+    <div class="more-wrap" role="presentation" bind:this={moreWrap} onmouseenter={moreEnter} onmouseleave={moreLeave}>
       <button
         class="pbtn more-btn"
         class:active={moreActive}
         aria-haspopup="menu"
         aria-expanded={moreOpen}
-        onclick={() => (moreOpen = !moreOpen)}
+        onclick={toggleMore}
         onkeydown={onMenuKey}
       >
         <span>{moreActive ? t(`period.${choice}`) : t('period.more')}</span>
@@ -281,6 +317,14 @@
     display: flex;
     flex-direction: column;
     gap: 1px;
+  }
+  .pmenu::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: -8px;
+    height: 8px;
   }
   .pmenu button {
     display: flex;

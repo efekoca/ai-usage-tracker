@@ -6,14 +6,12 @@
   import { fmtClock, fmtDuration, fmtWhen, has, hookError, named, t, windowLabel } from '../lib/i18n.svelte'
   import AutoCard from './AutoCard.svelte'
   import ConsentPanel from './ConsentPanel.svelte'
-  import Icon from './Icon.svelte'
   import HooksOff from './HooksOff.svelte'
 
   type Waiting = ResumeInfo['waiting'][number]
 
   let info = $state<ResumeInfo | null>(null)
   let asking = $state(false)
-  let how = $state(false)
   let busy = $state(false)
   let error = $state('')
   // the time left is told to the minute
@@ -94,27 +92,22 @@
   <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7" /><path d="M3 4v5h5" /><path d="M10 9l5 3-5 3z" fill="currentColor" stroke="none" /></svg>
 {/snippet}
 
-<!-- what to know sits under the description, folded away until asked for -->
+<!-- shown in the title's Explain popover -->
 {#snippet about()}
-  <button class="how" aria-expanded={how} aria-controls="resume-how" onclick={() => (how = !how)}>
-    {t('limits.resume.how')}<span class="chev" class:up={how}><Icon name="chevron" size={11} /></span>
-  </button>
-  {#if how}
-    <ul class="how-list" id="resume-how">
-      <li>
-        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></svg>
-        <span>{t('limits.resume.note.awake')}</span>
-      </li>
-      <li>
-        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6z" /></svg>
-        <span>{t('limits.resume.note.permissions')}</span>
-      </li>
-      <li>
-        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4-1 11-11-3-3L5 16z" /></svg>
-        <span>{t('limits.resume.note.ends')}</span>
-      </li>
-    </ul>
-  {/if}
+  <ul class="how-list" id="resume-how">
+    <li>
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></svg>
+      <span>{t('limits.resume.note.awake')}</span>
+    </li>
+    <li>
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6z" /></svg>
+      <span>{t('limits.resume.note.permissions')}</span>
+    </li>
+    <li>
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4-1 11-11-3-3L5 16z" /></svg>
+      <span>{t('limits.resume.note.ends')}</span>
+    </li>
+  </ul>
 {/snippet}
 
 {#if info}
@@ -247,57 +240,6 @@
   }
   .empty-line svg {
     flex: none;
-  }
-  .how {
-    justify-self: start;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    margin-top: 2px;
-    padding: 0;
-    border: 0;
-    border-radius: 4px;
-    background: none;
-    color: var(--tint-ink);
-    font: inherit;
-    font-size: 12.5px;
-    font-weight: 500;
-    cursor: pointer;
-  }
-  .how:hover {
-    color: var(--ink);
-  }
-  .how:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-  .chev {
-    display: inline-flex;
-    transform: rotate(90deg);
-    transition: transform var(--dur) var(--ease);
-  }
-  .chev.up {
-    transform: rotate(-90deg);
-  }
-  .how-list {
-    margin: 4px 0 0;
-    padding: 0;
-    max-width: 640px;
-    list-style: none;
-    display: grid;
-    gap: 7px;
-    font-size: 12.5px;
-    line-height: 1.45;
-    color: var(--ink-3);
-  }
-  .how-list li {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-  }
-  .how-list svg {
-    flex: none;
-    margin-top: 2px;
   }
   .error {
     margin: 0;

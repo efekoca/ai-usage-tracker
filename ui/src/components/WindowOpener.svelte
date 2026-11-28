@@ -110,8 +110,12 @@
   <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8" /><path d="M12 9v4l2.6 1.6M9 2h6" /></svg>
 {/snippet}
 
+{#snippet about()}
+  <p>{t('opener.cost')}</p>
+{/snippet}
+
 {#if info && o}
-  <AutoCard id="automations-opener" title={t('opener.title')} help={t('opener.help')} {tag} on={o.enabled} onchange={toggle} {icon} attention={asking || !!error}>
+  <AutoCard id="automations-opener" title={t('opener.title')} help={t('opener.help')} {tag} on={o.enabled} onchange={toggle} {icon} {about} attention={asking || !!error}>
     {#if asking}
       <ConsentPanel
         title={t('opener.ask.title')}
@@ -197,11 +201,11 @@
           </div>
         </div>
       {/if}
+      <p class="note">
+        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 7.5v.5" /></svg>
+        <span>{t('opener.cost')}</span>
+      </p>
     {/if}
-    <p class="note">
-      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 7.5v.5" /></svg>
-      <span>{t('opener.cost')}</span>
-    </p>
   </AutoCard>
 {/if}
 

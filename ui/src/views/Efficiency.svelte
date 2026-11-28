@@ -18,10 +18,10 @@
     label={t('nav.efficiency')}
     bind:value={app.efficiencyTab}
     options={[
-      { value: 'tips', label: t('efficiency.tab.tips') },
       { value: 'cache', label: t('efficiency.tab.cache') },
       { value: 'context', label: t('efficiency.tab.context') },
       { value: 'experiments', label: t('efficiency.tab.experiments') },
+      { value: 'tips', label: t('efficiency.tab.tips') },
     ]}
   />
 </header>

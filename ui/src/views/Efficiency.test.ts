@@ -28,7 +28,7 @@ const totals = { events: 10, tokens, total_tokens: 11_500, cost: { input: 0.1, o
 let done: (() => void)[] = []
 beforeEach(() => {
   app.view = 'efficiency'
-  app.efficiencyTab = 'tips'
+  app.efficiencyTab = 'cache'
   app.settings = { onboarded: true, enabled_sources: ['claude_code'], cache_timer: true, capture: { statusline: true }, markers: [] } as unknown as Settings
   app.report = {
     range: { from_ms: 0, to_ms: Date.now() },
@@ -76,7 +76,7 @@ const settle = async () => {
 }
 
 describe('the Efficiency page', () => {
-  it('switches between Tips, Cache, Context, and Before and after tabs and shows subagent findings in Tips', async () => {
+  it('opens on Cache, switches across tabs, and shows subagent findings in Tips', async () => {
     const target = document.body.appendChild(document.createElement('div'))
     const c = mount(Efficiency, { target })
     done.push(() => {
@@ -86,15 +86,16 @@ describe('the Efficiency page', () => {
     await settle()
 
     const tabs = [...target.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-    expect(tabs.map((b) => b.textContent?.trim())).toEqual(['Tips', 'Cache', 'Context', 'Before and after'])
-    expect(target.querySelector('.sub-findings')?.textContent).toContain('Subagents do not hurt')
-
-    tabs[1].click()
-    await settle()
+    expect(tabs.map((b) => b.textContent?.trim())).toEqual(['Cache', 'Context', 'Before and after', 'Tips'])
     expect(app.efficiencyTab).toBe('cache')
     expect(target.querySelectorAll('section.card').length).toBeLessThanOrEqual(5)
 
     tabs[3].click()
+    await settle()
+    expect(app.efficiencyTab).toBe('tips')
+    expect(target.querySelector('.sub-findings')?.textContent).toContain('Subagents do not hurt')
+
+    tabs[2].click()
     await settle()
     expect(app.efficiencyTab).toBe('experiments')
   })

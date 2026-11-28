@@ -86,9 +86,9 @@ describe('continuing after a limit resets', () => {
     expect(target.querySelector('.empty-line')?.textContent?.trim()).toBe('No conversation is waiting')
   })
 
-  it('keeps what to know folded away until asked for', async () => {
+  it('keeps what to know in the header help popover until asked for', async () => {
     const target = await render(info({ waiting: [waiting()] }))
-    const how = target.querySelector<HTMLButtonElement>('.how')!
+    const how = target.querySelector<HTMLButtonElement>('.explain .q')!
     expect([how.getAttribute('aria-expanded'), target.querySelector('#resume-how')]).toEqual(['false', null])
     expect(target.querySelector('.empty-line'), 'a conversation waits').toBeNull()
     how.click()

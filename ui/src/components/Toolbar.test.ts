@@ -85,4 +85,40 @@ describe('the Toolbar', () => {
     flushSync()
     expect(app.filter).toEqual({})
   })
+
+  it('opens the More period menu on hover, keeps it open on click-pin, and closes on leave', async () => {
+    vi.useFakeTimers()
+    try {
+      const target = document.body.appendChild(document.createElement('div'))
+      const c = mount(Toolbar, { target })
+      done.push(() => {
+        unmount(c)
+        target.remove()
+      })
+      flushSync()
+
+      const wrap = target.querySelector<HTMLElement>('.more-wrap')!
+      const btn = target.querySelector<HTMLButtonElement>('.more-btn')!
+
+      wrap.dispatchEvent(new MouseEvent('mouseenter'))
+      vi.advanceTimersByTime(150)
+      flushSync()
+      expect(target.querySelector('.pmenu')).not.toBeNull()
+
+      // clicking while hovered pins it instead of flashing closed
+      btn.click()
+      flushSync()
+      wrap.dispatchEvent(new MouseEvent('mouseleave'))
+      vi.advanceTimersByTime(250)
+      flushSync()
+      expect(target.querySelector('.pmenu')).not.toBeNull()
+
+      // a second click closes the pinned menu
+      btn.click()
+      flushSync()
+      expect(target.querySelector('.pmenu')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
