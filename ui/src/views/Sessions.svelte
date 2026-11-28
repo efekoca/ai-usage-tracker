@@ -122,8 +122,7 @@
   ]
 </script>
 
-<header class="bar">
-  <h1>{t('nav.sessions')}</h1>
+<div class="tabs">
   <Segmented
     tabs
     label={t('nav.sessions')}
@@ -133,7 +132,7 @@
       { value: 'turns', label: t('sessions.tab.turns') },
     ]}
   />
-</header>
+</div>
 
 <div role="tabpanel">
   {#if app.sessionsTab === 'turns'}
@@ -275,12 +274,7 @@
 </div>
 
 <style>
-  .bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
+  .tabs {
     margin-bottom: 16px;
   }
   .tiles {

@@ -7,8 +7,7 @@
   import Projects from './Projects.svelte'
 </script>
 
-<header class="bar">
-  <h1>{t('nav.usage')}</h1>
+<div class="tabs">
   <Segmented
     tabs
     label={t('nav.usage')}
@@ -19,7 +18,7 @@
       { value: 'projects', label: t('usage.tab.projects') },
     ]}
   />
-</header>
+</div>
 
 <div role="tabpanel">
   {#if app.usageTab === 'time'}
@@ -32,12 +31,7 @@
 </div>
 
 <style>
-  .bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
+  .tabs {
     margin-bottom: 16px;
   }
 </style>

@@ -33,8 +33,14 @@
 <AccountRouterCard />
 
 <style>
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 16px 0 8px;
+  }
   .help {
-    margin: -4px 0 18px;
+    margin: 0 0 18px;
     max-width: 720px;
   }
 </style>
