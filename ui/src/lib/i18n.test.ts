@@ -121,4 +121,13 @@ describe('dictionaries', () => {
     expect(used.size).toBeGreaterThan(300)
     expect([...used].filter((k) => !(k in dicts.tr) || !(k in dicts.en))).toEqual([])
   })
+
+  it('keep UX copy free of semicolons, middots, em-dashes, and retired Turkish terms', () => {
+    for (const lang of langs) {
+      const entries = Object.entries(dicts[lang])
+      expect(entries.filter(([k, v]) => k !== 'settings.data.csvSemicolon' && v.includes(';')).map(([k]) => k)).toEqual([])
+      expect(entries.filter(([, v]) => /[·—]/.test(v)).map(([k]) => k)).toEqual([])
+    }
+    expect(Object.entries(dicts.tr).filter(([, v]) => /oturum/i.test(v)).map(([k]) => k)).toEqual([])
+  })
 })

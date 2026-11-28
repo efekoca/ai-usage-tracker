@@ -306,6 +306,7 @@
 
 <style>
   .table-wrap {
+    position: relative;
     overflow-x: auto;
     margin: 8px 0;
   }
