@@ -209,14 +209,6 @@
       { value: 'plans', label: t('limits.tab.plans') },
     ]}
   />
-  <span class="spacer"></span>
-  {#if app.limitsTab === 'current'}
-    <!-- the name and its switch wrap together -->
-    <span class="mode">
-      <span class="subtle small" title={t('limits.mode.help')}>{t('limits.mode')}</span>
-      <Segmented label={t('limits.mode')} value={app.settings?.limit_display ?? 'used'} options={[{ value: 'used', label: t('limits.mode.used') }, { value: 'remaining', label: t('limits.mode.remaining') }]} onchange={(v) => saveSettings({ limit_display: v })} />
-    </span>
-  {/if}
 </header>
 
 {#if app.limitsTab === 'history'}
@@ -431,9 +423,6 @@
     gap: 8px 12px;
     padding: 16px 0 14px;
   }
-  header .spacer {
-    flex: 1;
-  }
   section,
   .failed {
     margin-bottom: 16px;
@@ -473,11 +462,6 @@
     .extra {
       grid-column: 1;
     }
-  }
-  .mode {
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
   }
   .cards {
     display: grid;

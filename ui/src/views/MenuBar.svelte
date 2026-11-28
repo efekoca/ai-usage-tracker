@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte'
-  import { app, latest, nameAccount, saveSettings } from '../lib/store.svelte'
+  import { app, latest, nameAccount, navigate, saveSettings } from '../lib/store.svelte'
   import { api, type PanelData, type PanelModule, type PanelSize, type Provider, type TrayItem, type TrayMark, type TrayPreview, type TraySettings } from '../lib/api'
   import { fmtClock, fmtPct, limitName, limitWindow, named, searchKey, t, toolLabel } from '../lib/i18n.svelte'
-  import { cacheShown, setCacheShown } from '../lib/caches'
+  import { cacheShown } from '../lib/caches'
   import Segmented from '../components/Segmented.svelte'
   import Select from '../components/Select.svelte'
   import Toggle from '../components/Toggle.svelte'
@@ -415,10 +415,6 @@
     <span class="spacer"></span>
     <div class="controls">
       <label class="ctl">
-        <span class="subtle small">{t('menubar.value')}</span>
-        <Segmented label={t('menubar.value')} value={panelValue} options={(['app', 'used', 'remaining'] as const).map((v) => ({ value: v, label: t(`menubar.value.${v}`) }))} onchange={setValue} />
-      </label>
-      <label class="ctl">
         <span class="subtle small">{t('menubar.backdrop')}</span>
         <Segmented label={t('menubar.backdrop')} bind:value={backdrop} options={[{ value: 'light', label: t('settings.theme.light') }, { value: 'dark', label: t('settings.theme.dark') }]} />
       </label>
@@ -555,6 +551,19 @@
     </aside>
   </div>
   <p class="subtle small help">{t('menubar.panel.help')}</p>
+  <details class="adv" open={panelValue !== 'app'}>
+    <summary>{t('settings.advanced')}</summary>
+    <div class="item">
+      <div>
+        <span>{t('menubar.value')}</span>
+        <div class="subtle small">{t('settings.usesApp', { v: t(`limits.mode.${app.settings?.limit_display ?? 'used'}`) })}</div>
+      </div>
+      <div class="inline">
+        <button class="btn ghost small" onclick={() => navigate('settings:appearance-display', { from: true })}>{t('settings.change')}</button>
+        <Segmented label={t('menubar.value')} value={panelValue} options={(['app', 'used', 'remaining'] as const).map((v) => ({ value: v, label: t(`menubar.value.${v}`) }))} onchange={setValue} />
+      </div>
+    </div>
+  </details>
 </section>
 
 <div class="lower">
@@ -598,10 +607,6 @@
           <Segmented label={t('menubar.label')} value={tray.label} options={(['name', 'short', 'none'] as const).map((v) => ({ value: v, label: t(`menubar.label.${v}`) }))} onchange={(v) => set('label', v)} />
         </div>
         <div class="item">
-          <span>{t('menubar.value')}</span>
-          <Segmented label={t('menubar.value')} value={tray.value} options={(['app', 'used', 'remaining'] as const).map((v) => ({ value: v, label: t(`menubar.value.${v}`) }))} onchange={(v) => set('value', v)} />
-        </div>
-        <div class="item">
           <span>{t('menubar.style')}</span>
           <Segmented label={t('menubar.style')} value={tray.style} options={(['percent', 'bar', 'bar_percent', 'dot'] as const).map((v) => ({ value: v, label: t(`menubar.style.${v}`) }))} onchange={(v) => set('style', v)} />
         </div>
@@ -643,11 +648,24 @@
             <Toggle checked={tray.hide_icon} label={t('menubar.hideIcon')} onchange={(v) => set('hide_icon', v)} />
           </div>
         {/if}
+        <details class="adv" open={tray.value !== 'app'}>
+          <summary>{t('settings.advanced')}</summary>
+          <div class="item">
+            <div>
+              <span>{t('menubar.value')}</span>
+              <div class="subtle small">{t('settings.usesApp', { v: t(`limits.mode.${app.settings?.limit_display ?? 'used'}`) })}</div>
+            </div>
+            <div class="inline">
+              <button class="btn ghost small" onclick={() => navigate('settings:appearance-display', { from: true })}>{t('settings.change')}</button>
+              <Segmented label={t('menubar.value')} value={tray.value} options={(['app', 'used', 'remaining'] as const).map((v) => ({ value: v, label: t(`menubar.value.${v}`) }))} onchange={(v) => set('value', v)} />
+            </div>
+          </div>
+        </details>
       </div>
     {/if}
     <div class="item">
-      <div><span>{t('menubar.cache')}</span><div class="subtle small">{t(windows ? 'menubar.cache.windows' : 'menubar.cache.help')}</div></div>
-      <Toggle checked={cacheShown('cache_menubar')} label={t('menubar.cache')} onchange={(v) => setCacheShown('cache_menubar', v)} />
+      <div><span>{t('menubar.cache')}</span><div class="subtle small">{t(cacheShown('cache_menubar') ? 'settings.on' : 'settings.off')}</div></div>
+      <button class="btn ghost small" onclick={() => navigate('settings:cache', { from: true })}>{t('settings.change')}</button>
     </div>
   </section>
 
@@ -712,6 +730,16 @@
   }
   .studio .help {
     margin-top: 12px;
+  }
+  .adv {
+    margin-top: 10px;
+    border-top: 0.5px solid var(--hairline);
+    padding-top: 8px;
+  }
+  .adv summary {
+    cursor: pointer;
+    font-size: 12.5px;
+    color: var(--ink-2);
   }
 
   .workbench {

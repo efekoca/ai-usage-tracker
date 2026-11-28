@@ -34,10 +34,8 @@
 
   const SETTINGS: [string, string][] = [
     ['settings.general', 'general'],
+    ['settings.appearance', 'appearance'],
     ['settings.notify.title', 'notify'],
-    ['settings.widget', 'widget'],
-    ['settings.updates', 'updates'],
-    ['settings.privacy', 'privacy'],
     ['settings.pricing', 'pricing'],
     ['settings.data', 'data'],
     ['settings.about', 'about'],
@@ -45,16 +43,20 @@
     ['settings.theme', 'general'],
     ['settings.accent', 'general'],
     ['settings.currency', 'general'],
-    ['limits.mode', 'general'],
-    ['settings.primaryMetric', 'general'],
+    ['settings.toolColors', 'appearance'],
+    ['limits.mode', 'appearance'],
+    ['settings.primaryMetric', 'appearance'],
+    ['settings.cacheTimer', 'appearance'],
+    ['ws.thresholds', 'notify'],
     ['settings.notify', 'notify'],
     ['settings.notify.test', 'notify'],
-    ['settings.hotkey', 'widget'],
-    ['settings.updates.auto', 'updates'],
-    ['settings.hideProjects', 'privacy'],
+    ['settings.updates', 'about'],
+    ['settings.updates.auto', 'about'],
+    ['settings.privacy', 'data'],
+    ['settings.hideProjects', 'data'],
     ['settings.cli', 'data'],
   ]
-  const sectionName: Record<string, string> = Object.fromEntries(SETTINGS.slice(0, 8).map(([k, s]) => [s, k]))
+  const sectionName: Record<string, string> = Object.fromEntries(SETTINGS.slice(0, 6).map(([k, s]) => [s, k]))
 
   // names a page had before, so a search with an old name still finds it
   const FORMER: Record<string, string> = { sessions: 'oturumlar sessions', menubar: 'menü çubuğu menu bar tepsi tray görev çubuğu taskbar' }
@@ -103,6 +105,16 @@
       icon: 'limits',
       keys: `${budgetLabel} ${t('nav.limits')} ${t('limits.tab.plans')}`,
       run: () => go('limits', 'plans-budget'),
+    })
+    const hotkeyLabel = t('settings.hotkey')
+    out.push({
+      id: 'setting:settings.hotkey',
+      group: 'settings',
+      label: hotkeyLabel,
+      detail: t('nav.widget'),
+      icon: 'widget',
+      keys: `${hotkeyLabel} ${t('nav.widget')}`,
+      run: () => go('widget', 'hotkey'),
     })
     const s = app.settings
     const action = (id: string, icon: string, run: () => void) => {
