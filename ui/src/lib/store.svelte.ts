@@ -3,9 +3,10 @@ import { api, on, type Account, type AppInfo, type Filter, type LimitView, type 
 import { i18n, localDate, named, resolveLang, t } from './i18n.svelte'
 import { scrollPageBack, scrollPageTo } from './scroll'
 
-const VIEWS = ['overview', 'tips', 'daily', 'breakdown', 'sessions', 'cache', 'context', 'limits', 'projects', 'cards', 'automations', 'sources', 'widget', 'menubar', 'settings'] as const
+const VIEWS = ['overview', 'limits', 'usage', 'sessions', 'tips', 'cache', 'context', 'cards', 'automations', 'sources', 'widget', 'menubar', 'settings'] as const
 export type View = (typeof VIEWS)[number]
 export type LimitsTab = 'current' | 'history' | 'plans'
+export type UsageTab = 'time' | 'models' | 'projects'
 export type SettingsTab = 'general' | 'appearance' | 'notify' | 'pricing' | 'data' | 'about'
 
 export const app = $state({
@@ -24,6 +25,7 @@ export const app = $state({
   scan: null as ScanStatus | null,
   update: null as UpdateStatus | null,
   limitsTab: 'current' as LimitsTab,
+  usageTab: 'time' as UsageTab,
   settingsTab: 'general' as SettingsTab,
   /** A session the Sessions page opens once it loads (`tool` + `session_id`), set from the command palette. */
   openSession: null as string | null,
@@ -60,9 +62,17 @@ const SETTINGS_TABS: Record<string, SettingsTab> = {
   updates: 'about',
 }
 
+const VIEW_ALIASES: Record<string, [View, string?]> = {
+  daily: ['usage', 'time'],
+  breakdown: ['usage', 'models'],
+  projects: ['usage', 'projects'],
+}
+
 export function navigate(target: string, { from = false } = {}) {
-  const [rawView, part] = target.split(':')
-  const view = rawView === 'settings' && (part === 'widget' || part === 'hotkey') ? 'widget' : rawView
+  const [rawView, rawPart] = target.split(':')
+  const alias = VIEW_ALIASES[rawView]
+  const view = rawView === 'settings' && (rawPart === 'widget' || rawPart === 'hotkey') ? 'widget' : (alias?.[0] ?? rawView)
+  const part = rawPart ?? alias?.[1]
   if (!(VIEWS as readonly string[]).includes(view)) return
   if (!from) back.view = null
   else if (view !== app.view) {
@@ -75,6 +85,11 @@ export function navigate(target: string, { from = false } = {}) {
     const tab = part?.split('-')[0] ?? 'current'
     app.limitsTab = tab === 'history' || tab === 'plans' ? tab : 'current'
     if (!part || part === 'current' || part === 'history') return
+  }
+  if (view === 'usage') {
+    const tab = part?.split('-')[0] ?? 'time'
+    app.usageTab = tab === 'models' || tab === 'projects' ? tab : 'time'
+    if (!part || part === 'time' || part === 'models' || part === 'projects') return
   }
   if (view === 'settings') {
     const head = part?.split('-')[0] ?? 'general'

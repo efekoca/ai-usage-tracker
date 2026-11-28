@@ -1,14 +1,17 @@
 <script lang="ts">
+  import { onMount } from 'svelte'
   import { app, latest, navigate, refresh, setFilter } from '../lib/store.svelte'
   import { api, type ProjectRow } from '../lib/api'
   import { fmtCompact, fmtMoney, fmtPct, t } from '../lib/i18n.svelte'
-  import Toggle from '../components/Toggle.svelte'
   import Icon from '../components/Icon.svelte'
   import Branches from '../components/Branches.svelte'
 
   let rows: ProjectRow[] = $state([])
   let loadFailed = $state('')
   let saveFailed = $state('')
+  let menu = $state<number | null>(null)
+  const triggers: Record<number, HTMLButtonElement | null> = {}
+
   $effect(() => {
     void app.tick
     return latest(
@@ -20,6 +23,13 @@
       (e) => (loadFailed = String(e)),
     )
   })
+  onMount(() => {
+    const away = (e: PointerEvent) => {
+      if (!(e.target as Element | null)?.closest?.('.menu-wrap')) menu = null
+    }
+    window.addEventListener('pointerdown', away)
+    return () => window.removeEventListener('pointerdown', away)
+  })
 
   const byId = $derived(new Map((app.report?.by_project ?? []).map((g) => [g.key, g])))
   const total = $derived(Math.max(1e-9, app.report?.totals.cost_usd ?? 0))
@@ -30,6 +40,7 @@
   const noProject = $derived(byId.get('none'))
 
   async function toggle(p: ProjectRow, hidden: boolean) {
+    menu = null
     try {
       await api.setProjectHidden(p.id, hidden)
     } catch (e) {
@@ -38,6 +49,7 @@
     }
     saveFailed = ''
     p.hidden = hidden
+    triggers[p.id]?.focus()
     refresh()
   }
   function focus(id: number) {
@@ -45,9 +57,25 @@
     navigate('overview', { from: true })
   }
   const name = (p: ProjectRow) => (hideAll || p.hidden ? `${t('projects.hidden')} #${p.id}` : p.name)
+  function focusFirst(node: HTMLElement) {
+    node.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
+  }
+  function menuKeys(e: KeyboardEvent, id: number) {
+    if (e.key === 'Escape') {
+      menu = null
+      triggers[id]?.focus()
+    } else if (e.key === 'Tab') {
+      menu = null
+    }
+  }
 </script>
 
-<p class="subtle small help icon-text"><Icon name="lock" size={13} /> {t('projects.help')}</p>
+{#if hideAll}
+  <div class="privacy-note subtle small">
+    <span class="icon-text"><Icon name="lock" size={13} />{t('projects.allHidden')}</span>
+    <button class="btn ghost small" onclick={() => navigate('settings:privacy', { from: true })}>{t('settings.change')}</button>
+  </div>
+{/if}
 {#if saveFailed || loadFailed}
   <div class="banner failed error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: saveFailed || loadFailed })}</div>
 {/if}
@@ -59,7 +87,7 @@
       <span class="num">{t('metric.tokens')}</span>
       <span class="num">{t('metric.cost')}</span>
       <span class="num share">{t('breakdown.share')}</span>
-      <span class="hide">{t('projects.hide')}</span>
+      <span class="more-col"></span>
     </div>
   {:else}
     <p class="muted">{t('common.empty')}</p>
@@ -79,9 +107,27 @@
       {:else}
         <span class="subtle small idle">—</span>
       {/if}
-      <span class="hide">
-        <Toggle checked={p.hidden} label="{t('projects.hide')}: {name(p)}" onchange={(v) => toggle(p, v)} />
-      </span>
+      <div class="menu-wrap">
+        <button
+          class="btn ghost square"
+          class:active={menu === p.id}
+          bind:this={() => triggers[p.id], (el) => (triggers[p.id] = el)}
+          aria-label="{t('projects.actions')}: {name(p)}"
+          aria-haspopup="menu"
+          aria-expanded={menu === p.id}
+          onclick={() => (menu = menu === p.id ? null : p.id)}
+        >
+          <Icon name="more" size={15} />
+        </button>
+        {#if menu === p.id}
+          <div class="menu" role="menu" tabindex="-1" use:focusFirst onkeydown={(e) => menuKeys(e, p.id)}>
+            <button role="menuitem" onclick={() => toggle(p, !p.hidden)}>
+              <Icon name={p.hidden ? 'eye' : 'eyeOff'} size={14} />
+              <span>{t(p.hidden ? 'projects.showName' : 'projects.hideName')}</span>
+            </button>
+          </div>
+        {/if}
+      </div>
     </div>
   {/each}
   {#if noProject}
@@ -90,7 +136,7 @@
       <span class="num">{fmtCompact(noProject.totals.total_tokens)}</span>
       <span class="num money">{fmtMoney(noProject.totals.cost_usd)}</span>
       <span class="num subtle share">{fmtPct((noProject.totals.cost_usd / total) * 100, 1)}</span>
-      <span class="hide"></span>
+      <span class="more-col"></span>
     </div>
   {/if}
 </section>
@@ -98,12 +144,12 @@
 <Branches />
 
 <style>
-  .help {
+  .privacy-note {
     display: flex;
-    gap: 6px;
-    align-items: flex-start;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
     margin-bottom: 12px;
-    max-width: 760px;
   }
   .failed {
     margin-bottom: 12px;
@@ -113,7 +159,7 @@
   }
   .list-row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 90px 100px 60px 110px;
+    grid-template-columns: minmax(0, 1fr) 90px 100px 60px 32px;
     gap: 14px;
     align-items: center;
   }
@@ -169,15 +215,53 @@
     grid-column: span 3;
     text-align: right;
   }
-  .hide {
+  .menu-wrap {
+    position: relative;
+    display: flex;
+    justify-content: flex-end;
+  }
+  .square {
+    width: 30px;
+    padding: 0;
+    justify-content: center;
+    color: var(--ink-3);
+  }
+  .menu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 4px);
+    z-index: 20;
+    min-width: 150px;
+    padding: 4px;
+    border-radius: 10px;
+    background: var(--surface);
+    border: 0.5px solid var(--hairline-strong);
+    box-shadow: var(--shadow-pop);
+  }
+  .menu button {
+    width: 100%;
     display: flex;
     align-items: center;
-    justify-content: flex-end;
     gap: 8px;
+    padding: 7px 10px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .menu button:hover,
+  .menu button:focus-visible {
+    background: var(--surface-hover);
+    outline: none;
   }
   @container main (max-width: 640px) {
     .list-row {
-      grid-template-columns: minmax(0, 1fr) auto auto auto;
+      grid-template-columns: minmax(0, 1fr) auto auto 32px;
       gap: 12px;
     }
     .share {
@@ -185,9 +269,6 @@
     }
     .idle {
       grid-column: span 2;
-    }
-    .head .hide {
-      white-space: nowrap;
     }
   }
 </style>

@@ -59,7 +59,11 @@
   const sectionName: Record<string, string> = Object.fromEntries(SETTINGS.slice(0, 6).map(([k, s]) => [s, k]))
 
   // names a page had before, so a search with an old name still finds it
-  const FORMER: Record<string, string> = { sessions: 'oturumlar sessions', menubar: 'menü çubuğu menu bar tepsi tray görev çubuğu taskbar' }
+  const FORMER: Record<string, string> = {
+    usage: 'günlük daily dağılım breakdown projeler projects',
+    sessions: 'oturumlar sessions',
+    menubar: 'menü çubuğu menu bar tepsi tray görev çubuğu taskbar',
+  }
 
   const projectName = (s: SessionRow) => (s.hidden ? `${t('projects.hidden')}${s.project_id !== null ? ` #${s.project_id}` : ''}` : s.project || t('projects.noProject'))
 
@@ -70,6 +74,14 @@
         const label = navLabel(p.id)
         out.push({ id: `page:${p.id}`, group: 'pages', label, icon: p.icon, keys: `${label} ${FORMER[p.id] ?? ''}`, run: () => go(p.id) })
       }
+    }
+    for (const [tab, key, icon, former] of [
+      ['time', 'usage.tab.time', 'daily', 'günlük daily'],
+      ['models', 'usage.tab.models', 'breakdown', 'dağılım breakdown'],
+      ['projects', 'usage.tab.projects', 'projects', 'projeler projects'],
+    ] as const) {
+      const label = t(key)
+      out.push({ id: `page:usage:${tab}`, group: 'pages', label, detail: t('nav.usage'), icon, keys: `${label} ${t('nav.usage')} ${former}`, run: () => go('usage', tab) })
     }
     const autostart = app.info && app.info.platform !== 'windows' ? 'settings.autostart.mac' : 'settings.autostart'
     // only rows the Settings page shows now

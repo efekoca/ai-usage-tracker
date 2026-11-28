@@ -203,6 +203,7 @@
 <header class="bar">
   <h1>{t('limits.title')}</h1>
   <Segmented
+    tabs
     label={t('limits.title')}
     bind:value={app.limitsTab}
     options={[

@@ -4,14 +4,12 @@ import type { View } from './store.svelte'
 export const NAV: { section: string; items: { id: View; icon: string }[] }[] = [
   { section: 'nav.section.usage', items: [
     { id: 'overview', icon: 'overview' },
-    { id: 'tips', icon: 'tips' },
-    { id: 'daily', icon: 'daily' },
-    { id: 'breakdown', icon: 'breakdown' },
+    { id: 'limits', icon: 'limits' },
+    { id: 'usage', icon: 'chart' },
     { id: 'sessions', icon: 'sessions' },
+    { id: 'tips', icon: 'tips' },
     { id: 'cache', icon: 'cache' },
     { id: 'context', icon: 'context' },
-    { id: 'limits', icon: 'limits' },
-    { id: 'projects', icon: 'projects' },
     { id: 'cards', icon: 'share' },
   ] },
   { section: 'nav.section.manage', items: [

@@ -7,10 +7,8 @@
   import Toolbar from './components/Toolbar.svelte'
   import Onboarding from './views/Onboarding.svelte'
   import Overview from './views/Overview.svelte'
-  import Daily from './views/Daily.svelte'
-  import Breakdown from './views/Breakdown.svelte'
+  import Usage from './views/Usage.svelte'
   import Limits from './views/Limits.svelte'
-  import Projects from './views/Projects.svelte'
   import Sources from './views/Sources.svelte'
   import Automations from './views/Automations.svelte'
   import SettingsView from './views/Settings.svelte'
@@ -65,7 +63,7 @@ import Cards from './views/Cards.svelte'
   })
 
   const nav = NAV
-  const withToolbar: View[] = ['overview', 'tips', 'daily', 'breakdown', 'sessions', 'cache', 'context', 'projects']
+  const withToolbar: View[] = ['overview', 'usage', 'tips', 'sessions', 'cache', 'context']
 
   // dismissed for this run only (not persisted)
   let updateDismissed = $state('')
@@ -200,11 +198,9 @@ import Cards from './views/Cards.svelte'
           </div>
         {/if}
         {#if app.view === 'overview'}<Overview />
+        {:else if app.view === 'usage'}<Usage />
         {:else if app.view === 'tips'}<Tips />
-        {:else if app.view === 'daily'}<Daily />
-        {:else if app.view === 'breakdown'}<Breakdown />
         {:else if app.view === 'limits'}<Limits />
-        {:else if app.view === 'projects'}<Projects />
         {:else if app.view === 'automations'}<Automations />
         {:else if app.view === 'sources'}<Sources />
         {:else if app.view === 'settings'}<SettingsView />
