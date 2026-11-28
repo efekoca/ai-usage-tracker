@@ -8,8 +8,11 @@
   import Experiments from '../components/Experiments.svelte'
 </script>
 
-<header class="bar">
-  <h1>{t('nav.efficiency')}</h1>
+<!-- Before and after hides the shared Toolbar, so only that tab shows the page title here -->
+<header class="bar" class:titled={app.efficiencyTab === 'experiments'}>
+  {#if app.efficiencyTab === 'experiments'}
+    <h1>{t('nav.efficiency')}</h1>
+  {/if}
   <Segmented
     tabs
     label={t('nav.efficiency')}
@@ -39,9 +42,13 @@
   .bar {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: 12px;
     flex-wrap: wrap;
     margin-bottom: 16px;
+  }
+  .bar.titled {
+    justify-content: space-between;
+    padding: 16px 0 14px;
+    margin-bottom: 0;
   }
 </style>
