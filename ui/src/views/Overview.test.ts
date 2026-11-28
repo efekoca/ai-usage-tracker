@@ -185,7 +185,7 @@ describe('the Overview page', () => {
     app.view = 'overview'
     const seeProjects = [...t.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'See projects')!
     seeProjects.click()
-    expect(app.view).toBe('projects')
+    expect([app.view, app.usageTab]).toEqual(['usage', 'projects'])
 
     expect(t.querySelector('.value-strip')?.textContent).toContain('Claude')
     expect(t.querySelector('.value-strip')?.textContent).toContain('2.7×')

@@ -25,7 +25,10 @@
     )
   })
 
+  let agentTool: 'all' | Tool = $state('all')
   const tools = $derived([...new Set((data?.agents ?? []).map((a) => a.tool))] as Tool[])
+  const agentPick = $derived(agentTool !== 'all' && tools.includes(agentTool) ? agentTool : 'all')
+  const agentRows = $derived((data?.agents ?? []).filter((a) => agentPick === 'all' || a.tool === agentPick))
   function shareOf(tool: Tool, cost: number, tokens: number) {
     const rows = (data?.agents ?? []).filter((a) => a.tool === tool)
     const c = rows.reduce((s, a) => s + a.totals.cost_usd, 0)
@@ -33,18 +36,7 @@
     const n = rows.reduce((s, a) => s + a.totals.total_tokens, 0)
     return n > 0 ? tokens / n : 0
   }
-  function subShare(tool: Tool): string {
-    const rows = (data?.agents ?? []).filter((a) => a.tool === tool)
-    const sub = rows.filter((a) => a.agent !== null)
-    const req = sub.reduce((s, a) => s + a.totals.events, 0) / Math.max(1, rows.reduce((s, a) => s + a.totals.events, 0))
-    const priced = sub.some((a) => a.totals.unpriced_events < a.totals.events)
-    const total = rows.reduce((s, a) => s + a.totals.cost_usd, 0)
-    const cost = sub.reduce((s, a) => s + a.totals.cost_usd, 0) / Math.max(1e-9, total)
-    return priced && total > 0
-      ? t('agents.subShare', { req: fmtPct(req * 100, 1), cost: fmtPct(cost * 100, 1) })
-      : t('agents.subShareReq', { req: fmtPct(req * 100, 1) })
-  }
-  const hasSubagents = $derived((data?.agents ?? []).some((a) => a.agent !== null))
+  const hasSubagents = $derived(agentRows.some((a) => a.agent !== null))
 
   let which: 'all' | Tool = $state('all')
   let showAll = $state(false)
@@ -66,18 +58,23 @@
 {#if data}
   <div class="grid2">
     <section class="card table-card">
-      <div class="pad">
-        <h2>{t('agents.title')}</h2>
-        <p class="subtle small lead">{t('agents.lead')}</p>
+      <div class="pad head">
+        <h2>{t('agents.title')} <Explain text={t('agents.lead')} /></h2>
+        {#if tools.length > 1}
+          {@const choices = [{ value: 'all', label: t('tools.all') }, ...tools.map((x) => ({ value: x, label: toolLabel(x) }))]}
+          <span class="wide"><Segmented label={t('agents.title')} value={agentPick} onchange={(v) => (agentTool = v as typeof agentTool)} options={choices} /></span>
+          <span class="narrow"><Select label={t('agents.title')} value={agentPick} minWidth={140} onchange={(v) => (agentTool = v as typeof agentTool)} options={choices} /></span>
+        {/if}
       </div>
       {#if !hasSubagents}
         <p class="muted pad empty">{t('agents.none')}</p>
       {/if}
-      {#if data.agents.length}
+      {#if agentRows.length}
         <table>
           <thead>
             <tr>
               <th scope="col">{t('agents.col.agent')}</th>
+              {#if agentPick === 'all' && tools.length > 1}<th scope="col">{t('common.tool')}</th>{/if}
               <th scope="col" class="num">{t('agents.col.runs')}</th>
               <th scope="col" class="num">{t('agents.col.requests')}</th>
               <th scope="col" class="num">{t('metric.tokens')}</th>
@@ -85,33 +82,28 @@
               <th scope="col" class="num" title={t('agents.shareHelp')}>{t('agents.col.share')}</th>
             </tr>
           </thead>
-          {#each tools as tool (tool)}
-            <tbody>
-              <tr class="group">
-                <th scope="rowgroup" colspan="6">
-                  <i class="dot" style="background:{toolColor[tool]}"></i>{toolLabel(tool)}
-                  {#if data.agents.some((a) => a.tool === tool && a.agent !== null)}<span class="subtle small trail">{subShare(tool)}</span>{/if}
+          <tbody>
+            {#each agentRows as a (`${a.tool}:${a.agent ?? ''}`)}
+              {@const share = shareOf(a.tool, a.totals.cost_usd, a.totals.total_tokens)}
+              <tr>
+                <th scope="row" class:main={a.agent === null}>
+                  <span class="tname"><i class="dot" style="background:{toolColor[a.tool]}" title={toolLabel(a.tool)}></i><span>{agentLabel(a.agent)}</span></span>
                 </th>
+                {#if agentPick === 'all' && tools.length > 1}<td class="subtle small">{toolLabel(a.tool)}</td>{/if}
+                <td class="num">{a.agent === null ? '—' : fmtInt(a.runs)}</td>
+                <td class="num">{fmtInt(a.totals.events)}</td>
+                <td class="num">{fmtCompact(a.totals.total_tokens)}</td>
+                <td class="num">
+                  {#if a.totals.unpriced_events === a.totals.events}<span class="unpriced" title={t('overview.unpricedAction')}><Icon name="warning" size={13} /> —</span>{:else}{fmtMoney(a.totals.cost_usd)}{/if}
+                </td>
+                {#if a.totals.unpriced_events === a.totals.events && a.totals.events > 0 && data.agents.some((x) => x.tool === a.tool && x.totals.cost_usd > 0)}
+                  <td class="num subtle" title={t('overview.unpricedAction')}>—</td>
+                {:else}
+                  <td class="num"><BarValue pct={share * 100} text={fmtPct(share * 100, 1)} /></td>
+                {/if}
               </tr>
-              {#each data.agents.filter((a) => a.tool === tool) as a (a.agent ?? '')}
-                {@const share = shareOf(tool, a.totals.cost_usd, a.totals.total_tokens)}
-                <tr>
-                  <th scope="row" class:main={a.agent === null}>{agentLabel(a.agent)}</th>
-                  <td class="num">{a.agent === null ? '—' : fmtInt(a.runs)}</td>
-                  <td class="num">{fmtInt(a.totals.events)}</td>
-                  <td class="num">{fmtCompact(a.totals.total_tokens)}</td>
-                  <td class="num">
-                    {#if a.totals.unpriced_events === a.totals.events}<span class="unpriced" title={t('overview.unpricedAction')}><Icon name="warning" size={13} /> —</span>{:else}{fmtMoney(a.totals.cost_usd)}{/if}
-                  </td>
-                  {#if a.totals.unpriced_events === a.totals.events && a.totals.events > 0 && data.agents.some((x) => x.tool === tool && x.totals.cost_usd > 0)}
-                    <td class="num subtle" title={t('overview.unpricedAction')}>—</td>
-                  {:else}
-                    <td class="num"><BarValue pct={share * 100} text={fmtPct(share * 100, 1)} /></td>
-                  {/if}
-                </tr>
-              {/each}
-            </tbody>
-          {/each}
+            {/each}
+          </tbody>
         </table>
       {/if}
     </section>
@@ -255,12 +247,6 @@
   }
   tbody th.main {
     font-weight: 600;
-  }
-  tr.group th {
-    font-size: 12px;
-    color: var(--ink-2);
-    font-weight: 600;
-    background: var(--surface-2);
   }
   .dot {
     display: inline-block;

@@ -132,8 +132,12 @@ describe('moving between pages', () => {
     navigate('automations:resume', { from: true })
     expect(app.view).toBe('automations')
     navigate('daily')
-    expect(app.view).toBe('daily')
+    expect([app.view, app.usageTab]).toEqual(['usage', 'time'])
     expect(back.view).toBeNull()
+    navigate('breakdown', { from: true })
+    expect([app.view, app.usageTab]).toEqual(['usage', 'models'])
+    navigate('projects')
+    expect([app.view, app.usageTab]).toEqual(['usage', 'projects'])
   })
 
   it('ignores a page it does not know', () => {

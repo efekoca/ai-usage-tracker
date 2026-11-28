@@ -3,8 +3,9 @@
     options,
     value = $bindable(),
     label,
+    tabs = false,
     onchange,
-  }: { options: { value: T; label: string; swatch?: string }[]; value: T; label: string; onchange?: (v: T) => void } = $props()
+  }: { options: { value: T; label: string; swatch?: string }[]; value: T; label: string; tabs?: boolean; onchange?: (v: T) => void } = $props()
 
   let buttons: HTMLButtonElement[] = $state([])
   let root: HTMLDivElement | undefined = $state()
@@ -50,14 +51,15 @@
   }
 </script>
 
-<div class="seg" role="radiogroup" aria-label={label} tabindex="-1" onkeydown={key} bind:this={root} style="--n:{options.length}">
+<div class="seg" role={tabs ? 'tablist' : 'radiogroup'} aria-label={label} tabindex="-1" onkeydown={key} bind:this={root} style="--n:{options.length}">
   <span class="thumb" aria-hidden="true" style="width:{thumb.width}px;transform:translateX({thumb.left - 2}px)"></span>
   {#each options as o, i (o.value)}
     <button
       bind:this={buttons[i]}
       type="button"
-      role="radio"
-      aria-checked={o.value === value}
+      role={tabs ? 'tab' : 'radio'}
+      aria-selected={tabs ? o.value === value : undefined}
+      aria-checked={tabs ? undefined : o.value === value}
       tabindex={o.value === value ? 0 : -1}
       class:on={o.value === value}
       onclick={() => select(i)}>{#if o.swatch}<i class="swatch" style="background:{o.swatch}" aria-hidden="true"></i>{/if}{o.label}</button

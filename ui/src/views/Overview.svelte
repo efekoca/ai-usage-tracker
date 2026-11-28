@@ -197,7 +197,7 @@
     <div class="card-head">
       <h2>{t('overview.byTool')}</h2>
       <span class="spacer"></span>
-      <button class="btn ghost small" onclick={() => navigate('projects', { from: true })}>
+      <button class="btn ghost small" onclick={() => navigate('usage:projects', { from: true })}>
         {t('overview.seeProjects')}<Icon name="chevron" size={13} />
       </button>
     </div>
