@@ -60,48 +60,50 @@
 {:else if prompt(tk) === 0}
   <EmptyState icon="cache" />
 {:else}
-  <section class="tiles card">
-    <StatTile hero label={t('cache.hitRate')} hint={t('cache.hitRate.help')} value={fmtPct(hit(tk) ?? 0, 1)} current={hit(tk)} previous={hit(r.previous.tokens)} points />
-    <StatTile label={t('cache.savings')} hint={t('cache.savings.help')} value={fmtMoney(r.totals.cache_savings_usd)} current={r.totals.cache_savings_usd} previous={r.previous.cache_savings_usd} />
-    <StatTile label={t('cache.reuse')} hint={t('cache.reuse.help')} value={reuse(r.totals) !== null ? `${fmtDec(reuse(r.totals) ?? 0, 1)}×` : '—'} />
-    <StatTile label={t('cache.promptTokens')} value={fmtCompact(prompt(tk))}>
-      <span class="subtle">{t('cache.uncached')}: {fmtCompact(tk.input)}</span>
-    </StatTile>
-  </section>
+  <section class="card summary">
+    <div class="tiles">
+      <StatTile hero label={t('cache.hitRate')} hint={t('cache.hitRate.help')} value={fmtPct(hit(tk) ?? 0, 1)} current={hit(tk)} previous={hit(r.previous.tokens)} points />
+      <StatTile label={t('cache.savings')} hint={t('cache.savings.help')} value={fmtMoney(r.totals.cache_savings_usd)} current={r.totals.cache_savings_usd} previous={r.previous.cache_savings_usd} />
+      <StatTile label={t('cache.reuse')} hint={t('cache.reuse.help')} value={reuse(r.totals) !== null ? `${fmtDec(reuse(r.totals) ?? 0, 1)}×` : '—'} />
+      <StatTile label={t('cache.promptTokens')} value={fmtCompact(prompt(tk))}>
+        <span class="subtle">{t('cache.uncached')}: {fmtCompact(tk.input)}</span>
+      </StatTile>
+    </div>
 
-  <div class="grid2">
-    <section class="card">
-      <h2>{t('cache.mix')}</h2>
-      <div class="mixbar" role="img" aria-label="{t('metric.cacheRead')} {fmtPct((tk.cache_read / prompt(tk)) * 100, 1)}, {t('metric.cacheWrite')} {fmtPct((tk.cache_write / prompt(tk)) * 100, 1)}, {t('cache.uncached')} {fmtPct((tk.input / prompt(tk)) * 100, 1)}">
-        <span style="flex:{tk.cache_read};background:var(--s3)"></span>
-        <span style="flex:{tk.cache_write - tk.cache_write_1h};background:var(--s4)"></span>
-        <span style="flex:{tk.cache_write_1h};background:var(--s2)"></span>
-        <span style="flex:{tk.input};background:var(--s1)"></span>
-      </div>
-      <table class="legend">
-        <tbody>
-          {#each [[t('metric.cacheRead'), tk.cache_read, 'var(--s3)'], [t('cache.write5m'), tk.cache_write - tk.cache_write_1h, 'var(--s4)'], [t('cache.write1h'), tk.cache_write_1h, 'var(--s2)'], [t('cache.uncached'), tk.input, 'var(--s1)']] as [name, v, c] (name)}
-            <tr>
-              <td><i class="swatch" style="background:{c}"></i></td>
-              <td class="name">{name}</td>
-              <td class="num">{fmtCompact(v as number)}</td>
-              <td class="num subtle">{fmtPct(((v as number) / prompt(tk)) * 100, 1)}</td>
+    <div class="grid2 split">
+      <div class="part">
+        <h2>{t('cache.mix')}</h2>
+        <div class="mixbar" role="img" aria-label="{t('metric.cacheRead')} {fmtPct((tk.cache_read / prompt(tk)) * 100, 1)}, {t('metric.cacheWrite')} {fmtPct((tk.cache_write / prompt(tk)) * 100, 1)}, {t('cache.uncached')} {fmtPct((tk.input / prompt(tk)) * 100, 1)}">
+          <span style="flex:{tk.cache_read};background:var(--s3)"></span>
+          <span style="flex:{tk.cache_write - tk.cache_write_1h};background:var(--s4)"></span>
+          <span style="flex:{tk.cache_write_1h};background:var(--s2)"></span>
+          <span style="flex:{tk.input};background:var(--s1)"></span>
+        </div>
+        <table class="legend">
+          <tbody>
+            {#each [[t('metric.cacheRead'), tk.cache_read, 'var(--s3)'], [t('cache.write5m'), tk.cache_write - tk.cache_write_1h, 'var(--s4)'], [t('cache.write1h'), tk.cache_write_1h, 'var(--s2)'], [t('cache.uncached'), tk.input, 'var(--s1)']] as [name, v, c] (name)}
+              <tr>
+                <td><i class="swatch" style="background:{c}"></i></td>
+                <td class="name">{name}</td>
+                <td class="num">{fmtCompact(v as number)}</td>
+                <td class="num subtle">{fmtPct(((v as number) / prompt(tk)) * 100, 1)}</td>
+              </tr>
+            {/each}
+            <tr class="sum">
+              <td></td>
+              <td class="name">{t('metric.cacheWrite')}</td>
+              <td class="num">{fmtCompact(tk.cache_write)}</td>
+              <td class="num subtle">{fmtPct((tk.cache_write / prompt(tk)) * 100, 1)}</td>
             </tr>
-          {/each}
-          <tr class="sum">
-            <td></td>
-            <td class="name">{t('metric.cacheWrite')}</td>
-            <td class="num">{fmtCompact(tk.cache_write)}</td>
-            <td class="num subtle">{fmtPct((tk.cache_write / prompt(tk)) * 100, 1)}</td>
-          </tr>
-        </tbody>
-      </table>
-    </section>
-    <section class="card">
-      <h2>{trendTitle}</h2>
-      <AreaChart {dates} {values} {series} format={(v) => fmtPct(v)} height={200} ariaLabel={trendTitle} {...hourly.length ? hourLabels : {}} />
-    </section>
-  </div>
+          </tbody>
+        </table>
+      </div>
+      <div class="part">
+        <h2>{trendTitle}</h2>
+        <AreaChart {dates} {values} {series} format={(v) => fmtPct(v)} height={200} ariaLabel={trendTitle} {...hourly.length ? hourLabels : {}} />
+      </div>
+    </div>
+  </section>
 
   <CacheMisses />
 
@@ -179,9 +181,14 @@
   .grid2 {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
-    gap: 16px;
+    gap: 24px;
   }
-  .grid2 > section {
+  .split {
+    margin-top: 20px;
+    padding-top: 18px;
+    border-top: 0.5px solid var(--hairline);
+  }
+  .part {
     min-width: 0;
   }
   @container main (max-width: 940px) {

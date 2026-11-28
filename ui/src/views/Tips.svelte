@@ -1,17 +1,18 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { api, type AdviceKind, type LimitHistoryView, type PlansFile, type Tips } from '../lib/api'
-  import { accountName, app, latest } from '../lib/store.svelte'
+  import { api, type AdviceKind, type LimitHistoryView, type PlansFile, type SubagentCache, type Tips } from '../lib/api'
+  import { accountName, app, latest, navigate } from '../lib/store.svelte'
   import { fmtInt, t } from '../lib/i18n.svelte'
   import { formatTip } from '../lib/tips'
+  import { subagentFindings } from '../lib/subagentFindings'
   import Explain from '../components/Explain.svelte'
   import Icon from '../components/Icon.svelte'
   import PlanAdvice from '../components/PlanAdvice.svelte'
-  import Experiments from '../components/Experiments.svelte'
 
   let data = $state<Tips | null>(null)
   let history = $state<LimitHistoryView | null>(null)
   let plans = $state<PlansFile | null>(null)
+  let subcache = $state<SubagentCache | null>(null)
   let failed = $state('')
   onMount(() => {
     api.plans().then((p) => (plans = p)).catch(() => {})
@@ -30,6 +31,16 @@
       },
     )
   })
+  $effect(() => {
+    void app.tick
+    return latest(
+      () => api.subagentCache($state.snapshot(app.period), $state.snapshot(app.filter)),
+      (d) => (subcache = d),
+      () => (subcache = null),
+    )
+  })
+  const cacheFindings = $derived(subagentFindings(subcache))
+  const findingIcon = { good: 'check', warn: 'warning', info: 'info' } as const
   $effect(() => {
     void app.tick
     return latest(
@@ -118,9 +129,64 @@
   <p class="subtle small basis">{t('tips.basis', { requests: fmtInt(data.requests), calls: fmtInt(data.tool_calls) })}</p>
 {/if}
 
-<Experiments />
+{#if cacheFindings.length}
+  <section class="card sub-findings">
+    <div class="sf-head">
+      <h2>{t('subcache.findings')}</h2>
+      <button class="btn ghost small" onclick={() => navigate('efficiency:cache', { from: true })}>{t('overview.openCache')}</button>
+    </div>
+    <ul class="findings">
+      {#each cacheFindings as f (f.text)}
+        <li class={f.tone}><span class="badge"><Icon name={findingIcon[f.tone]} size={14} /></span><span>{f.text}</span></li>
+      {/each}
+    </ul>
+  </section>
+{/if}
 
 <style>
+  .sub-findings {
+    margin-top: 18px;
+  }
+  .sf-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .sf-head h2 {
+    margin: 0;
+  }
+  .findings {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 10px;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .findings li {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+  }
+  .findings .badge {
+    display: inline-grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    flex: none;
+    background: var(--surface-hover);
+    color: var(--ink-2);
+  }
+  .findings li.good .badge {
+    color: var(--good-ink);
+  }
+  .findings li.warn .badge {
+    color: var(--serious);
+  }
   .section {
     display: flex;
     align-items: baseline;

@@ -3,10 +3,11 @@ import { api, on, type Account, type AppInfo, type Filter, type LimitView, type 
 import { i18n, localDate, named, resolveLang, t } from './i18n.svelte'
 import { scrollPageBack, scrollPageTo } from './scroll'
 
-const VIEWS = ['overview', 'limits', 'usage', 'sessions', 'tips', 'cache', 'context', 'cards', 'automations', 'sources', 'widget', 'menubar', 'settings'] as const
+const VIEWS = ['overview', 'limits', 'usage', 'sessions', 'efficiency', 'cards', 'automations', 'sources', 'widget', 'menubar', 'settings'] as const
 export type View = (typeof VIEWS)[number]
 export type LimitsTab = 'current' | 'history' | 'plans'
 export type UsageTab = 'time' | 'models' | 'projects'
+export type EfficiencyTab = 'tips' | 'cache' | 'context' | 'experiments'
 export type SettingsTab = 'general' | 'appearance' | 'notify' | 'pricing' | 'data' | 'about'
 
 export const app = $state({
@@ -26,6 +27,7 @@ export const app = $state({
   update: null as UpdateStatus | null,
   limitsTab: 'current' as LimitsTab,
   usageTab: 'time' as UsageTab,
+  efficiencyTab: 'tips' as EfficiencyTab,
   settingsTab: 'general' as SettingsTab,
   /** A session the Sessions page opens once it loads (`tool` + `session_id`), set from the command palette. */
   openSession: null as string | null,
@@ -66,6 +68,10 @@ const VIEW_ALIASES: Record<string, [View, string?]> = {
   daily: ['usage', 'time'],
   breakdown: ['usage', 'models'],
   projects: ['usage', 'projects'],
+  tips: ['efficiency', 'tips'],
+  cache: ['efficiency', 'cache'],
+  context: ['efficiency', 'context'],
+  experiments: ['efficiency', 'experiments'],
 }
 
 export function navigate(target: string, { from = false } = {}) {
@@ -90,6 +96,11 @@ export function navigate(target: string, { from = false } = {}) {
     const tab = part?.split('-')[0] ?? 'time'
     app.usageTab = tab === 'models' || tab === 'projects' ? tab : 'time'
     if (!part || part === 'time' || part === 'models' || part === 'projects') return
+  }
+  if (view === 'efficiency') {
+    const tab = part?.split('-')[0] ?? 'tips'
+    app.efficiencyTab = tab === 'cache' || tab === 'context' || tab === 'experiments' ? tab : 'tips'
+    if (!part || part === 'tips' || part === 'cache' || part === 'context' || part === 'experiments') return
   }
   if (view === 'settings') {
     const head = part?.split('-')[0] ?? 'general'

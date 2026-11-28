@@ -138,6 +138,14 @@ describe('moving between pages', () => {
     expect([app.view, app.usageTab]).toEqual(['usage', 'models'])
     navigate('projects')
     expect([app.view, app.usageTab]).toEqual(['usage', 'projects'])
+    navigate('cache')
+    expect([app.view, app.efficiencyTab]).toEqual(['efficiency', 'cache'])
+    navigate('tips')
+    expect([app.view, app.efficiencyTab]).toEqual(['efficiency', 'tips'])
+    navigate('context')
+    expect([app.view, app.efficiencyTab]).toEqual(['efficiency', 'context'])
+    navigate('experiments')
+    expect([app.view, app.efficiencyTab]).toEqual(['efficiency', 'experiments'])
   })
 
   it('ignores a page it does not know', () => {
