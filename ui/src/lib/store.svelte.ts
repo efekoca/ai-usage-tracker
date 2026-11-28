@@ -7,7 +7,7 @@ const VIEWS = ['overview', 'limits', 'usage', 'sessions', 'efficiency', 'share',
 export type View = (typeof VIEWS)[number]
 export type LimitsTab = 'current' | 'history' | 'plans'
 export type UsageTab = 'time' | 'models' | 'projects'
-export type EfficiencyTab = 'tips' | 'cache' | 'context' | 'experiments'
+export type EfficiencyTab = 'cache' | 'context' | 'experiments' | 'tips'
 export type SessionsTab = 'list' | 'turns'
 export type ShareTab = 'cards' | 'pdf' | 'export'
 export type WidgetTab = 'widget' | 'menubar'
@@ -30,7 +30,7 @@ export const app = $state({
   update: null as UpdateStatus | null,
   limitsTab: 'current' as LimitsTab,
   usageTab: 'time' as UsageTab,
-  efficiencyTab: 'tips' as EfficiencyTab,
+  efficiencyTab: 'cache' as EfficiencyTab,
   sessionsTab: 'list' as SessionsTab,
   shareTab: 'cards' as ShareTab,
   widgetTab: 'widget' as WidgetTab,
@@ -113,9 +113,9 @@ export function navigate(target: string, { from = false } = {}) {
     if (!part || part === 'time' || part === 'models' || part === 'projects') return done()
   }
   if (view === 'efficiency') {
-    const tab = part?.split('-')[0] ?? 'tips'
-    app.efficiencyTab = tab === 'cache' || tab === 'context' || tab === 'experiments' ? tab : 'tips'
-    if (!part || part === 'tips' || part === 'cache' || part === 'context' || part === 'experiments') return done()
+    const tab = part?.split('-')[0] ?? 'cache'
+    app.efficiencyTab = tab === 'tips' || tab === 'context' || tab === 'experiments' ? tab : 'cache'
+    if (!part || part === 'cache' || part === 'context' || part === 'experiments' || part === 'tips') return done()
   }
   if (view === 'sessions') {
     const tab = part?.split('-')[0] ?? 'list'

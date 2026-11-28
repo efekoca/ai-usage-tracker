@@ -1,10 +1,11 @@
 <script lang="ts">
   import type { Snippet } from 'svelte'
   import { t } from '../lib/i18n.svelte'
+  import Explain from './Explain.svelte'
   import Icon from './Icon.svelte'
   import Toggle from './Toggle.svelte'
 
-  // a card for something the app does by itself: what it is and whether it is on, its details folded away until asked for
+  // a card for something the app does by itself: always shows what it does, folds active settings/status until asked for
   let {
     id,
     title,
@@ -15,6 +16,7 @@
     onchange,
     icon,
     about,
+    aboutLabel = '',
     children,
     attention = false,
   }: {
@@ -27,17 +29,19 @@
     onchange: (v: boolean) => void
     icon: Snippet
     about?: Snippet
+    aboutLabel?: string
     children?: Snippet
     /** the body asks something of the user (a consent, an error, a setting that blocks it), so it shows */
     attention?: boolean
   } = $props()
 
   let open = $state(false)
-  const shown = $derived(open || attention)
+  const expandable = $derived(on && !attention)
+  const shown = $derived((on && open) || attention)
   const bodyId = `auto-${Math.random().toString(36).slice(2, 10)}`
-  // switching it on is when its details matter, so the card opens with it
+  // switching it on opens its settings/status; turning it off folds the empty body away
   function change(v: boolean) {
-    if (v) open = true
+    open = v
     onchange(v)
   }
 </script>
@@ -48,19 +52,31 @@
     <div class="what">
       <div class="line">
         <h2>{title}</h2>
+        {#if about}
+          <Explain wide label={aboutLabel || t('limits.resume.how')}>
+            {@render about()}
+          </Explain>
+        {/if}
         {#if tag}<span class="tag">{tag}</span>{/if}
       </div>
-      {#if shown}
-        <p class="subtle small">{help}</p>
-        {@render about?.()}
-      {/if}
-      {#if !attention}
-        <button class="fold" aria-expanded={open} aria-controls={bodyId} onclick={() => (open = !open)}>
-          {t(open ? 'auto.less' : 'auto.more')}<span class="chev" class:up={open}><Icon name="chevron" size={11} /></span>
+      <p class="subtle small">{help}</p>
+    </div>
+    <div class="head-actions">
+      {#if expandable}
+        <button
+          type="button"
+          class="fold"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          aria-label="{title}: {t(open ? 'auto.less' : 'auto.more')}"
+          title={t(open ? 'auto.less' : 'auto.more')}
+          onclick={() => (open = !open)}
+        >
+          <span class="chev" class:up={open}><Icon name="chevron" size={12} /></span>
         </button>
       {/if}
+      <Toggle checked={on} {disabled} label={title} onchange={change} />
     </div>
-    <Toggle checked={on} {disabled} label={title} onchange={change} />
   </div>
   {#if shown}<div class="body" id={bodyId}>{@render children?.()}</div>{/if}
 </section>
@@ -105,28 +121,43 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 4px 10px;
+    gap: 4px 8px;
   }
   .what p {
     margin: 0;
     max-width: 640px;
   }
-  .fold {
-    justify-self: start;
-    display: inline-flex;
+  .head-actions {
+    flex: none;
+    display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 10px;
+    padding-top: 4px;
+  }
+  .fold {
+    display: inline-grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
     padding: 0;
-    border: 0;
-    background: none;
+    border: 0.5px solid var(--hairline);
+    border-radius: 8px;
+    background: var(--surface-2);
     color: var(--ink-2);
-    font: inherit;
-    font-size: 12.5px;
-    font-weight: 500;
     cursor: pointer;
+    transition:
+      background var(--dur) var(--ease),
+      color var(--dur) var(--ease),
+      border-color var(--dur) var(--ease);
   }
   .fold:hover {
+    background: var(--surface-hover);
+    border-color: var(--hairline-strong);
     color: var(--ink);
+  }
+  .fold:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .chev {
     display: inline-flex;
@@ -135,6 +166,26 @@
   }
   .chev.up {
     transform: rotate(-90deg);
+  }
+  .auto :global(.how-list) {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: grid;
+    gap: 8px;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--ink-2);
+  }
+  .auto :global(.how-list li) {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+  }
+  .auto :global(.how-list svg) {
+    flex: none;
+    margin-top: 2px;
+    color: var(--ink-3);
   }
   .body {
     display: flex;

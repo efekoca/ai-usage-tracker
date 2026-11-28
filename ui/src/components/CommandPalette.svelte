@@ -83,10 +83,10 @@
       out.push({ id: `page:usage:${tab}`, group: 'pages', label, detail: t('nav.usage'), icon, keys: `${label} ${t('nav.usage')} ${former}`, run: () => go('usage', tab) })
     }
     for (const [tab, key, icon, former] of [
-      ['tips', 'efficiency.tab.tips', 'tips', 'öneriler tips'],
       ['cache', 'efficiency.tab.cache', 'cache', 'önbellek cache'],
       ['context', 'efficiency.tab.context', 'context', 'bağlam context'],
       ['experiments', 'efficiency.tab.experiments', 'chart', 'deneyler experiments önce sonra before after'],
+      ['tips', 'efficiency.tab.tips', 'tips', 'öneriler tips'],
     ] as const) {
       const label = t(key)
       out.push({ id: `page:efficiency:${tab}`, group: 'pages', label, detail: t('nav.efficiency'), icon, keys: `${label} ${t('nav.efficiency')} ${former}`, run: () => go('efficiency', tab) })

@@ -3,25 +3,63 @@
   import { t } from '../lib/i18n.svelte'
   import type { Snippet } from 'svelte'
 
-  let { text = '', label = '', children }: { text?: string; label?: string; children?: Snippet } = $props()
+  let { text = '', label = '', wide = false, children }: { text?: string; label?: string; wide?: boolean; children?: Snippet } = $props()
 
-  let open = $state(false)
+  let hovered = $state(false)
+  let pinned = $state(false)
+  const open = $derived(hovered || pinned)
   let right = $state(false)
   let root: HTMLSpanElement | undefined = $state()
   let button: HTMLButtonElement | undefined = $state()
   const id = `explain-${Math.random().toString(36).slice(2, 10)}`
 
-  function toggle() {
+  let openTimer: ReturnType<typeof setTimeout> | undefined
+  let closeTimer: ReturnType<typeof setTimeout> | undefined
+  const clearTimers = () => {
+    clearTimeout(openTimer)
+    clearTimeout(closeTimer)
+  }
+  $effect(() => () => clearTimers())
+
+  function place() {
     // a button on the right half of the window opens its text toward the left
-    if (!open && root) right = root.getBoundingClientRect().left > window.innerWidth / 2
-    open = !open
+    if (root) right = root.getBoundingClientRect().left > window.innerWidth / 2
+  }
+  function enter() {
+    clearTimeout(closeTimer)
+    if (open) return
+    openTimer = setTimeout(() => {
+      place()
+      hovered = true
+    }, 100)
+  }
+  function leave() {
+    clearTimeout(openTimer)
+    if (!hovered) return
+    closeTimer = setTimeout(() => (hovered = false), 180)
+  }
+  function toggle() {
+    clearTimers()
+    if (pinned) {
+      pinned = false
+      hovered = false
+    } else {
+      place()
+      pinned = true
+    }
   }
   function outside(e: PointerEvent) {
-    if (open && root && !root.contains(e.target as Node)) open = false
+    if (open && root && !root.contains(e.target as Node)) {
+      clearTimers()
+      pinned = false
+      hovered = false
+    }
   }
   function key(e: KeyboardEvent) {
     if (open && e.key === 'Escape') {
-      open = false
+      clearTimers()
+      pinned = false
+      hovered = false
       button?.focus()
     }
   }
@@ -29,12 +67,12 @@
 
 <svelte:window onpointerdown={outside} onkeydown={key} />
 
-<span class="explain" bind:this={root}>
-  <button bind:this={button} type="button" class="q" aria-expanded={open} aria-controls={id} aria-label={label || t('explain.label')} title={label || t('explain.label')} onclick={toggle}>
+<span class="explain" role="presentation" bind:this={root} onmouseenter={enter} onmouseleave={leave}>
+  <button bind:this={button} type="button" class="q" aria-expanded={open} aria-controls={id} aria-label={label || t('explain.label')} onclick={toggle}>
     <Icon name="help" size={14} />
   </button>
   {#if open}
-    <span class="pop" class:right {id} role="note">
+    <span class="pop" class:right class:wide {id} role="note">
       {#if children}{@render children()}{:else}{text}{/if}
     </span>
   {/if}
@@ -87,6 +125,17 @@
     text-align: left;
     text-transform: none;
     white-space: normal;
+  }
+  .pop::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: -8px;
+    height: 8px;
+  }
+  .pop.wide {
+    max-width: min(390px, 84vw);
   }
   .pop.right {
     left: auto;
