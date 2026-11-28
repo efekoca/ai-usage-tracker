@@ -12,6 +12,8 @@
   import PanelGrid from '../components/panel/PanelGrid.svelte'
   import PanelModuleView, { moduleKey } from '../components/panel/PanelModule.svelte'
 
+  let { embedded = false }: { embedded?: boolean } = $props()
+
   const platform = $derived(app.info?.platform ?? 'windows')
   const windows = $derived(platform === 'windows')
   const mac = $derived(platform === 'macos')
@@ -401,10 +403,14 @@
   {/if}
 {/snippet}
 
-<header class="head">
-  <h1>{t(app.info?.platform === 'macos' ? 'menubar.title' : 'menubar.title.taskbar')}</h1>
-  <p class="subtle">{t('menubar.subtitle')}</p>
-</header>
+{#if !embedded}
+  <header class="head">
+    <h1>{t(app.info?.platform === 'macos' ? 'menubar.title' : 'menubar.title.taskbar')}</h1>
+    <p class="subtle">{t('menubar.subtitle')}</p>
+  </header>
+{:else}
+  <p class="subtle small" style="margin:-4px 0 14px">{t('menubar.subtitle')}</p>
+{/if}
 
 <section class="card studio">
   <div class="sh">

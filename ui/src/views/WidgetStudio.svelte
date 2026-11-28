@@ -11,6 +11,8 @@
   import WidgetView from '../components/WidgetView.svelte'
   import { cacheShown } from '../lib/caches'
 
+  let { embedded = false }: { embedded?: boolean } = $props()
+
   // Windows sees a full-screen program; macOS lets the widget join one only without a Dock icon
   const behaviorKeys = $derived(
     app.info?.platform === 'windows' || (app.info?.platform === 'macos' && app.settings?.show_in_dock === false)
@@ -222,11 +224,18 @@
   const providers: Provider[] = PROVIDERS
 </script>
 
-<header class="bar">
-  <h1>{t('ws.title')}</h1>
-  <span class="spacer"></span>
-  <button class="btn" onclick={reset}><Icon name="refresh" size={14} />{t('ws.reset')}</button>
-</header>
+{#if !embedded}
+  <header class="bar">
+    <h1>{t('ws.title')}</h1>
+    <span class="spacer"></span>
+    <button class="btn" onclick={reset}><Icon name="refresh" size={14} />{t('ws.reset')}</button>
+  </header>
+{:else}
+  <div class="subbar">
+    <span class="spacer"></span>
+    <button class="btn small" onclick={reset}><Icon name="refresh" size={14} />{t('ws.reset')}</button>
+  </div>
+{/if}
 
 <div class="studio">
   <section class="preview card">
@@ -336,7 +345,7 @@
         <span>{t('ws.accent')}</span>
         <ColorPick value={ws.accent} label={t('ws.accent')} defaultLabel={t('ws.accent.system')} customLabel={t('ws.accent.custom')} swatches={[['#2f6feb', 'blue'], ['#1baf7a', 'green'], ['#eb6834', 'orange'], ['#e87ba4', 'pink'], ['#4a3aa7', 'purple'], ['#52514e', 'gray']]} onchange={(v) => set('accent', v)} />
       </div>
-      {#each [['scale', 0.6, 2, 0.05, (v: number) => fmtPct(v * 100)], ['opacity', 0.3, 1, 0.05, (v: number) => fmtPct(v * 100)], ['corner_radius', 0, 28, 1, (v: number) => `${v}px`]] as const as [key, min, max, step, fmt] (key)}
+      {#each [['scale', 0.6, 2, 0.05, (v: number) => fmtPct(v * 100)], ['opacity', 0.3, 1, 0.05, (v: number) => fmtPct(v * 100)]] as const as [key, min, max, step, fmt] (key)}
         <div class="item">
           <span>{t(`ws.${key}`)}</span>
           <div class="row slider">
@@ -345,16 +354,23 @@
           </div>
         </div>
       {/each}
+    </section>
+
+    <details class="card group advanced">
+      <summary>{t('ws.advanced')}</summary>
+      <div class="item">
+        <span>{t('ws.corner_radius')}</span>
+        <div class="row slider">
+          <input type="range" min={0} max={28} step={1} value={ws.corner_radius} aria-label={t('ws.corner_radius')} oninput={(e) => set('corner_radius', Number(e.currentTarget.value))} />
+          <span class="num val">{ws.corner_radius}px</span>
+        </div>
+      </div>
       {#each ['border', 'shadow', 'show_labels', 'show_icons', 'show_reset_time'] as const as key (key)}
         <div class="item">
           <span>{t(`ws.${key}`)}</span>
           <Toggle checked={ws[key]} label={t(`ws.${key}`)} onchange={(v) => set(key, v)} />
         </div>
       {/each}
-    </section>
-
-    <section class="card group">
-      <h2>{t('ws.type')}</h2>
       <div class="item stack">
         <div class="fhead">
           <span>{t('ws.font')}</span>
@@ -400,7 +416,7 @@
         <span>{t('ws.tabular_nums')}<span class="subtle small block">{t('ws.tabular_nums.help')}</span></span>
         <Toggle checked={ws.tabular_nums} label={t('ws.tabular_nums')} onchange={(v) => set('tabular_nums', v)} />
       </div>
-    </section>
+    </details>
 
     <section class="card group">
       <h2>{t('ws.behavior')}</h2>
@@ -461,6 +477,20 @@
     align-items: center;
     gap: 12px;
     padding: 16px 0 14px;
+  }
+  .subbar {
+    display: flex;
+    align-items: center;
+    margin: -6px 0 12px;
+  }
+  .advanced summary {
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .advanced[open] summary {
+    margin-bottom: 8px;
   }
   .spacer {
     flex: 1;

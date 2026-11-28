@@ -3,12 +3,13 @@ import { api, on, type Account, type AppInfo, type Filter, type LimitView, type 
 import { i18n, localDate, named, resolveLang, t } from './i18n.svelte'
 import { scrollPageBack, scrollPageTo } from './scroll'
 
-const VIEWS = ['overview', 'limits', 'usage', 'sessions', 'efficiency', 'cards', 'automations', 'sources', 'widget', 'menubar', 'settings'] as const
+const VIEWS = ['overview', 'limits', 'usage', 'sessions', 'efficiency', 'cards', 'automations', 'sources', 'widget', 'settings'] as const
 export type View = (typeof VIEWS)[number]
 export type LimitsTab = 'current' | 'history' | 'plans'
 export type UsageTab = 'time' | 'models' | 'projects'
 export type EfficiencyTab = 'tips' | 'cache' | 'context' | 'experiments'
 export type SessionsTab = 'list' | 'turns'
+export type WidgetTab = 'widget' | 'menubar'
 export type SettingsTab = 'general' | 'appearance' | 'notify' | 'pricing' | 'data' | 'about'
 
 export const app = $state({
@@ -30,6 +31,7 @@ export const app = $state({
   usageTab: 'time' as UsageTab,
   efficiencyTab: 'tips' as EfficiencyTab,
   sessionsTab: 'list' as SessionsTab,
+  widgetTab: 'widget' as WidgetTab,
   settingsTab: 'general' as SettingsTab,
   /** A session the Sessions page opens once it loads (`tool` + `session_id`), set from the command palette. */
   openSession: null as string | null,
@@ -75,6 +77,7 @@ const VIEW_ALIASES: Record<string, [View, string?]> = {
   context: ['efficiency', 'context'],
   experiments: ['efficiency', 'experiments'],
   turns: ['sessions', 'turns'],
+  menubar: ['widget', 'menubar'],
 }
 
 export function navigate(target: string, { from = false } = {}) {
@@ -115,15 +118,20 @@ export function navigate(target: string, { from = false } = {}) {
     app.settingsTab = SETTINGS_TABS[head] ?? 'general'
     if (!part || part === app.settingsTab) return
   }
-  if (view === 'widget' && rawView === 'settings') {
+  if (view === 'widget') {
+    const tab = part?.split('-')[0] ?? 'widget'
+    app.widgetTab = tab === 'menubar' ? 'menubar' : 'widget'
     if (part === 'hotkey') reveal('widget-hotkey')
+    else if (!part || part === 'widget' || part === 'menubar') return
+    else reveal(`${view}-${part}`)
     return
   }
   if (part) reveal(`${view}-${part}`)
 }
 
-/** A page's name: outside macOS the page for the icon by the clock is named after the taskbar. */
-export const navLabel = (view: View) => t(view === 'menubar' && app.info && app.info.platform !== 'macos' ? 'nav.taskbar' : `nav.${view}`)
+/** A page's name: outside macOS the combined surface page is named after the taskbar. */
+export const navLabel = (view: View) =>
+  view === 'widget' ? t(app.info?.platform === 'macos' ? 'nav.widgetBar.mac' : 'nav.widgetBar.taskbar') : t(`nav.${view}`)
 
 export function goBack() {
   const { view, top } = back

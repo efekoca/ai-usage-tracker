@@ -427,6 +427,7 @@ pub fn popup_widget_menu(app: &AppHandle) {
     let t = |en: &'static str, tr_: &'static str| if tr { tr_ } else { en };
     let build = || -> tauri::Result<Menu<tauri::Wry>> {
         let open = MenuItem::with_id(app, "w:open", t("Open app", "Uygulamayı aç"), true, None::<&str>)?;
+        let customize = MenuItem::with_id(app, "w:customize", t("Customize widget…", "Widget'ı özelleştir…"), true, None::<&str>)?;
         let op = |v: f64, label: &str| CheckMenuItem::with_id(app, format!("w:opacity:{v}"), label, true, (s.widget.opacity - v).abs() < 0.01, None::<&str>);
         let opacity = Submenu::with_items(app, t("Opacity", "Saydamlık"), true, &[&op(1.0, "100%")?, &op(0.85, "85%")?, &op(0.7, "70%")?, &op(0.55, "55%")?])?;
         let sz = |v: &str, label: &str| CheckMenuItem::with_id(app, format!("w:size:{v}"), label, true, s.widget.size == v, None::<&str>);
@@ -445,9 +446,9 @@ pub fn popup_widget_menu(app: &AppHandle) {
         // Windows can tell a full-screen app is in front; macOS lets the widget show there only
         // without a Dock icon (see `join_all_spaces`)
         if cfg!(windows) || (cfg!(target_os = "macos") && !s.show_in_dock) {
-            Menu::with_items(app, &[&open, &sep()?, &opacity, &size, &position, &autohide, &sep()?, &hide, &quit])
+            Menu::with_items(app, &[&open, &customize, &sep()?, &opacity, &size, &position, &autohide, &sep()?, &hide, &quit])
         } else {
-            Menu::with_items(app, &[&open, &sep()?, &opacity, &size, &position, &sep()?, &hide, &quit])
+            Menu::with_items(app, &[&open, &customize, &sep()?, &opacity, &size, &position, &sep()?, &hide, &quit])
         }
     };
     match build() {
@@ -512,6 +513,7 @@ pub fn handle_menu(app: &AppHandle, id: &str) {
     let state = app.state::<AppState>();
     match id {
         "w:open" | "tray:open" => return show_main(app),
+        "w:customize" => return show_main_at(app, Some("widget")),
         "tray:panel" => return crate::panel::toggle(app, None),
         "app:quit" => {
             state.quitting.store(true, Ordering::SeqCst);

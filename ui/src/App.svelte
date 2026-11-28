@@ -13,8 +13,7 @@
   import Automations from './views/Automations.svelte'
   import SettingsView from './views/Settings.svelte'
   import Efficiency from './views/Efficiency.svelte'
-  import WidgetStudio from './views/WidgetStudio.svelte'
-  import MenuBar from './views/MenuBar.svelte'
+  import WidgetBar from './views/WidgetBar.svelte'
   import Sessions from './views/Sessions.svelte'
   import Cards from './views/Cards.svelte'
   import CommandPalette from './components/CommandPalette.svelte'
@@ -205,8 +204,7 @@
         {:else if app.view === 'sources'}<Sources />
         {:else if app.view === 'settings'}<SettingsView />
         {:else if app.view === 'sessions'}<Sessions />
-        {:else if app.view === 'widget'}<WidgetStudio />
-        {:else if app.view === 'menubar'}<MenuBar />
+        {:else if app.view === 'widget'}<WidgetBar />
         {:else if app.view === 'cards'}<Cards />
         {/if}
       </div>
