@@ -14,9 +14,6 @@
   import LimitHistory from '../components/LimitHistory.svelte'
   import LimitNotices from '../components/LimitNotices.svelte'
   import EarlyRestartNotice from '../components/EarlyRestartNotice.svelte'
-  import LimitResume from '../components/LimitResume.svelte'
-  import LimitHandoff from '../components/LimitHandoff.svelte'
-  import WindowOpener from '../components/WindowOpener.svelte'
   import PlanValue from '../components/PlanValue.svelte'
   import PlanAdvice from '../components/PlanAdvice.svelte'
 
@@ -196,6 +193,11 @@
     })
     return true
   }
+  const autoActive = $derived.by(() => {
+    const s = app.settings
+    if (!s) return 0
+    return [s.limit_resume, s.limit_handoff || s.codex_handoff, s.window_opener.enabled, s.account_router].filter(Boolean).length
+  })
 </script>
 
 <header class="bar">
@@ -388,14 +390,24 @@
     <p class="subtle small oc-note"><Icon name="info" size={13} />{t('limits.opencode')}</p>
   {/if}
 
-  {#if app.settings?.enabled_sources.includes('claude_code') && app.settings.plans.anthropic !== 'api'}
-    <LimitResume />
-    <LimitHandoff />
-    <WindowOpener />
+  {#if app.settings?.enabled_sources.includes('claude_code') || app.settings?.enabled_sources.includes('codex')}
+    <div class="card auto-link">
+      <Icon name="automations" size={16} />
+      <span class="small">{autoActive ? t('limits.auto.active', { n: autoActive }) : t('limits.auto.off')}</span>
+      <span class="spacer"></span>
+      <button class="btn ghost small" onclick={() => navigate('automations', { from: true })}>{t('limits.auto.open')}</button>
+    </div>
   {/if}
 {/if}
 
 <style>
+  .auto-link {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 16px;
+    margin-bottom: 16px;
+  }
   .route {
     align-items: center;
     margin-bottom: 16px;

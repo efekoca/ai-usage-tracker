@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { app, toolColor } from '../lib/store.svelte'
+  import { app, navigate, toolColor } from '../lib/store.svelte'
   import { clientLabel, fmtCompact, fmtDec, fmtMoney, fmtPct, hourLabels, named, t, toolLabel } from '../lib/i18n.svelte'
+  import { refresh as hook } from '../lib/refresh.svelte'
   import type { Group, Tokens } from '../lib/api'
+  import Icon from '../components/Icon.svelte'
   import StatTile from '../components/StatTile.svelte'
   import AreaChart from '../components/charts/AreaChart.svelte'
   import Segmented from '../components/Segmented.svelte'
@@ -43,6 +45,15 @@
 </script>
 
 <LiveCaches />
+
+{#if app.settings?.enabled_sources.includes('claude_code')}
+  <div class="card auto-link">
+    <Icon name="automations" size={16} />
+    <span class="small">{hook.info?.installed ? (app.settings.cache_auto ? t('cache.auto.on') : t('cache.auto.ready')) : t('cache.auto.off')}</span>
+    <span class="spacer"></span>
+    <button class="btn ghost small" onclick={() => navigate('automations:cache', { from: true })}>{t('limits.auto.open')}</button>
+  </div>
+{/if}
 
 {#if !r || !tk}
   <p class="muted">{t('common.loading')}</p>
@@ -139,6 +150,13 @@
 {/if}
 
 <style>
+  .auto-link {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 16px;
+    margin-bottom: 16px;
+  }
   section {
     margin-bottom: 16px;
   }

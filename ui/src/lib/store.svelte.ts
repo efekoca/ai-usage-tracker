@@ -3,7 +3,7 @@ import { api, on, type Account, type AppInfo, type Filter, type LimitView, type 
 import { i18n, localDate, named, resolveLang, t } from './i18n.svelte'
 import { scrollPageBack, scrollPageTo } from './scroll'
 
-const VIEWS = ['overview', 'tips', 'daily', 'breakdown', 'sessions', 'cache', 'context', 'limits', 'projects', 'cards', 'sources', 'widget', 'menubar', 'settings'] as const
+const VIEWS = ['overview', 'tips', 'daily', 'breakdown', 'sessions', 'cache', 'context', 'limits', 'projects', 'cards', 'automations', 'sources', 'widget', 'menubar', 'settings'] as const
 export type View = (typeof VIEWS)[number]
 export type LimitsTab = 'current' | 'history' | 'plans'
 export type SettingsTab = 'general' | 'appearance' | 'notify' | 'pricing' | 'data' | 'about'

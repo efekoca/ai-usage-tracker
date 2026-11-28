@@ -4,7 +4,6 @@
   import { fmtPct, t } from '../../lib/i18n.svelte'
   import Segmented from '../../components/Segmented.svelte'
   import Toggle from '../../components/Toggle.svelte'
-  import Icon from '../../components/Icon.svelte'
 
   const s = $derived(app.settings!)
   const saveNotify = (patch: Partial<NotifySettings>) => saveSettings((c) => ({ notify: { ...c.notify, ...patch } }))
@@ -121,6 +120,12 @@
         <Toggle checked={s.notify.cache} label={t('settings.cacheTimer.notify')} onchange={(v) => saveNotify({ cache: v })} />
       </div>
     {/if}
+    {#if s.account_router}
+      <div class="item">
+        <div><span>{t('settings.router')}</span><div class="subtle small">{t('settings.router.notify')}</div></div>
+        <Toggle checked={s.notify.route} label="{t('settings.router')}: {t('settings.router.notify')}" onchange={(v) => saveNotify({ route: v })} />
+      </div>
+    {/if}
     <div class="item">
       <div><span>{t('settings.notify.signIn')}</span><div class="subtle small">{t('settings.notify.signIn.help')}</div></div>
       <Toggle checked={s.notify.sign_in} label={t('settings.notify.signIn')} onchange={(v) => saveNotify({ sign_in: v })} />
@@ -135,26 +140,6 @@
       <button class="btn" onclick={sendTest} disabled={testing}>{testing ? t('settings.notify.test.sending') : t('settings.notify.test.send')}</button>
     </div>
   {/if}
-  <div class="bundle">
-    <div class="item">
-      <div><span>{t('settings.router')}</span><div class="subtle small">{t('settings.router.help')}</div></div>
-      <Toggle checked={s.account_router} label={t('settings.router')} onchange={(v) => saveSettings({ account_router: v })} />
-    </div>
-    {#if s.account_router}
-      <div class="choices">
-        <div class="choice">
-          <span class="glyph"><Icon name="limits" size={16} /></span>
-          <span class="label">{t('settings.router.page')}</span>
-          <Toggle small checked={s.router_page} label="{t('settings.router')}: {t('settings.router.page')}" onchange={(v) => saveSettings({ router_page: v })} />
-        </div>
-        <div class="choice">
-          <span class="glyph"><Icon name="bell" size={16} /></span>
-          <span class="label">{t('settings.router.notify')}{#if !s.notify.enabled}<span class="subtle small">{t('settings.notifyOff')}</span>{/if}</span>
-          <Toggle small checked={s.notify.route} disabled={!s.notify.enabled} label="{t('settings.router')}: {t('settings.router.notify')}" onchange={(v) => saveNotify({ route: v })} />
-        </div>
-      </div>
-    {/if}
-  </div>
 </section>
 
 <style>

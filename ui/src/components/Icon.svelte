@@ -48,6 +48,7 @@
     search: 'M11 4.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM20 20l-4.4-4.4',
     tips: 'M9.5 18h5M10.5 21h3M12 3a6 6 0 0 0-3.6 10.8c.7.5 1.1 1.3 1.1 2.1v.1h5v-.1c0-.8.4-1.6 1.1-2.1A6 6 0 0 0 12 3z',
     keyboard: 'M3.5 7a1.5 1.5 0 0 1 1.5-1.5h14A1.5 1.5 0 0 1 20.5 7v10a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17zM7 10h.01M10 10h.01M13 10h.01M16 10h.01M8 14.5h8',
+    automations: 'M13 3L4.5 14h6.5l-1 7L19.5 10H13z',
   }
 
   // filled marks for the tray panel's buttons; a part with a width is stroked, the rest filled

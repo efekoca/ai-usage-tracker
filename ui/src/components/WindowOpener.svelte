@@ -1,13 +1,16 @@
 <script lang="ts">
   import { app, saveSettings } from '../lib/store.svelte'
   import { api, type OpenerInfo, type OpenerRun, type Settings } from '../lib/api'
+  import { backToSwitch } from '../lib/focus'
   import { clockCase, fmtCompact, fmtWhen, has, i18n, t, weekdayNames } from '../lib/i18n.svelte'
   import AutoCard from './AutoCard.svelte'
+  import ConsentPanel from './ConsentPanel.svelte'
 
   const DAY = 24 * 60
   const WINDOW = 5 * 60
 
   let info = $state<OpenerInfo | null>(null)
+  let asking = $state(false)
   let busy = $state(false)
   let error = $state('')
 
@@ -88,6 +91,19 @@
   const tag = $derived(o?.enabled && info?.next_ms != null ? t('opener.next', { when: fmtWhen(info.next_ms) }) : '')
   /** A time drawn from the user's own days, offered while it differs from the one set. */
   const suggest = $derived(o && info?.day?.open_minute != null && Math.abs(info.day.open_minute - o.minute) >= 15 ? info.day.open_minute : null)
+  function toggle(v: boolean) {
+    if (v && !o?.enabled) {
+      error = ''
+      asking = true
+    } else {
+      asking = false
+      save({ enabled: v })
+    }
+  }
+  async function confirmEnable() {
+    asking = false
+    await save({ enabled: true })
+  }
 </script>
 
 {#snippet icon()}
@@ -95,7 +111,21 @@
 {/snippet}
 
 {#if info && o}
-  <AutoCard title={t('opener.title')} help={t('opener.help')} {tag} on={o.enabled} onchange={(v) => save({ enabled: v })} {icon} attention={!!error}>
+  <AutoCard id="automations-opener" title={t('opener.title')} help={t('opener.help')} {tag} on={o.enabled} onchange={toggle} {icon} attention={asking || !!error}>
+    {#if asking}
+      <ConsentPanel
+        title={t('opener.ask.title')}
+        when={t('opener.ask.when')}
+        scope={t('opener.ask.scope')}
+        files={t('opener.ask.files')}
+        requests={t('opener.cost')}
+        off={t('opener.ask.off')}
+        okLabel={t('refresh.consent.ok')}
+        {busy}
+        oncancel={(e) => backToSwitch(e, () => (asking = false), () => !asking)}
+        onconfirm={(e) => backToSwitch(e, confirmEnable, () => !asking)}
+      />
+    {/if}
     {#if o.enabled}
       <div class="inset line" role="img" aria-label={t('opener.line', { opens: hm(o.minute), resets: hm(o.minute + WINDOW), ends: hm(o.minute + 2 * WINDOW) })}>
         <div class="workday" style={info.day ? `--from: ${pct(info.day.first_minute)}%; --to: ${pct(info.day.last_minute)}%` : undefined}>

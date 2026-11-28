@@ -6,6 +6,7 @@
 
   // a card for something the app does by itself: what it is and whether it is on, its details folded away until asked for
   let {
+    id,
     title,
     help,
     tag = '',
@@ -17,6 +18,7 @@
     children,
     attention = false,
   }: {
+    id?: string
     title: string
     help: string
     tag?: string
@@ -32,7 +34,7 @@
 
   let open = $state(false)
   const shown = $derived(open || attention)
-  const id = `auto-${Math.random().toString(36).slice(2, 10)}`
+  const bodyId = `auto-${Math.random().toString(36).slice(2, 10)}`
   // switching it on is when its details matter, so the card opens with it
   function change(v: boolean) {
     if (v) open = true
@@ -40,7 +42,7 @@
   }
 </script>
 
-<section class="card auto" class:off={!on}>
+<section class="card auto" class:off={!on} {id}>
   <div class="head">
     <span class="tile" aria-hidden="true">{@render icon()}</span>
     <div class="what">
@@ -53,14 +55,14 @@
         {@render about?.()}
       {/if}
       {#if !attention}
-        <button class="fold" aria-expanded={open} aria-controls={id} onclick={() => (open = !open)}>
+        <button class="fold" aria-expanded={open} aria-controls={bodyId} onclick={() => (open = !open)}>
           {t(open ? 'auto.less' : 'auto.more')}<span class="chev" class:up={open}><Icon name="chevron" size={11} /></span>
         </button>
       {/if}
     </div>
     <Toggle checked={on} {disabled} label={title} onchange={change} />
   </div>
-  {#if shown}<div class="body" {id}>{@render children?.()}</div>{/if}
+  {#if shown}<div class="body" id={bodyId}>{@render children?.()}</div>{/if}
 </section>
 
 <style>

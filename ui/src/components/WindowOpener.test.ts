@@ -57,14 +57,19 @@ const pressed = (t: HTMLElement) => days(t).map((d) => (d.getAttribute('aria-pre
 const saved = () => (mocks.saveSettings.mock.lastCall?.[0] as Settings).window_opener
 
 describe('the window scheduler', () => {
-  it('comes folded with its state in sight, and opens when switched on', async () => {
+  it('comes folded with its state in sight, and asks before switching on', async () => {
     app.settings = settings({ enabled: false })
     const target = await render(info(), false)
     expect([target.querySelector('h2')?.textContent, target.querySelector('.body'), target.querySelector('.fold')?.getAttribute('aria-expanded')]).toEqual(['Window scheduler', null, 'false'])
     target.querySelector<HTMLButtonElement>('button[role=switch]')!.click()
     await settle()
+    expect(target.querySelector('.ask')).not.toBeNull()
+    expect(mocks.saveSettings).not.toHaveBeenCalled()
+    target.querySelector<HTMLButtonElement>('.ask .primary')!.click()
+    await settle()
+    expect(saved().enabled).toBe(true)
+    expect(target.querySelector('.ask')).toBeNull()
     expect(target.querySelector('.body')).not.toBeNull()
-    expect(target.querySelector('.fold')?.getAttribute('aria-expanded')).toBe('true')
   })
 
   it('draws the two windows on the day, also past midnight', async () => {
@@ -103,12 +108,16 @@ describe('the window scheduler', () => {
     expect((await render(info())).querySelector('.workday')?.textContent?.trim(), 'too few days to tell').toBe('Working day 09:00 to 18:00')
   })
 
-  it('shows only what it does and what it costs while it is off', async () => {
+  it('shows only what it does and what it costs while it is off, and confirms with the 5 questions before turning on', async () => {
     app.settings = settings({ enabled: false })
     const target = await render(info({ next_ms: null }))
     expect(target.querySelector('input[type=time]')).toBeNull()
     expect(target.textContent).toContain('1,000 to 1,500 tokens')
     target.querySelector<HTMLButtonElement>('button[role=switch]')!.click()
+    await settle()
+    expect(target.querySelectorAll('.ask dt')).toHaveLength(5)
+    expect(mocks.saveSettings).not.toHaveBeenCalled()
+    target.querySelector<HTMLButtonElement>('.ask .primary')!.click()
     await settle()
     expect(saved().enabled).toBe(true)
     expect(target.querySelector('input[type=time]')).not.toBeNull()

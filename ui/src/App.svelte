@@ -12,6 +12,7 @@
   import Limits from './views/Limits.svelte'
   import Projects from './views/Projects.svelte'
   import Sources from './views/Sources.svelte'
+  import Automations from './views/Automations.svelte'
   import SettingsView from './views/Settings.svelte'
   import Cache from './views/Cache.svelte'
   import WidgetStudio from './views/WidgetStudio.svelte'
@@ -204,6 +205,7 @@ import Cards from './views/Cards.svelte'
         {:else if app.view === 'breakdown'}<Breakdown />
         {:else if app.view === 'limits'}<Limits />
         {:else if app.view === 'projects'}<Projects />
+        {:else if app.view === 'automations'}<Automations />
         {:else if app.view === 'sources'}<Sources />
         {:else if app.view === 'settings'}<SettingsView />
         {:else if app.view === 'cache'}<Cache />

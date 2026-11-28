@@ -116,6 +116,24 @@
       keys: `${hotkeyLabel} ${t('nav.widget')}`,
       run: () => go('widget', 'hotkey'),
     })
+    for (const [key, part] of [
+      ['limits.resume.title', 'resume'],
+      ['limits.handoff.title', 'handoff'],
+      ['opener.title', 'opener'],
+      ['auto.cache.title', 'cache'],
+      ['settings.router', 'router'],
+    ] as const) {
+      const label = t(key)
+      out.push({
+        id: `auto:${part}`,
+        group: 'settings',
+        label,
+        detail: t('nav.automations'),
+        icon: 'automations',
+        keys: `${label} ${t('nav.automations')}`,
+        run: () => go('automations', part),
+      })
+    }
     const s = app.settings
     const action = (id: string, icon: string, run: () => void) => {
       const label = t(`palette.action.${id}`)

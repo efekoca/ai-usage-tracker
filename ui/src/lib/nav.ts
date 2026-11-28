@@ -15,6 +15,7 @@ export const NAV: { section: string; items: { id: View; icon: string }[] }[] = [
     { id: 'cards', icon: 'share' },
   ] },
   { section: 'nav.section.manage', items: [
+    { id: 'automations', icon: 'automations' },
     { id: 'sources', icon: 'sources' },
     { id: 'widget', icon: 'widget' },
     { id: 'menubar', icon: 'menubar' },

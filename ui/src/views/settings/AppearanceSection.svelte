@@ -2,15 +2,12 @@
   import { app, latest, navigate, saveSettings } from '../../lib/store.svelte'
   import { api, providersOf, type ProjectChoice, type Provider } from '../../lib/api'
   import { t } from '../../lib/i18n.svelte'
-  import { ensureRefresh, loadRefreshInfo, refresh as hook, removeRefresh } from '../../lib/refresh.svelte'
+  import { loadRefreshInfo, refresh as hook } from '../../lib/refresh.svelte'
   import Segmented from '../../components/Segmented.svelte'
   import Toggle from '../../components/Toggle.svelte'
   import Icon from '../../components/Icon.svelte'
-  import HooksOff from '../../components/HooksOff.svelte'
   import BrandIcon from '../../components/BrandIcon.svelte'
   import ColorPick, { type Swatch } from '../../components/ColorPick.svelte'
-
-  let { guard }: { guard: (fn: () => Promise<void>) => Promise<void> } = $props()
 
   const s = $derived(app.settings!)
   const barKey = $derived(app.info?.platform === 'macos' ? 'settings.cacheTimer.menubar' : 'settings.cacheTimer.taskbar')
@@ -41,10 +38,6 @@
   $effect(() => {
     if (s.cache_timer) loadRefreshInfo()
   })
-  async function setAuto(on: boolean) {
-    if (on && !(await ensureRefresh())) return
-    saveSettings({ cache_auto: on })
-  }
 </script>
 
 <section class="card group" id="settings-appearance">
@@ -123,29 +116,13 @@
       <span class="choices-title">{t('settings.cacheTimer.refresh')}</span>
       <div class="choices">
         <div class="choice plain">
-          <span class="label">{t('settings.cacheTimer.auto')}<span class="subtle small">{t('settings.cacheTimer.auto.help')}</span></span>
-          <Toggle small checked={s.cache_auto && !!hook.info?.installed} label={t('settings.cacheTimer.auto')} onchange={setAuto} />
+          <span class="label">
+            {t('auto.cache.title')}
+            <span class="subtle small">{hook.info?.installed ? (s.cache_auto ? t('cache.auto.on') : t('cache.auto.ready')) : t('cache.auto.off')}</span>
+          </span>
+          <button class="btn ghost small" onclick={() => navigate('automations:cache', { from: true })}>{t('limits.auto.open')}</button>
         </div>
-        {#if s.cache_auto && hook.info?.installed}
-          <div class="choice plain">
-            <span class="label">{t('settings.cacheTimer.lead')}</span>
-            <Segmented label={t('settings.cacheTimer.lead')} value={String(s.cache_lead)} options={['1', '2', '5'].map((n) => ({ value: n, label: t('settings.cacheTimer.lead.n', { n }) }))} onchange={(v) => saveSettings({ cache_lead: Number(v) as 1 | 2 | 5 })} />
-          </div>
-        {/if}
       </div>
-      <p class="refresh-note subtle small">
-        {t('settings.cacheTimer.limit')}
-        <span class="hook">
-          {#if hook.info?.installed}
-            <span title={hook.info.settings_file}>{t('settings.cacheTimer.hook')}</span>
-            <button class="btn ghost small" onclick={() => guard(removeRefresh)}>{t('settings.cacheTimer.hook.remove')}</button>
-          {:else if hook.info}
-            <span>{t('settings.cacheTimer.hook.none')}</span>
-            <button class="btn ghost small" onclick={() => ensureRefresh()}>{t('settings.cacheTimer.hook.add')}</button>
-          {/if}
-        </span>
-      </p>
-      {#if hook.info?.installed}<HooksOff setting={hook.info.hooks_off} />{/if}
     {/if}
   </div>
 </section>
@@ -166,17 +143,5 @@
   }
   .tname {
     min-width: 110px;
-  }
-  .refresh-note {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    margin: -6px 2px 14px;
-    line-height: 1.5;
-  }
-  .hook {
-    display: flex;
-    align-items: center;
-    gap: 4px;
   }
 </style>
