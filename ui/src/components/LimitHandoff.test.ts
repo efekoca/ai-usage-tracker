@@ -52,11 +52,16 @@ const settle = async () => {
   flushSync()
 }
 
-async function render(first: HandoffInfo) {
+async function render(first: HandoffInfo, open = true) {
   mocks.handoffInfo.mockResolvedValue(first)
   const target = document.body.appendChild(document.createElement('div'))
   const c = mount(LimitHandoff, { target })
   await settle()
+  // the card comes folded, its details one click away
+  if (open) {
+    target.querySelector<HTMLButtonElement>('.fold[aria-expanded="false"]')?.click()
+    await settle()
+  }
   done.push(() => {
     unmount(c)
     target.remove()

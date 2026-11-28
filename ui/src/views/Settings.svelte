@@ -30,7 +30,6 @@
     })
   }
   // "Start with Windows" only on Windows; elsewhere it starts at login
-  const fx = $derived(s.currency === 'USD' ? 1 : s.fx_rate)
   // another currency waits for its own rate, so amounts never show at the old currency's rate
   let newCurrency = $state('')
   function pickCurrency(c: string) {
@@ -45,13 +44,6 @@
     }
     saveSettings(newCurrency ? { currency: newCurrency, fx_rate: n } : { fx_rate: n })
     newCurrency = ''
-  }
-  function setBudget(el: HTMLInputElement) {
-    const n = el.value.trim() ? num(el.value) : 0
-    // a budget of 0 is off, and the field then shows "Off" as for an empty one
-    if (n === 0) el.value = ''
-    if (n !== null) saveSettings({ monthly_budget_usd: n / fx })
-    else el.value = s.monthly_budget_usd > 0 ? fmtInput(Math.round(s.monthly_budget_usd * fx * 100) / 100) : ''
   }
   const saveNotify = (patch: Partial<NotifySettings>) => saveSettings((c) => ({ notify: { ...c.notify, ...patch } }))
   const autostartKey = $derived(app.info && app.info.platform !== 'windows' ? 'settings.autostart.mac' : 'settings.autostart')
@@ -558,17 +550,8 @@
     </div>
   </div>
   <div class="item" id="settings-budget">
-    <div><span>{t('settings.budget')}</span><div class="subtle small">{t('settings.budget.help')}</div></div>
-    <label class="row small muted">
-      <input
-        class="field rate"
-        inputmode="decimal"
-        aria-label={t('settings.budget')}
-        placeholder={t('settings.budget.off')}
-        value={s.monthly_budget_usd > 0 ? fmtInput(Math.round(s.monthly_budget_usd * fx * 100) / 100) : ''}
-        onchange={(e) => setBudget(e.currentTarget)}
-      />
-      {s.currency}</label>
+    <div><span>{t('settings.budget')}</span><div class="subtle small">{t('settings.budget.moved')}</div></div>
+    <button class="btn small" onclick={() => navigate('limits:plans-budget', { from: true })}>{t('settings.budget.open')}</button>
   </div>
 </section>
 

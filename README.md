@@ -33,7 +33,7 @@ The app reads your five-hour and weekly limits through the official interfaces o
 - Without a real reading, you can set your own budget per window. The percentage is then labeled **Estimated**.
 - Each project gets an estimated share of the limit. Use from elsewhere, such as the web or a phone, shows separately as **Not in local logs**.
 
-**More than one account.** Each Claude and Codex account gets its own limits, history and forecast, and you can name it and choose its plan on the **Limits** page. A request counts for an account only when the logs show it for certain. Otherwise it stays under **Unidentified account**. If you switch Claude accounts in the same config folder, turn on the local telemetry receiver under [Live capture](#live-capture). When the account in use is full, the **Limits** page names the account to continue with (**Settings → General → Account suggestion**).
+**More than one account.** Each Claude and Codex account gets its own limits, history and forecast, and you can name it and choose its plan on the **Plans and accounts** tab of the **Limits** page. A request counts for an account only when the logs show it for certain. Otherwise it stays under **Unidentified account**. If you switch Claude accounts in the same config folder, turn on the local telemetry receiver under [Live capture](#live-capture). When the account in use is full, the **Limits** page names the account to continue with (**Settings → General → Account suggestion**).
 
 ![Claude and Codex accounts on the Limits page, each named, with the account in use marked, its plan and monthly price, the dates each was seen, its requests, and the requests of no known account](assets/readme/accounts-en.webp)
 
@@ -63,7 +63,7 @@ The **Tips** page turns your own records into findings, such as the cache writte
 
 **Plan value.** The **Overview** compares each provider's API-equivalent use over the last 30 days with your plan price ("4.7×") and marks the day the plan paid for itself. List prices come from [`config/plans.json`](config/plans.json), checked against the official [Claude](https://claude.com/pricing) and [ChatGPT](https://learn.chatgpt.com/docs/pricing) pages. Enter your own price or renewal day on the **Limits** page. Chat use is not in local logs, so the real value can be higher.
 
-**Monthly budget.** Set a monthly limit for API-equivalent cost in **Settings → Monthly budget**. The **Overview** then shows this month's spend, the days left and where the month is heading. A notification tells you when you reach 80% and when you go over.
+**Monthly budget.** Set a monthly limit for API-equivalent cost on the **Plans and accounts** tab of the **Limits** page. The **Overview** then shows this month's spend, the days left and where the month is heading. A notification tells you when you reach 80% and when you go over.
 
 ![The Overview's budget card: this month's spend against a budget of $400, the days left, and where the month is heading at this pace](assets/readme/budget-en.webp)
 

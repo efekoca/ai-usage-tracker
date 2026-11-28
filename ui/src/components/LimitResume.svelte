@@ -117,7 +117,7 @@
 {/snippet}
 
 {#if info}
-  <AutoCard title={t('limits.resume.title')} help={t('limits.resume.help')} {tag} {on} disabled={busy} onchange={toggle} {icon} {about}>
+  <AutoCard title={t('limits.resume.title')} help={t('limits.resume.help')} {tag} {on} disabled={busy} onchange={toggle} {icon} {about} attention={asking || !!error || (on && !!info.hooks_off)}>
     {#if asking}
       <div class="inset ask" role="group" aria-label={t('limits.resume.ask.title')}>
         <div class="ask-head">

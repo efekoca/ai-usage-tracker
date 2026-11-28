@@ -1,25 +1,29 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { accountName, accountOf, app, latest, saveSettings, markTint } from '../lib/store.svelte'
-  import { api, providersOf, type PlanDef, type PlansFile, type Provider, type Route, type Threshold } from '../lib/api'
+  import { accountName, app, latest, navigate, saveSettings, markTint } from '../lib/store.svelte'
+  import { api, providersOf, type CaptureStatus, type LimitHistoryView, type PlanDef, type PlansFile, type Provider, type Route, type Threshold } from '../lib/api'
   import { accountPlan, autoPlan, priceKey } from '../lib/plans'
-  import { fmtCompact, fmtDate, fmtInput, fmtMoney, fmtPct, i18n, limitName, limitWindow, listText, parseNumber, t, windowLabel } from '../lib/i18n.svelte'
-  import LimitMeter from '../components/LimitMeter.svelte'
-  import AccuracyBadge from '../components/AccuracyBadge.svelte'
+  import { groupLimits, sortGroups, type LimitGroup } from '../lib/limitRows'
+  import { fmtCompact, fmtDate, fmtInput, fmtMoney, fmtPct, i18n, limitWindow, listText, parseNumber, t, windowLabel } from '../lib/i18n.svelte'
+  import LimitCard from '../components/LimitCard.svelte'
   import Icon from '../components/Icon.svelte'
   import BrandIcon from '../components/BrandIcon.svelte'
   import Segmented from '../components/Segmented.svelte'
   import Select from '../components/Select.svelte'
+  import Explain from '../components/Explain.svelte'
   import LimitHistory from '../components/LimitHistory.svelte'
   import LimitNotices from '../components/LimitNotices.svelte'
   import EarlyRestartNotice from '../components/EarlyRestartNotice.svelte'
   import LimitResume from '../components/LimitResume.svelte'
   import LimitHandoff from '../components/LimitHandoff.svelte'
   import WindowOpener from '../components/WindowOpener.svelte'
+  import PlanValue from '../components/PlanValue.svelte'
+  import PlanAdvice from '../components/PlanAdvice.svelte'
 
   let plans: PlansFile | null = $state(null)
   let plansFailed = $state('')
-  let notices = $state(0)
+  let covered = $state<Provider[]>([])
+  let capture = $state<CaptureStatus | null>(null)
   onMount(async () => {
     try {
       plans = await api.plans()
@@ -29,6 +33,59 @@
   })
 
   const providers = $derived(providersOf(app.settings?.enabled_sources ?? []))
+
+  // a provider with limits shows a card even before its first reading, unless a notice speaks for it, which is known once the capture status is in
+  const cards = $derived.by(() => {
+    const groups = groupLimits(app.limits)
+    const waiting: LimitGroup[] = !capture
+      ? []
+      : providers
+          .filter((p) => !groups.some((g) => g.provider === p) && !covered.includes(p) && app.settings?.plans[p] !== 'api')
+          .map((p) => ({ key: `${p}:none`, provider: p, account: null, limit_id: '', active: true, plan: null, rows: [] }))
+    return sortGroups([...groups, ...waiting])
+  })
+  function refresh() {
+    api.limits().then((l) => (app.limits = l)).catch(() => {})
+    api.captureStatus().then((s) => (capture = s)).catch(() => {})
+  }
+
+  // "Claude Max 5x", "ChatGPT Plus", "Google AI Pro": Google's plan names already carry the brand
+  const BRAND: Partial<Record<Provider, string>> = { anthropic: 'Claude', openai: 'ChatGPT' }
+  const chosen = $derived(
+    plans
+      ? providers.flatMap((p) => {
+          const pl = plans?.providers[p]?.plans.find((x) => x.id === app.settings?.plans[p])
+          return pl ? [BRAND[p] ? `${BRAND[p]} ${pl.name}` : pl.name] : []
+        })
+      : [],
+  )
+
+  // as ADVICE_DAYS in tracker-core's history.rs
+  const ADVICE_DAYS = 28
+  let history = $state<LimitHistoryView | null>(null)
+  $effect(() => {
+    if (app.limitsTab !== 'plans') return
+    void app.tick
+    return latest(
+      () => api.limitHistory(),
+      (h) => (history = h),
+      () => (history = null),
+    )
+  })
+
+  const fx = $derived(app.settings && app.settings.currency !== 'USD' ? app.settings.fx_rate : 1)
+  const budgetText = () => ((app.settings?.monthly_budget_usd ?? 0) > 0 ? fmtInput(Math.round((app.settings?.monthly_budget_usd ?? 0) * fx * 100) / 100) : '')
+  function setBudget(el: HTMLInputElement) {
+    const raw = el.value.trim()
+    const n = raw ? parseNumber(raw) : 0
+    if (n === null || n < 0) {
+      el.value = budgetText()
+      return
+    }
+    // a budget of 0 is off, and the field then shows "Off" as for an empty one
+    if (n === 0) el.value = ''
+    saveSettings({ monthly_budget_usd: n / fx })
+  }
 
   let routes = $state<Route[]>([])
   $effect(() => {
@@ -143,7 +200,15 @@
 
 <header class="bar">
   <h1>{t('limits.title')}</h1>
-  <Segmented label={t('limits.title')} bind:value={app.limitsTab} options={[{ value: 'current', label: t('limits.tab.current') }, { value: 'history', label: t('limits.tab.history') }]} />
+  <Segmented
+    label={t('limits.title')}
+    bind:value={app.limitsTab}
+    options={[
+      { value: 'current', label: t('limits.tab.current') },
+      { value: 'history', label: t('limits.tab.history') },
+      { value: 'plans', label: t('limits.tab.plans') },
+    ]}
+  />
   <span class="spacer"></span>
   {#if app.limitsTab === 'current'}
     <!-- the name and its switch wrap together -->
@@ -156,200 +221,186 @@
 
 {#if app.limitsTab === 'history'}
   <LimitHistory />
-{:else}
-{#each routes as r (r.provider)}
-  <div class="banner route" role="status">
-    <span class="icon-text"><Icon name="sync" size={16} /><span><b>{t('route.title')}</b> {routeText(r)}</span></span>
-    <button class="btn ghost small" onclick={() => saveSettings({ router_page: false })}>{t('route.off')}</button>
-  </div>
-{/each}
-{#if plansFailed}
-  <div class="banner failed error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: plansFailed })}</div>
-{/if}
-{#if plans}
-  <section class="card plans" id="limits-plans">
-    {#each providers as p (p)}
-      <div class="plan-row">
-        <label for="plan-{p}"><b class="brandname"><BrandIcon provider={p} color={markTint(p)} />{plans.providers[p].label}</b>{' '}<span class="trail">{t('limits.plan')}</span></label>
-        <Select
-          id="plan-{p}"
-          label={listText([plans.providers[p].label, t('limits.plan')])}
-          value={app.settings?.plans[p] ?? ''}
-          minWidth={200}
-          options={[{ value: '', label: t('onb.plan.none') }, ...plans.providers[p].plans.map((pl) => ({ value: pl.id, label: pl.name, sub: pl.relative }))]}
-          onchange={(v) => setPlan(p, v)}
-        />
-        {#if planNote(p)}
-          {@const pl = planNote(p)!}
-          <div class="extra">
-          {#if pl.id !== 'api' && pl.monthly_usd !== 0}
-            {@const own = app.settings?.plan_prices?.[p]}
-            <label class="price">
-              <span class="subtle small">{t('value.price')}</span>
-              <input class="field" inputmode="decimal" value={fmtInput(own)} placeholder={typeof pl.monthly_usd === 'number' ? `${fmtInput(pl.monthly_usd)} (${t('value.listPrice')})` : '—'} onchange={(e) => { if (!setPrice(p, e.currentTarget.value)) e.currentTarget.value = fmtInput(own) }} title={pl.price_note?.[i18n.lang] ?? ''} />
-            </label>
-            {@const day = app.settings?.renewal_days?.[p]}
-            <label class="price" title={t('value.renewal.help')}>
-              <span class="subtle small">{t('value.renewal')}</span>
-              <input class="field day" inputmode="numeric" maxlength="2" value={day ?? ''} placeholder="—" aria-label={listText([plans.providers[p].label, t('value.renewal')])} onchange={(e) => { if (!setRenewal(p, e.currentTarget.value)) e.currentTarget.value = String(day ?? '') }} />
-            </label>
-          {/if}
-          {#if pl.note}<span class="subtle small">{pl.note[i18n.lang]}</span>{/if}
-          <button class="btn ghost small" onclick={() => api.openUrl(pl.source)}><Icon name="external" size={13} />{t('settings.pricing.sources')}</button>
-          </div>
-        {/if}
-      </div>
-    {/each}
-    <p class="subtle small">{plans.notes[i18n.lang]} {providers.map((p) => plans?.providers[p]?.shared_pool_note?.[i18n.lang] ?? '').filter(Boolean).join(' ')}</p>
-  </section>
-{/if}
-
-{#each (['anthropic', 'openai'] as const).filter((p) => app.accounts.some((a) => a.provider === p)) as p (p)}
-  <section class="card accounts">
-    <h2><BrandIcon provider={p} color={markTint(p)} />{t(`accounts.title.${p}`)}</h2>
-    <p class="subtle small help">{t(`accounts.help.${p}`)}</p>
-    <p class="subtle small help">{t('accounts.plans.help', { provider: t(`provider.${p}`) })}</p>
-    {#each app.accounts.filter((a) => a.provider === p) as a (a.id ?? '')}
-      <div class="acct-row">
-        {#if a.id !== null}
-          {@const id = a.id}
-          <input
-            class="field"
-            maxlength="32"
-            value={app.settings?.account_names?.[id] ?? ''}
-            placeholder={accountName(id, p)}
-            aria-label="{t('accounts.name')}: {accountName(id, p)}"
-            onchange={(e) => rename(id, e.currentTarget.value)}
-          />
-        {:else}
-          <span class="unknown" title={t('accounts.unknown.help')}>{accountName(null, p)}</span>
-        {/if}
-        <span>{#if a.active}<span class="pill in-use">{t('accounts.inUse')}</span>{/if}</span>
-        {#if a.id !== null && plans}
-          {@const id = a.id}
-          {@const plan = accountPlan(plans, app.settings, a)}
-          {@const auto = autoPlan(plans, app.settings, a)}
+{:else if app.limitsTab === 'plans'}
+  {#if plansFailed}
+    <div class="banner failed error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: plansFailed })}</div>
+  {/if}
+  {#if plans}
+    <section class="card plans" id="limits-plans">
+      {#each providers as p (p)}
+        <div class="plan-row">
+          <label for="plan-{p}"><b class="brandname"><BrandIcon provider={p} color={markTint(p)} />{plans.providers[p].label}</b>{' '}<span class="trail">{t('limits.plan')}</span></label>
           <Select
-            label={listText([accountName(id, p), t('limits.plan')])}
-            value={app.settings?.account_plans?.[id] ?? ''}
-            options={[{ value: '', label: auto ? t('accounts.plan.auto', { plan: auto.name }) : t('value.pickPlan') }, ...plans.providers[p].plans.map((pl) => ({ value: pl.id, label: pl.name, sub: pl.relative }))]}
-            onchange={(v) => setAccountPlan(id, v)}
+            id="plan-{p}"
+            label={listText([plans.providers[p].label, t('limits.plan')])}
+            value={app.settings?.plans[p] ?? ''}
+            minWidth={200}
+            options={[{ value: '', label: t('onb.plan.none') }, ...plans.providers[p].plans.map((pl) => ({ value: pl.id, label: pl.name, sub: pl.relative }))]}
+            onchange={(v) => setPlan(p, v)}
           />
-          <span class="extra">
-            {#if plan && plan.id !== 'api' && plan.monthly_usd !== 0}
-              {@const key = priceKey(id, plan.id)}
-              {@const own = app.settings?.account_prices?.[key]}
+          {#if planNote(p)}
+            {@const pl = planNote(p)!}
+            <div class="extra">
+            {#if pl.id !== 'api' && pl.monthly_usd !== 0}
+              {@const own = app.settings?.plan_prices?.[p]}
               <label class="price">
                 <span class="subtle small">{t('value.price')}</span>
-                <input class="field" inputmode="decimal" value={fmtInput(own)} placeholder={fallbackPrice(p, plan)} aria-label={listText([accountName(id, p), t('value.price')])} onchange={(e) => { if (!setAccountPrice(key, e.currentTarget.value)) e.currentTarget.value = fmtInput(own) }} title={plan.price_note?.[i18n.lang] ?? ''} />
+                <input class="field" inputmode="decimal" value={fmtInput(own)} placeholder={typeof pl.monthly_usd === 'number' ? `${fmtInput(pl.monthly_usd)} (${t('value.listPrice')})` : '—'} onchange={(e) => { if (!setPrice(p, e.currentTarget.value)) e.currentTarget.value = fmtInput(own) }} title={pl.price_note?.[i18n.lang] ?? ''} />
               </label>
-              {@const day = app.settings?.renewal_days?.[id]}
+              {@const day = app.settings?.renewal_days?.[p]}
               <label class="price" title={t('value.renewal.help')}>
                 <span class="subtle small">{t('value.renewal')}</span>
-                <input class="field day" inputmode="numeric" maxlength="2" value={day ?? ''} placeholder={String(app.settings?.renewal_days?.[p] ?? '—')} aria-label={listText([accountName(id, p), t('value.renewal')])} onchange={(e) => { if (!setRenewal(id, e.currentTarget.value)) e.currentTarget.value = String(day ?? '') }} />
+                <input class="field day" inputmode="numeric" maxlength="2" value={day ?? ''} placeholder="—" aria-label={listText([plans.providers[p].label, t('value.renewal')])} onchange={(e) => { if (!setRenewal(p, e.currentTarget.value)) e.currentTarget.value = String(day ?? '') }} />
               </label>
-            {:else if !plan && a.read_plan}
-              <span class="subtle small">{t('accounts.plan.which')}</span>
             {/if}
-          </span>
-        {:else}
-          <span class="pad"></span><span class="pad"></span>
-        {/if}
-        <span class="subtle small seen">{t('accounts.seen', { from: fmtDate(a.first_ms, 'short'), to: fmtDate(a.last_ms, 'short') })}</span>
-        <span class="num small reqs">{fmtCompact(a.requests)} {t(a.requests === 1 ? 'accounts.request' : 'accounts.requests')}</span>
-      </div>
-    {/each}
-  </section>
-{/each}
-
-<LimitNotices bind:shown={notices} />
-{#if providers.includes('anthropic') && app.settings?.plans.anthropic !== 'api'}<EarlyRestartNotice />{/if}
-
-{#if app.limits.length === 0 && notices === 0}
-  <div class="banner"><Icon name="info" size={16} />{t('limits.none')}</div>
-{/if}
-
-<div class="cards">
-  {#each app.limits as l (l.provider + (l.account ?? '') + l.limit_id + l.window + l.source)}
-    {@const acct = accountOf(l)}
-    <section class="card limit">
-      <div class="who">
-        <!-- brand names: uppercase with English rules so Antigravity does not become ANTİGRAVİTY in Turkish -->
-        <span class="prov" lang="en"><BrandIcon provider={l.provider} size={13} color={markTint(l.provider)} />{limitName(l.provider, l.limit_id)}</span>
-        {#if acct}<span class="acct" title={acct}>{acct}</span>{/if}
-        {#if l.plan}<span class="pill">{l.plan}</span>{/if}
-        {#if acct && l.active}<span class="pill in-use">{t('accounts.inUse')}</span>{/if}
-      </div>
-      <LimitMeter window={l.window} used={l.used_pct} state={l.state} accuracy={l.accuracy} resetsAt={l.resets_at} observedMs={l.observed_ms} source={l.source} sinceTokens={l.usage_since.total_tokens} provider={l.provider} forecast={l.forecast} blocked={l.blocked} />
-      {#if l.local_usage}
-        <div class="usage">
-          <div class="small muted">{t('limits.windowUsage')}</div>
-          <div class="row">
-            <b class="num">{fmtCompact(l.window_usage.total_tokens)}</b><span class="muted small">{t('metric.tokens')}</span>
-            <span class="spacer"></span>
-            <b class="num">{fmtMoney(l.window_usage.cost_usd)}</b><span class="muted small">{t('metric.cost')}</span>
-          </div>
+            {#if pl.note}<span class="subtle small">{pl.note[i18n.lang]}</span>{/if}
+            <button class="btn ghost small" onclick={() => api.openUrl(pl.source)}><Icon name="external" size={13} />{t('settings.pricing.sources')}</button>
+            </div>
+          {/if}
         </div>
-      {/if}
-      {#if l.projects.length || l.unlogged_pct !== null}
-        <div class="projects">
-          <div class="row small muted" title={t('limits.byProject.help')}>
-            {t('limits.byProject')}
-            <AccuracyBadge kind="estimated" compact />
-          </div>
-          <ul>
-            {#each l.projects.slice(0, 6) as p (p.unknown_account ? -2 : (p.project_id ?? -1))}
-              <li>
-                <span class="pname">{p.unknown_account ? t('accounts.unknown') : p.project_id === null ? t('projects.noProject') : p.hidden ? `${t('projects.hidden')} #${p.project_id}` : p.name}</span>
-                <span class="bar" aria-hidden="true"><span style="width:{p.share * 100}%"></span></span>
-                <span class="num small">{p.estimated_pct !== null ? `≈ ${fmtPct(p.estimated_pct, 1)}` : `${fmtPct(p.share * 100)}`}</span>
-              </li>
-            {/each}
-            {#if l.unlogged_pct !== null && l.used_pct}
-              <li title={t('limits.unlogged.help')}>
-                <span class="pname muted">{t('limits.unlogged')}</span>
-                <span class="bar" aria-hidden="true"><span style="width:{(l.unlogged_pct / l.used_pct) * 100}%"></span></span>
-                <span class="num small">≈ {fmtPct(l.unlogged_pct, 1)}</span>
-              </li>
-            {/if}
-          </ul>
+      {/each}
+      <p class="subtle small">{plans.notes[i18n.lang]} {providers.map((p) => plans?.providers[p]?.shared_pool_note?.[i18n.lang] ?? '').filter(Boolean).join(' ')}</p>
+    </section>
+  {/if}
+
+  {#each (['anthropic', 'openai'] as const).filter((p) => app.accounts.some((a) => a.provider === p)) as p (p)}
+    <section class="card accounts">
+      <h2>
+        <BrandIcon provider={p} color={markTint(p)} />{t(`accounts.title.${p}`)}
+        <Explain>
+          <p>{t(`accounts.help.${p}`)}</p>
+          <p>{t('accounts.plans.help', { provider: t(`provider.${p}`) })}</p>
+        </Explain>
+      </h2>
+      {#each app.accounts.filter((a) => a.provider === p) as a (a.id ?? '')}
+        <div class="acct-row">
+          {#if a.id !== null}
+            {@const id = a.id}
+            <input
+              class="field"
+              maxlength="32"
+              value={app.settings?.account_names?.[id] ?? ''}
+              placeholder={accountName(id, p)}
+              aria-label="{t('accounts.name')}: {accountName(id, p)}"
+              onchange={(e) => rename(id, e.currentTarget.value)}
+            />
+          {:else}
+            <span class="unknown" title={t('accounts.unknown.help')}>{accountName(null, p)}</span>
+          {/if}
+          <span>{#if a.active}<span class="pill in-use">{t('accounts.inUse')}</span>{/if}</span>
+          {#if a.id !== null && plans}
+            {@const id = a.id}
+            {@const plan = accountPlan(plans, app.settings, a)}
+            {@const auto = autoPlan(plans, app.settings, a)}
+            <Select
+              label={listText([accountName(id, p), t('limits.plan')])}
+              value={app.settings?.account_plans?.[id] ?? ''}
+              options={[{ value: '', label: auto ? t('accounts.plan.auto', { plan: auto.name }) : t('value.pickPlan') }, ...plans.providers[p].plans.map((pl) => ({ value: pl.id, label: pl.name, sub: pl.relative }))]}
+              onchange={(v) => setAccountPlan(id, v)}
+            />
+            <span class="extra">
+              {#if plan && plan.id !== 'api' && plan.monthly_usd !== 0}
+                {@const key = priceKey(id, plan.id)}
+                {@const own = app.settings?.account_prices?.[key]}
+                <label class="price">
+                  <span class="subtle small">{t('value.price')}</span>
+                  <input class="field" inputmode="decimal" value={fmtInput(own)} placeholder={fallbackPrice(p, plan)} aria-label={listText([accountName(id, p), t('value.price')])} onchange={(e) => { if (!setAccountPrice(key, e.currentTarget.value)) e.currentTarget.value = fmtInput(own) }} title={plan.price_note?.[i18n.lang] ?? ''} />
+                </label>
+                {@const day = app.settings?.renewal_days?.[id]}
+                <label class="price" title={t('value.renewal.help')}>
+                  <span class="subtle small">{t('value.renewal')}</span>
+                  <input class="field day" inputmode="numeric" maxlength="2" value={day ?? ''} placeholder={String(app.settings?.renewal_days?.[p] ?? '—')} aria-label={listText([accountName(id, p), t('value.renewal')])} onchange={(e) => { if (!setRenewal(id, e.currentTarget.value)) e.currentTarget.value = String(day ?? '') }} />
+                </label>
+              {:else if !plan && a.read_plan}
+                <span class="subtle small">{t('accounts.plan.which')}</span>
+              {/if}
+            </span>
+          {:else}
+            <span class="pad"></span><span class="pad"></span>
+          {/if}
+          <span class="subtle small seen">{t('accounts.seen', { from: fmtDate(a.first_ms, 'short'), to: fmtDate(a.last_ms, 'short') })}</span>
+          <span class="num small reqs">{fmtCompact(a.requests)} {t(a.requests === 1 ? 'accounts.request' : 'accounts.requests')}</span>
         </div>
-      {/if}
+      {/each}
     </section>
   {/each}
-</div>
 
-{#if app.settings?.enabled_sources.includes('opencode') && app.limits.some((l) => l.provider === 'anthropic' || l.provider === 'openai')}
-  <p class="subtle small oc-note"><Icon name="info" size={13} />{t('limits.opencode')}</p>
-{/if}
+  <div class="value"><PlanValue /></div>
 
-{#if app.settings?.enabled_sources.includes('claude_code') && app.settings.plans.anthropic !== 'api'}
-  <LimitResume />
-  <LimitHandoff />
-  <WindowOpener />
-{/if}
+  {#if history?.advice.length}
+    <h2 class="section">{t('advice.title')}{' '}<span class="subtle small basis">{t('limits.advice.basis', { n: ADVICE_DAYS })}</span></h2>
+    <div class="advice">
+      {#each history.advice as a (a.provider + (a.account ?? ''))}
+        <PlanAdvice advice={a} {plans} />
+      {/each}
+    </div>
+  {/if}
 
-<section class="card">
-  <h2>{t('limits.thresholds')}</h2>
-  <p class="subtle small help">{t('limits.thresholds.help')}</p>
-  {#each app.settings?.thresholds ?? [] as th (th.provider + th.window)}
-    {@const name = limitWindow(t(`provider.${th.provider}`), th.window)}
-    <div class="list-row">
-      <span>{name}</span>
-      <span class="spacer"></span>
-      <span class="num">{th.cost_usd ? fmtMoney(th.cost_usd) : `${fmtCompact(th.tokens ?? 0)} ${t('metric.tokens')}`}</span>
-      <button class="btn ghost" aria-label="{t('common.remove')}: {name}" onclick={() => removeThreshold(th)}><Icon name="trash" size={15} /></button>
+  <section class="card" id="limits-plans-budget">
+    <h2>{t('settings.budget')}</h2>
+    <p class="subtle small help">{t('settings.budget.help')}</p>
+    <label class="budget small muted">
+      <input class="field" inputmode="decimal" aria-label={t('settings.budget')} placeholder={t('settings.budget.off')} value={budgetText()} onchange={(e) => setBudget(e.currentTarget)} />
+      {app.settings?.currency ?? 'USD'}
+    </label>
+  </section>
+
+  <section class="card" id="limits-plans-estimates">
+    <h2>{t('limits.thresholds')}</h2>
+    <p class="subtle small help">{t('limits.thresholds.help')}</p>
+    {#each app.settings?.thresholds ?? [] as th (th.provider + th.window)}
+      {@const name = limitWindow(t(`provider.${th.provider}`), th.window)}
+      <div class="list-row">
+        <span>{name}</span>
+        <span class="spacer"></span>
+        <span class="num">{th.cost_usd ? fmtMoney(th.cost_usd) : `${fmtCompact(th.tokens ?? 0)} ${t('metric.tokens')}`}</span>
+        <button class="btn ghost" aria-label="{t('common.remove')}: {name}" onclick={() => removeThreshold(th)}><Icon name="trash" size={15} /></button>
+      </div>
+    {/each}
+    <div class="add">
+      <Select label={t('history.filter.provider')} value={draftProvider ?? ''} disabled={!draftProvider} options={providers.map((p) => ({ value: p, label: t(`provider.${p}`) }))} onchange={(v) => (draft.provider = v as Provider)} />
+      <Select label={t('history.filter.window')} value={draft.window} options={[{ value: 'five_hour', label: windowLabel('five_hour') }, { value: 'seven_day', label: windowLabel('seven_day') }]} onchange={(v) => (draft.window = v)} />
+      <Select label={t('limits.thresholdKind')} value={draftKind} options={[{ value: 'cost', label: `${t('metric.cost')} (USD)` }, { value: 'tokens', label: t('metric.tokens') }]} onchange={(v) => (draftKind = v as 'cost' | 'tokens')} />
+      <input class="field" inputmode="decimal" bind:value={draftValue} placeholder={draftKind === 'cost' ? '50' : '5000000'} aria-label={draftKind === 'cost' ? t('limits.thresholdCost') : t('limits.thresholdTokens')} />
+      <button class="btn" onclick={addThreshold} disabled={!draftProvider}><Icon name="plus" size={14} />{t('limits.addThreshold')}</button>
+    </div>
+  </section>
+{:else}
+  {#each routes as r (r.provider)}
+    <div class="banner route" role="status">
+      <span class="icon-text"><Icon name="sync" size={16} /><span><b>{t('route.title')}</b> {routeText(r)}</span></span>
+      <button class="btn ghost small" onclick={() => saveSettings({ router_page: false })}>{t('route.off')}</button>
     </div>
   {/each}
-  <div class="add">
-    <Select label={t('history.filter.provider')} value={draftProvider ?? ''} disabled={!draftProvider} options={providers.map((p) => ({ value: p, label: t(`provider.${p}`) }))} onchange={(v) => (draft.provider = v as Provider)} />
-    <Select label={t('history.filter.window')} value={draft.window} options={[{ value: 'five_hour', label: windowLabel('five_hour') }, { value: 'seven_day', label: windowLabel('seven_day') }]} onchange={(v) => (draft.window = v)} />
-    <Select label={t('limits.thresholdKind')} value={draftKind} options={[{ value: 'cost', label: `${t('metric.cost')} (USD)` }, { value: 'tokens', label: t('metric.tokens') }]} onchange={(v) => (draftKind = v as 'cost' | 'tokens')} />
-    <input class="field" inputmode="decimal" bind:value={draftValue} placeholder={draftKind === 'cost' ? '50' : '5000000'} aria-label={draftKind === 'cost' ? t('limits.thresholdCost') : t('limits.thresholdTokens')} />
-    <button class="btn" onclick={addThreshold} disabled={!draftProvider}><Icon name="plus" size={14} />{t('limits.addThreshold')}</button>
-  </div>
-</section>
+  {#if plans}
+    <div class="summary">
+      <span class="small">{chosen.length ? t('limits.plans.summary', { list: new Intl.ListFormat(i18n.lang, { type: 'conjunction' }).format(chosen) }) : t('limits.plans.none')}</span>
+      <button class="btn ghost small" onclick={() => navigate('limits:plans')}>{chosen.length ? t('limits.plans.edit') : t('limits.plans.choose')}</button>
+    </div>
+  {/if}
 
+  <LimitNotices bind:covered bind:st={capture} />
+  {#if providers.includes('anthropic') && app.settings?.plans.anthropic !== 'api'}<EarlyRestartNotice />{/if}
+
+  {#if cards.length === 0 && covered.length === 0}
+    <div class="banner"><Icon name="info" size={16} />{t('limits.none')}</div>
+  {/if}
+
+  <div class="cards">
+    {#each cards as g (g.key)}
+      <LimitCard group={g} {capture} onchanged={refresh} />
+    {/each}
+  </div>
+
+  {#if app.settings?.enabled_sources.includes('opencode') && app.limits.some((l) => l.provider === 'anthropic' || l.provider === 'openai')}
+    <p class="subtle small oc-note"><Icon name="info" size={13} />{t('limits.opencode')}</p>
+  {/if}
+
+  {#if app.settings?.enabled_sources.includes('claude_code') && app.settings.plans.anthropic !== 'api'}
+    <LimitResume />
+    <LimitHandoff />
+    <WindowOpener />
+  {/if}
 {/if}
 
 <style>
@@ -434,9 +485,6 @@
     gap: 16px;
     margin-bottom: 16px;
   }
-  .cards section {
-    margin: 0;
-  }
   .oc-note {
     display: flex;
     align-items: flex-start;
@@ -448,26 +496,6 @@
     flex: none;
     margin-top: 2px;
   }
-  .limit {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-  }
-  .who {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-  }
-  .prov {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--ink-2);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-  }
   .pill {
     font-size: 11px;
     padding: 1px 7px;
@@ -475,14 +503,6 @@
     background: var(--surface-hover);
     color: var(--ink-2);
     text-transform: capitalize;
-  }
-  .acct {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 13px;
-    font-weight: 600;
   }
   .pill.in-use {
     background: color-mix(in srgb, var(--accent) 16%, transparent);
@@ -547,49 +567,6 @@
     font-weight: 600;
     color: var(--ink-2);
   }
-  .usage {
-    border-top: 0.5px solid var(--hairline);
-    padding-top: 10px;
-  }
-  .usage .row {
-    gap: 6px;
-    align-items: baseline;
-  }
-  .projects ul {
-    list-style: none;
-    padding: 0;
-    margin: 8px 0 0;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .projects li {
-    display: grid;
-    grid-template-columns: 1fr 80px 64px;
-    gap: 10px;
-    align-items: center;
-    font-size: 13px;
-  }
-  .pname {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .projects .bar {
-    padding: 0;
-    height: 5px;
-    border-radius: 3px;
-    background: var(--surface-hover);
-    overflow: hidden;
-  }
-  .projects .bar span {
-    display: block;
-    height: 100%;
-    background: var(--ink-3);
-  }
-  .projects .num {
-    text-align: right;
-  }
   .help {
     margin: 4px 0 8px;
     max-width: 720px;
@@ -605,5 +582,39 @@
   }
   .spacer {
     flex: 1;
+  }
+  .summary {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    margin: 0 0 16px;
+    color: var(--ink-2);
+  }
+  .value {
+    margin-bottom: 16px;
+  }
+  h2.section {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    margin: 8px 0 12px;
+  }
+  .basis {
+    font-weight: 400;
+  }
+  .advice {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr));
+    gap: 16px;
+    margin-bottom: 16px;
+  }
+  .budget {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .budget .field {
+    width: 140px;
   }
 </style>

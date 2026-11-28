@@ -1,14 +1,13 @@
 <script lang="ts">
   import { app, navigate } from '../lib/store.svelte'
-  import { api, type CaptureStatus } from '../lib/api'
+  import { api, type CaptureStatus, type Provider } from '../lib/api'
   import { t } from '../lib/i18n.svelte'
   import Icon from './Icon.svelte'
   import SignInSteps from './SignInSteps.svelte'
 
-  /** How many notices show, so the page can leave out what they already say. */
-  let { shown = $bindable(0) }: { shown?: number } = $props()
+  /** The providers a notice speaks for, so the page leaves out what they already say, and the capture status it read. */
+  let { covered = $bindable([]), st = $bindable(null) }: { covered?: Provider[]; st?: CaptureStatus | null } = $props()
 
-  let st = $state<CaptureStatus | null>(null)
   let open = $state<string | null>(null)
 
   $effect(() => {
@@ -70,8 +69,9 @@
       (app.report?.by_tool ?? []).some((g) => g.key === 'antigravity') &&
       !live('google'),
   )
+  const OF = { claude: 'anthropic', codex: 'openai', antigravity: 'google' } as const
   $effect(() => {
-    shown = signedOut.length + (agy ? 1 : 0)
+    covered = [...signedOut.map((s) => OF[s.kind]), ...(agy ? (['google'] as const) : [])]
   })
 </script>
 

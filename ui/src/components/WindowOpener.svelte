@@ -95,7 +95,7 @@
 {/snippet}
 
 {#if info && o}
-  <AutoCard title={t('opener.title')} help={t('opener.help')} {tag} on={o.enabled} onchange={(v) => save({ enabled: v })} {icon}>
+  <AutoCard title={t('opener.title')} help={t('opener.help')} {tag} on={o.enabled} onchange={(v) => save({ enabled: v })} {icon} attention={!!error}>
     {#if o.enabled}
       <div class="inset line" role="img" aria-label={t('opener.line', { opens: hm(o.minute), resets: hm(o.minute + WINDOW), ends: hm(o.minute + 2 * WINDOW) })}>
         <div class="workday" style={info.day ? `--from: ${pct(info.day.first_minute)}%; --to: ${pct(info.day.last_minute)}%` : undefined}>
