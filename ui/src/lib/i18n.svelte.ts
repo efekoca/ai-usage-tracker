@@ -714,11 +714,14 @@ const tr: Dict = {
   'projects.filter': 'Bu projeye göre filtrele',
 
   'sources.title': 'Kaynaklar',
-  'sources.help': 'Uygulama yalnızca açık olan kaynakların kullanım kayıtlarını okur. İstem ve yanıt içerikleri hiçbir zaman saklanmaz.',
+  'sources.logs': 'Kayıt dosyaları',
+  'sources.details': 'Ayrıntılar',
+  'sources.help': 'Yalnızca açık olan kaynakların kullanım kayıtları okunur, sohbet içerikleri saklanmaz.',
   'sources.rescan': 'Şimdi tara',
   'sources.scanning': 'Taranıyor… {done}/{total}',
   'sources.lastScan': 'Son tarama: {t} önce',
   'sources.extra': 'Ek klasörler',
+  'sources.extra.count': '{n} klasör',
   'sources.extra.claude': 'Claude Code yapılandırma klasörü',
   'sources.extra.codex': 'Codex klasörü (CODEX_HOME)',
   'sources.addFolder': 'Klasör ekle',
@@ -1999,6 +2002,27 @@ const tr: Dict = {
   'nav.taskbar': 'Görev çubuğu',
   'menubar.title.taskbar': 'Görev çubuğu',
   'sources.warn.opencode_old_sessions': "OpenCode 1.3.16'dan eski {n} konuşma sayıma girmiyor.",
+  'sources.warn.invalid_json_at': '{byte}. baytta okunamayan JSON kaydı atlandı.',
+  'sources.warn.unrecognised_no_type': 'Tanınmayan kayıt biçimi: hiçbir satırda tür alanı yok.',
+  'sources.warn.undated_lines': 'Zamanı okunamayan {n} satır atlandı.',
+  'sources.warn.damaged_compressed': '{byte}. bayttan sonra sıkıştırılmış veri bozuk, dosyanın geri kalanı okunmadı.',
+  'sources.warn.future_records': 'Bilgisayar saatinden ileri tarihli kayıtlar zamanı gelince okunur.',
+  'sources.warn.invalid_json_doc': 'Dosya geçerli bir JSON belgesi değil.',
+  'sources.warn.claude_plan_unknown_version': 'Plan geçmişi dosya biçimi tanınmıyor ({version}), okunabilen kısım alındı.',
+  'sources.warn.claude_plan_no_samples': 'Tanınmayan plan geçmişi biçimi: örnek listesi bulunamadı.',
+  'sources.warn.claude_plan_bad_time': 'Geçersiz zaman damgalı örnek ({at}) atlandı.',
+  'sources.warn.claude_sessions_folder': 'Kayıt beklenen hesap ve kuruluş klasörünün içinde değil.',
+  'sources.warn.not_opencode_db': 'Geçerli bir OpenCode veritabanı değil.',
+  'sources.warn.opencode_session_fields': 'Beklenmeyen alanlara sahip bir konuşma atlandı.',
+  'sources.warn.opencode_session_skipped': '{id} konuşması okunamadığı için atlandı ({detail}).',
+  'sources.warn.opencode_damaged_records': '{id} konuşmasında bozuk {n} kayıt atlandı.',
+  'sources.warn.opencode_part_fields': '{id} konuşmasında beklenmeyen alanlı bir parça atlandı.',
+  'sources.warn.opencode_implausible_tokens': '{id} adımında olağandışı token sayısı atlandı.',
+  'sources.warn.antigravity_row_type': 'Beklenmeyen alan türü nedeniyle bir satır atlandı ({detail}).',
+  'sources.warn.not_antigravity_db': 'Geçerli bir Antigravity konuşma veritabanı değil.',
+  'sources.warn.antigravity_implausible_tokens': '{idx}. yanıtta olağandışı token sayısı atlandı.',
+  'sources.warn.antigravity_no_model': '{idx}. yanıtta model bilgisi yok, atlandı.',
+  'sources.warn.antigravity_no_timestamp': '{idx}. yanıtta zaman bilgisi yok, atlandı.',
 }
 
 const en: Dict = {
@@ -2715,11 +2739,14 @@ const en: Dict = {
   'projects.filter': 'Filter by this project',
 
   'sources.title': 'Sources',
-  'sources.help': 'Only enabled sources are read. Content (prompts/responses) is never stored.',
+  'sources.logs': 'Log files',
+  'sources.details': 'Details',
+  'sources.help': 'Only enabled sources are read, and conversation content is never stored.',
   'sources.rescan': 'Rescan now',
   'sources.scanning': 'Scanning… {done}/{total}',
   'sources.lastScan': 'Last scan: {t} ago',
   'sources.extra': 'Extra folders',
+  'sources.extra.count': '{n} {n|folder|folders}',
   'sources.extra.claude': 'Claude Code config folder',
   'sources.extra.codex': 'Codex folder (CODEX_HOME)',
   'sources.addFolder': 'Add folder',
@@ -3999,6 +4026,27 @@ const en: Dict = {
   'nav.taskbar': 'Taskbar',
   'menubar.title.taskbar': 'Taskbar',
   'sources.warn.opencode_old_sessions': '{n} {n|session|sessions} made with OpenCode before 1.3.16 {n|is|are} left out.',
+  'sources.warn.invalid_json_at': 'Unreadable JSON at byte {byte} was skipped.',
+  'sources.warn.unrecognised_no_type': 'Unrecognised log format: no line has a type field.',
+  'sources.warn.undated_lines': '{n} {n|line|lines} skipped because the timestamp could not be read.',
+  'sources.warn.damaged_compressed': 'Damaged compressed data after byte {byte}, the rest of the file was not read.',
+  'sources.warn.future_records': 'Records dated ahead of the clock will be read once the clock reaches them.',
+  'sources.warn.invalid_json_doc': 'File is not a valid JSON document.',
+  'sources.warn.claude_plan_unknown_version': 'Unknown plan usage history version ({version}), read on a best-effort basis.',
+  'sources.warn.claude_plan_no_samples': 'Unrecognised plan usage history format: no samples list found.',
+  'sources.warn.claude_plan_bad_time': 'Sample with an invalid timestamp ({at}) was skipped.',
+  'sources.warn.claude_sessions_folder': 'File is not inside an expected account and organisation folder.',
+  'sources.warn.not_opencode_db': 'Not a valid OpenCode database.',
+  'sources.warn.opencode_session_fields': 'A session with unexpected fields was skipped.',
+  'sources.warn.opencode_session_skipped': 'Session {id} was skipped ({detail}).',
+  'sources.warn.opencode_damaged_records': '{n} damaged {n|record|records} in session {id} {n|was|were} skipped.',
+  'sources.warn.opencode_part_fields': 'A part with unexpected fields in session {id} was skipped.',
+  'sources.warn.opencode_implausible_tokens': 'Step {id} was skipped because of an implausible token count.',
+  'sources.warn.antigravity_row_type': 'A row with an unexpected field type was skipped ({detail}).',
+  'sources.warn.not_antigravity_db': 'Not a valid Antigravity conversation database.',
+  'sources.warn.antigravity_implausible_tokens': 'Generation {idx} was skipped because of an implausible token count.',
+  'sources.warn.antigravity_no_model': 'Generation {idx} was skipped because it had no model id.',
+  'sources.warn.antigravity_no_timestamp': 'Generation {idx} was skipped because it had no timestamp.',
 }
 
 export const dicts: Record<'tr' | 'en', Dict> = { tr, en }
@@ -4253,11 +4301,72 @@ export function hookError(e: unknown): string {
   return has(`cap.msg.${code}`) ? t(`cap.msg.${code}`, { detail }) : raw
 }
 
-/** A parser's warning: a code the core sends ("opencode_old_sessions:3") in words, any other as it came. */
+// maps older plain-English warnings already saved in file_checkpoint to the same codes
+function legacyWarningCode(raw: string): string | null {
+  let m: RegExpMatchArray | null
+  if ((m = raw.match(/^invalid JSON at byte (\d+)$/))) return `invalid_json_at:${m[1]}`
+  if (raw === 'unrecognised format: no line has a `type` field') return 'unrecognised_no_type'
+  if ((m = raw.match(/^(\d+) lines skipped: their time could not be read$/))) return `undated_lines:${m[1]}`
+  if ((m = raw.match(/^damaged compressed data after byte (\d+):/))) return `damaged_compressed:${m[1]}`
+  if (raw === 'records dated ahead of the clock are read once it reaches them') return 'future_records'
+  if (raw === 'invalid JSON document') return 'invalid_json_doc'
+  if ((m = raw.match(/^unknown plan-usage-history version (.+); parsing best-effort$/))) return `claude_plan_unknown_version:${m[1]}`
+  if (raw === 'unrecognised format: no `samples` array') return 'claude_plan_no_samples'
+  if ((m = raw.match(/^sample at (-?\d+) skipped:/))) return `claude_plan_bad_time:${m[1]}`
+  if (raw === 'not inside an account and organisation folder') return 'claude_sessions_folder'
+  if (raw === 'not an OpenCode database') return 'not_opencode_db'
+  if (raw === 'a session with unexpected fields was skipped') return 'opencode_session_fields'
+  if ((m = raw.match(/^session ([^ ]+) was skipped: (.+)$/))) return `opencode_session_skipped:${m[1]}:${m[2]}`
+  if ((m = raw.match(/^(\d+) damaged records in session ([^ ]+) were skipped$/))) return `opencode_damaged_records:${m[1]}:${m[2]}`
+  if ((m = raw.match(/^session ([^:]+): a part with unexpected fields was skipped$/))) return `opencode_part_fields:${m[1]}`
+  if ((m = raw.match(/^step ([^:]+): implausible token count$/))) return `opencode_implausible_tokens:${m[1]}`
+  if (raw === 'not an Antigravity conversation database') return 'not_antigravity_db'
+  if ((m = raw.match(/^generation (-?\d+): implausible token count$/))) return `antigravity_implausible_tokens:${m[1]}`
+  if ((m = raw.match(/^generation (-?\d+): no model id$/))) return `antigravity_no_model:${m[1]}`
+  if ((m = raw.match(/^generation (-?\d+): no timestamp$/))) return `antigravity_no_timestamp:${m[1]}`
+  return null
+}
+
+/** A parser's warning: a code the core sends (or a legacy English warning) in words, any other as it came. */
 export function warningText(raw: string): string {
-  const at = raw.indexOf(':')
-  const code = at < 0 ? raw : raw.slice(0, at)
-  return has(`sources.warn.${code}`) ? t(`sources.warn.${code}`, { n: Number(raw.slice(at + 1)) || 0 }) : raw
+  const src = legacyWarningCode(raw) ?? raw
+  const at = src.indexOf(':')
+  const code = at < 0 ? src : src.slice(0, at)
+  const rest = at < 0 ? '' : src.slice(at + 1)
+  if (!has(`sources.warn.${code}`)) return raw
+  switch (code) {
+    case 'opencode_old_sessions':
+    case 'undated_lines':
+      return t(`sources.warn.${code}`, { n: Number(rest) || 0 })
+    case 'invalid_json_at':
+    case 'damaged_compressed':
+      return t(`sources.warn.${code}`, { byte: rest })
+    case 'claude_plan_unknown_version':
+      return t(`sources.warn.${code}`, { version: rest })
+    case 'claude_plan_bad_time':
+      return t(`sources.warn.${code}`, { at: rest })
+    case 'opencode_session_skipped': {
+      const sep = rest.indexOf(':')
+      const [id, detail] = sep < 0 ? [rest, ''] : [rest.slice(0, sep), rest.slice(sep + 1)]
+      return t(`sources.warn.${code}`, { id, detail })
+    }
+    case 'opencode_damaged_records': {
+      const sep = rest.indexOf(':')
+      const [n, id] = sep < 0 ? [rest, ''] : [rest.slice(0, sep), rest.slice(sep + 1)]
+      return t(`sources.warn.${code}`, { n: Number(n) || 0, id })
+    }
+    case 'opencode_part_fields':
+    case 'opencode_implausible_tokens':
+      return t(`sources.warn.${code}`, { id: rest })
+    case 'antigravity_row_type':
+      return t(`sources.warn.${code}`, { detail: rest })
+    case 'antigravity_implausible_tokens':
+    case 'antigravity_no_model':
+    case 'antigravity_no_timestamp':
+      return t(`sources.warn.${code}`, { idx: rest })
+    default:
+      return t(`sources.warn.${code}`)
+  }
 }
 
 export function fmtMonth(d: string): string {

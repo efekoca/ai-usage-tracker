@@ -17,7 +17,7 @@ pub fn parse_file(path: &Path, offset: u64) -> std::io::Result<ParseOutput> {
     for line in lines.by_ref() {
         out.lines_total += 1;
         let Some(v) = &line.value else {
-            out.warn(format!("invalid JSON at byte {}", line.offset));
+            out.warn(format!("invalid_json_at:{}", line.offset));
             continue;
         };
         if str_at(v, "type") != Some("rate_limit_event") {

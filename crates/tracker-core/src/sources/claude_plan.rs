@@ -20,16 +20,16 @@ pub fn parse_file(path: &Path) -> std::io::Result<ParseOutput> {
     let doc: Value = match serde_json::from_slice(bytes) {
         Ok(v) => v,
         Err(_) => {
-            out.warn("invalid JSON document");
+            out.warn("invalid_json_doc");
             return Ok(out);
         }
     };
     match i64_at(&doc, "version") {
         Some(v) if KNOWN_VERSIONS.contains(&v) => {}
-        other => out.warn(format!("unknown plan-usage-history version {other:?}; parsing best-effort")),
+        other => out.warn(format!("claude_plan_unknown_version:{}", other.map_or_else(|| "none".into(), |v| v.to_string()))),
     }
     let Some(samples) = doc.get("samples").and_then(Value::as_array) else {
-        out.warn("unrecognised format: no `samples` array");
+        out.warn("claude_plan_no_samples");
         return Ok(out);
     };
     let latest = chrono::Utc::now().timestamp_millis() + MAX_CLOCK_SKEW_MS;
@@ -37,7 +37,7 @@ pub fn parse_file(path: &Path) -> std::io::Result<ParseOutput> {
         out.lines_total += 1;
         let (Some(t), Some(u)) = (i64_at(s, "t"), s.get("u").and_then(Value::as_object)) else { continue };
         if !(0..=latest).contains(&t) {
-            out.warn(format!("sample at {t} skipped: time before 1970 or ahead of the clock"));
+            out.warn(format!("claude_plan_bad_time:{t}"));
             continue;
         }
         let account = str_at(s, "org").filter(|o| !o.trim().is_empty()).map(claude_account);

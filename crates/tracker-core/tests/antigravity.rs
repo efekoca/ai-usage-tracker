@@ -527,7 +527,7 @@ fn an_implausible_call_count_keeps_the_generation_out_of_the_archive() {
     let mut store = Store::open_in_memory().unwrap();
     let rep = run_ag(&mut store, &g.env);
     assert_eq!(rep.errors, vec![]);
-    assert_eq!(rep.warnings.iter().filter(|(_, w)| w.contains("implausible token count")).count(), 2);
+    assert_eq!(rep.warnings.iter().filter(|(_, w)| w.starts_with("antigravity_implausible_tokens:")).count(), 2);
     assert!(rows(&store).iter().all(|r| !r.key.starts_with(&format!("ag:{id}:"))));
     let max_input: i64 = store.conn().query_row("SELECT MAX(request_input) FROM usage_event", [], |r| r.get(0)).unwrap();
     assert!((0..1_000_000_000_000).contains(&max_input));

@@ -70,13 +70,22 @@ describe('t', () => {
 })
 
 describe('warningText', () => {
-  it('puts a warning the app knows in words and leaves any other as it came', () => {
+  it('translates coded and legacy diagnostic warnings and leaves unknown text as it came', () => {
     i18n.lang = 'tr'
     expect(warningText('opencode_old_sessions:3')).toBe("OpenCode 1.3.16'dan eski 3 konuşma sayıma girmiyor.")
+    expect(warningText('invalid_json_at:12')).toBe('12. baytta okunamayan JSON kaydı atlandı.')
+    expect(warningText('undated_lines:3')).toBe('Zamanı okunamayan 3 satır atlandı.')
+    expect(warningText('opencode_damaged_records:2:ses_1')).toBe('ses_1 konuşmasında bozuk 2 kayıt atlandı.')
+    expect(warningText('invalid JSON at byte 12')).toBe('12. baytta okunamayan JSON kaydı atlandı.')
+    expect(warningText('session 4: a part with unexpected fields was skipped')).toBe('4 konuşmasında beklenmeyen alanlı bir parça atlandı.')
     i18n.lang = 'en'
     expect(warningText('opencode_old_sessions:1')).toBe('1 session made with OpenCode before 1.3.16 is left out.')
-    expect(warningText('invalid JSON at byte 12')).toBe('invalid JSON at byte 12')
-    expect(warningText('session 4: a part with unexpected fields was skipped')).toBe('session 4: a part with unexpected fields was skipped')
+    expect(warningText('undated_lines:1')).toBe('1 line skipped because the timestamp could not be read.')
+    expect(warningText('undated_lines:2')).toBe('2 lines skipped because the timestamp could not be read.')
+    expect(warningText('opencode_damaged_records:1:ses_1')).toBe('1 damaged record in session ses_1 was skipped.')
+    expect(warningText('opencode_session_skipped:ses_1:locked: busy')).toBe('Session ses_1 was skipped (locked: busy).')
+    expect(warningText('future_records')).toBe('Records dated ahead of the clock will be read once the clock reaches them.')
+    expect(warningText('unknown warning from a newer core')).toBe('unknown warning from a newer core')
   })
 })
 

@@ -55,7 +55,7 @@ fn read(path: &Path, state: &Value) -> Result<ParseOutput, Box<dyn std::error::E
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     conn.execute_batch("PRAGMA query_only = ON; BEGIN")?;
     if !["session", "message", "part"].iter().all(|t| has_table(&conn, t)) {
-        out.warn("not an OpenCode database");
+        out.warn("not_opencode_db");
         out.state = state.clone();
         return Ok(out);
     }
@@ -70,7 +70,7 @@ fn read(path: &Path, state: &Value) -> Result<ParseOutput, Box<dyn std::error::E
         for row in rows {
             let (id, parent, directory, version, created) = match row {
                 Err(e) if unexpected_field(&e) => {
-                    out.warn("a session with unexpected fields was skipped");
+                    out.warn("opencode_session_fields");
                     continue;
                 }
                 r => r?,
@@ -129,7 +129,7 @@ fn read(path: &Path, state: &Value) -> Result<ParseOutput, Box<dyn std::error::E
             Err(e) => {
                 out.events.truncate(events);
                 out.tool_calls.truncate(calls);
-                out.warn(format!("session {id} was skipped: {e}"));
+                out.warn(format!("opencode_session_skipped:{id}:{e}"));
                 seen.remove(id);
             }
             Ok((0, running)) => {
@@ -137,7 +137,7 @@ fn read(path: &Path, state: &Value) -> Result<ParseOutput, Box<dyn std::error::E
                 seen.insert(id.clone(), Value::from(mark));
             }
             Ok((damaged, _)) => {
-                out.warn(format!("{damaged} damaged records in session {id} were skipped"));
+                out.warn(format!("opencode_damaged_records:{damaged}:{id}"));
                 seen.remove(id);
             }
         }
@@ -201,7 +201,7 @@ fn read_session(conn: &Connection, sessions: &HashMap<String, Session>, id: &str
         // a field of an unexpected type damages only its own row
         let row = match row {
             Err(e) if unexpected_field(&e) => {
-                out.warn(format!("session {id}: a part with unexpected fields was skipped"));
+                out.warn(format!("opencode_part_fields:{id}"));
                 damaged += 1;
                 continue;
             }
@@ -219,7 +219,7 @@ fn read_session(conn: &Connection, sessions: &HashMap<String, Session>, id: &str
         match row.kind.as_deref() {
             Some("step-finish") => {
                 let Some(tokens) = tokens(&row.counts) else {
-                    out.warn(format!("step {}: implausible token count", row.part));
+                    out.warn(format!("opencode_implausible_tokens:{}", row.part));
                     damaged += 1;
                     continue;
                 };

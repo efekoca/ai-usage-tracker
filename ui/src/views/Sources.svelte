@@ -5,6 +5,7 @@
   import { fmtDuration, t, warningText } from '../lib/i18n.svelte'
   import Toggle from '../components/Toggle.svelte'
   import Icon from '../components/Icon.svelte'
+  import Explain from '../components/Explain.svelte'
   import CapturePanel from '../components/CapturePanel.svelte'
 
   let sources: SourceInfo[] = $state([])
@@ -13,6 +14,8 @@
 
   let loadFailed = $state('')
   let failed = $state('')
+
+  const extraCount = $derived((app.settings?.extra_paths.claude_config_dirs.length ?? 0) + (app.settings?.extra_paths.codex_homes.length ?? 0))
 
   let gen = 0
   async function load() {
@@ -97,6 +100,9 @@
 {/if}
 
 <section class="card list-card">
+  <div class="card-head">
+    <h2>{t('sources.logs')} <Explain text={t('sources.retention')} /></h2>
+  </div>
   {#each sources as s (s.id)}
     <div class="list-row src">
       <div class="state" class:found={s.found && !s.cloud_only} aria-hidden="true"><Icon name={s.cloud_only ? 'info' : s.found ? 'check' : 'close'} size={14} /></div>
@@ -106,8 +112,13 @@
           <span class="tag">{s.cloud_only ? t('source.cloud') : s.found ? (s.supported ? t('source.found') : t('source.unsupported')) : t('source.notFound')}</span>
           {#if s.file_count}<span class="subtle small">{t('source.files', { n: s.file_count })}</span>{/if}
         </div>
-        <div class="subtle small">{t(s.cloud_only ? `source.desc.${s.id}.cloud` : `source.desc.${s.id}`)}</div>
-        {#each s.roots as r (r)}<div class="path small">{r}</div>{/each}
+        <details class="src-details">
+          <summary>{t('sources.details')}</summary>
+          <div class="details-body">
+            <p class="subtle small">{t(s.cloud_only ? `source.desc.${s.id}.cloud` : `source.desc.${s.id}`)}</p>
+            {#each s.roots as r (r)}<div class="path small">{r}</div>{/each}
+          </div>
+        </details>
       </div>
       {#if s.supported}
         <Toggle checked={s.enabled} label={t(`source.${s.id}`)} onchange={(v) => setEnabled(s.id, v)} />
@@ -116,8 +127,11 @@
   {/each}
 </section>
 
-<section class="card">
-  <h2>{t('sources.extra')}</h2>
+<details class="card group extra-card" open={extraCount > 0}>
+  <summary>
+    <h2>{t('sources.extra')}</h2>
+    {#if extraCount > 0}<span class="tag">{t('sources.extra.count', { n: extraCount })}</span>{/if}
+  </summary>
   {#each [['claude', t('sources.extra.claude'), app.settings?.extra_paths.claude_config_dirs ?? []], ['codex', t('sources.extra.codex'), app.settings?.extra_paths.codex_homes ?? []]] as [kind, label, dirs] (kind)}
     <div class="extra">
       <div class="row">
@@ -133,12 +147,15 @@
       {/each}
     </div>
   {/each}
-</section>
+</details>
 
 {#if warnings.length}
-  <section class="card">
-    <h2><Icon name="warning" size={16} /> {t('sources.warnings')}</h2>
-    <p class="subtle small help">{t('sources.warnings.help')}</p>
+  <details class="card group warn-card">
+    <summary>
+      <h2><Icon name="warning" size={16} /> {t('sources.warnings')}</h2>
+      <span class="tag">{warnings.length}</span>
+    </summary>
+    <p class="subtle small help warn-help">{t('sources.warnings.help')}</p>
     {#each warnings.slice(0, 20) as w, i (i)}
       <div class="list-row warn">
         <span class="path small">{w.path}</span>
@@ -146,12 +163,10 @@
         <span class="subtle small">{warningText(w.last)} ({w.count})</span>
       </div>
     {/each}
-  </section>
+  </details>
 {/if}
 
 <CapturePanel />
-
-<div class="banner retention"><Icon name="clock" size={16} />{t('sources.retention')}</div>
 
 <style>
   .bar {
@@ -170,15 +185,19 @@
     max-width: 760px;
   }
   section,
+  .group,
   .failed {
     margin-bottom: 16px;
   }
   .list-card {
-    padding: 4px 20px;
+    padding: 14px 20px 6px;
+  }
+  .card-head {
+    margin-bottom: 4px;
   }
   .src {
     align-items: flex-start;
-    padding: 14px 0;
+    padding: 11px 0;
   }
   .state {
     width: 22px;
@@ -188,6 +207,7 @@
     place-items: center;
     background: var(--surface-hover);
     color: var(--ink-3);
+    margin-top: 1px;
   }
   .state.found {
     color: var(--good-ink);
@@ -196,7 +216,7 @@
     flex: 1;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 4px;
     min-width: 0;
   }
   .title {
@@ -211,6 +231,59 @@
     background: var(--surface-hover);
     padding: 1px 7px;
     border-radius: 6px;
+  }
+  .src-details summary {
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--ink-3);
+    user-select: none;
+    list-style: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .src-details summary::-webkit-details-marker {
+    display: none;
+  }
+  .src-details summary::before {
+    content: '▸';
+    font-size: 10px;
+    transition: transform var(--dur) var(--ease);
+  }
+  .src-details[open] summary::before {
+    transform: rotate(90deg);
+  }
+  .src-details summary:hover {
+    color: var(--ink-2);
+  }
+  .details-body {
+    margin-top: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .group summary {
+    cursor: pointer;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    user-select: none;
+  }
+  .group summary::-webkit-details-marker {
+    display: none;
+  }
+  .group summary::after {
+    content: '▸';
+    margin-left: auto;
+    color: var(--ink-3);
+    transition: transform var(--dur) var(--ease);
+  }
+  .group[open] summary::after {
+    transform: rotate(90deg);
+  }
+  .warn-help {
+    margin-top: 10px;
   }
   .path {
     font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
@@ -228,8 +301,5 @@
     display: flex;
     align-items: center;
     gap: 8px;
-  }
-  .retention {
-    margin-top: 16px;
   }
 </style>
