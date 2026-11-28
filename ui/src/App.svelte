@@ -183,6 +183,21 @@ import Cards from './views/Cards.svelte'
             <button class="btn ghost small" aria-label={t('common.close')} onclick={() => (updateDismissed = update.version)}><Icon name="close" size={14} /></button>
           </div>
         {/if}
+        {#if app.justOnboarded}
+          <div class="banner welcome" role="status">
+            <div class="welcome-body">
+              {#if app.scan?.running}
+                <div class="icon-text small"><b>{t('onb.reading')}</b></div>
+              {/if}
+              <ul class="welcome-tips small">
+                <li>{t('onb.tip.widget')}</li>
+                <li>{t(app.info?.platform === 'macos' ? 'onb.tip.icon.mac' : 'onb.tip.icon.bar')}</li>
+                <li>{t('onb.tip.limits')}</li>
+              </ul>
+            </div>
+            <button class="btn ghost small" aria-label={t('common.close')} onclick={() => (app.justOnboarded = false)}><Icon name="close" size={14} /></button>
+          </div>
+        {/if}
         {#if app.view === 'overview'}<Overview />
         {:else if app.view === 'tips'}<Tips />
         {:else if app.view === 'daily'}<Daily />
@@ -439,5 +454,23 @@ import Cards from './views/Cards.svelte'
   }
   .banner.update {
     align-items: center;
+  }
+  .banner.welcome {
+    align-items: flex-start;
+  }
+  .welcome-body {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .welcome-tips {
+    list-style: disc;
+    padding-left: 18px;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    color: var(--ink-2);
   }
 </style>

@@ -29,6 +29,8 @@ export const app = $state({
   openSession: null as string | null,
   /** Folders "Delete all data" could not empty, for the first setup to name. */
   wipeLeft: [] as string[],
+  /** Shows a brief first-run hint card right after setup finishes. */
+  justOnboarded: false,
   /** bumps whenever backend data changes, so views can refetch their own data */
   tick: 0,
   /** The local date (YYYY-MM-DD); it moves on at midnight, so "today" and the periods do too. */
@@ -280,6 +282,7 @@ export async function init() {
       app.limits = []
       app.accounts = []
       app.openSession = null
+      app.justOnboarded = false
       back.view = null
     }
   })
