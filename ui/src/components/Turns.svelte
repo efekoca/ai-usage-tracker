@@ -7,6 +7,8 @@
   import Icon from './Icon.svelte'
   import Segmented from './Segmented.svelte'
 
+  let { always = false }: { always?: boolean } = $props()
+
   const FIRST = 5
   const STEP = 20
 
@@ -61,7 +63,7 @@
   }
 </script>
 
-{#if data && (data.turns.length > 0 || data.tracked)}
+{#if data && (always || data.turns.length > 0 || data.tracked)}
   <section class="card table-card">
     <div class="head">
       <div class="title">
