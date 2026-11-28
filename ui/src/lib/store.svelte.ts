@@ -5,6 +5,7 @@ import { scrollPageBack, scrollPageTo } from './scroll'
 
 const VIEWS = ['overview', 'tips', 'daily', 'breakdown', 'sessions', 'cache', 'context', 'limits', 'projects', 'cards', 'sources', 'widget', 'menubar', 'settings'] as const
 export type View = (typeof VIEWS)[number]
+export type LimitsTab = 'current' | 'history' | 'plans'
 
 export const app = $state({
   ready: false,
@@ -21,7 +22,7 @@ export const app = $state({
   error: '',
   scan: null as ScanStatus | null,
   update: null as UpdateStatus | null,
-  limitsTab: 'current' as 'current' | 'history',
+  limitsTab: 'current' as LimitsTab,
   /** A session the Sessions page opens once it loads (`tool` + `session_id`), set from the command palette. */
   openSession: null as string | null,
   /** Folders "Delete all data" could not empty, for the first setup to name. */
@@ -50,6 +51,12 @@ export function navigate(target: string, { from = false } = {}) {
     back.top = pageEl()?.scrollTop ?? 0
   }
   app.view = view as View
+  // the Limits page opens on its limits; a part lives on one of its tabs ("plans-budget" on "plans", and "plans" is that tab's first card)
+  if (view === 'limits') {
+    const tab = part?.split('-')[0] ?? 'current'
+    app.limitsTab = tab === 'history' || tab === 'plans' ? tab : 'current'
+    if (!part || part === 'current' || part === 'history') return
+  }
   if (part) reveal(`${view}-${part}`)
 }
 

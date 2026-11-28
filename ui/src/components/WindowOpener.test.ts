@@ -35,11 +35,16 @@ const settle = async () => {
   flushSync()
 }
 
-async function render(first: OpenerInfo) {
+async function render(first: OpenerInfo, open = true) {
   mocks.windowOpenerInfo.mockResolvedValue(first)
   const target = document.body.appendChild(document.createElement('div'))
   const c = mount(WindowOpener, { target })
   await settle()
+  // the card comes folded, its details one click away
+  if (open) {
+    target.querySelector<HTMLButtonElement>('.fold[aria-expanded="false"]')?.click()
+    await settle()
+  }
   done.push(() => {
     unmount(c)
     target.remove()
@@ -52,6 +57,16 @@ const pressed = (t: HTMLElement) => days(t).map((d) => (d.getAttribute('aria-pre
 const saved = () => (mocks.saveSettings.mock.lastCall?.[0] as Settings).window_opener
 
 describe('the window scheduler', () => {
+  it('comes folded with its state in sight, and opens when switched on', async () => {
+    app.settings = settings({ enabled: false })
+    const target = await render(info(), false)
+    expect([target.querySelector('h2')?.textContent, target.querySelector('.body'), target.querySelector('.fold')?.getAttribute('aria-expanded')]).toEqual(['Window scheduler', null, 'false'])
+    target.querySelector<HTMLButtonElement>('button[role=switch]')!.click()
+    await settle()
+    expect(target.querySelector('.body')).not.toBeNull()
+    expect(target.querySelector('.fold')?.getAttribute('aria-expanded')).toBe('true')
+  })
+
   it('draws the two windows on the day, also past midnight', async () => {
     const target = await render(info())
     const near = (css: string) => Math.round(parseFloat(css) * 100) / 100

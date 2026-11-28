@@ -45,7 +45,6 @@
     ['settings.theme', 'general'],
     ['settings.accent', 'general'],
     ['settings.currency', 'general'],
-    ['settings.budget', 'general'],
     ['limits.mode', 'general'],
     ['settings.primaryMetric', 'general'],
     ['settings.notify', 'notify'],
@@ -95,6 +94,16 @@
         run: () => go('settings', section),
       })
     }
+    const budgetLabel = t('settings.budget')
+    out.push({
+      id: 'setting:settings.budget',
+      group: 'settings',
+      label: budgetLabel,
+      detail: `${t('nav.limits')} › ${t('limits.tab.plans')}`,
+      icon: 'limits',
+      keys: `${budgetLabel} ${t('nav.limits')} ${t('limits.tab.plans')}`,
+      run: () => go('limits', 'plans-budget'),
+    })
     const s = app.settings
     const action = (id: string, icon: string, run: () => void) => {
       const label = t(`palette.action.${id}`)

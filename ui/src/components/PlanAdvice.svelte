@@ -104,7 +104,7 @@
       {#if a.kind === 'no_plan' && app.view !== 'limits'}<button class="btn ghost small" onclick={() => navigate('limits:plans', { from: true })}>{t('nav.limits')}</button>{/if}
     </div>
   {:else if app.view !== 'limits'}
-    <div class="foot"><button class="btn ghost small" onclick={() => { app.limitsTab = 'history'; navigate('limits', { from: true }) }}><Icon name="chevron" size={13} />{t('advice.open')}</button></div>
+    <div class="foot"><button class="btn ghost small" onclick={() => navigate('limits:history', { from: true })}><Icon name="chevron" size={13} />{t('advice.open')}</button></div>
   {/if}
 </article>
 

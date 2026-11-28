@@ -1,0 +1,45 @@
+import { describe, expect, it } from 'vitest'
+import type { LimitView } from './api'
+import { groupLimits, rowKind } from './limitRows'
+
+const view = (over: Partial<LimitView>): LimitView =>
+  ({ provider: 'anthropic', account: null, active: true, limit_id: '', window: 'five_hour', window_minutes: 300, used_pct: 40, resets_at: 1, observed_ms: 0, source: 'claude_usage', status: null, plan: null, accuracy: 'exact', state: 'fresh', blocked: false, ...over }) as LimitView
+
+describe('a limit row', () => {
+  it.each([
+    ['a current reading', {}, 'current'],
+    ['a reading older than later use', { state: 'behind' }, 'outdated'],
+    ['a reading older than its window', { state: 'stale', resets_at: null }, 'outdated'],
+    ['a window that reset after its reading', { state: 'reset' }, 'waiting'],
+    ['a reading without a value', { used_pct: null }, 'waiting'],
+    ['an idle pool', { used_pct: 0, resets_at: null }, 'unused'],
+    ['a real 0 in an open window', { used_pct: 0 }, 'current'],
+    ['five hours behind a full week', { blocked: true, used_pct: 0, resets_at: null }, 'locked'],
+    ['a full week behind an old reading', { blocked: true, state: 'behind' }, 'locked'],
+    ['the user own limit', { source: 'user_threshold', accuracy: 'estimated', resets_at: null }, 'estimate'],
+  ] as const)('reads %s as %s', (_, over, kind) => {
+    expect(rowKind(view(over as Partial<LimitView>))).toBe(kind)
+  })
+})
+
+describe('limit cards', () => {
+  it('puts each provider, account and pool on one card with its windows from the shortest, the accounts in use first', () => {
+    const g = groupLimits([
+      view({ window: 'seven_day', window_minutes: 10080 }),
+      view({ window: 'seven_day_opus', window_minutes: 10080 }),
+      view({ window: 'five_hour' }),
+      view({ provider: 'openai', limit_id: 'codex', window: 'seven_day', window_minutes: 10080 }),
+      view({ provider: 'openai', limit_id: 'codex', account: 'b', active: false }),
+      view({ provider: 'google', limit_id: 'gemini' }),
+      view({ provider: 'google', limit_id: '3p' }),
+      view({ provider: 'openai', limit_id: '', window: 'five_hour', source: 'user_threshold' }),
+    ])
+    expect(g.map((x) => [x.key, x.rows.map((r) => `${r.window}${r.source === 'user_threshold' ? '*' : ''}`)])).toEqual([
+      ['anthropic::', ['five_hour', 'seven_day', 'seven_day_opus']],
+      ['openai::codex', ['five_hour*', 'seven_day']],
+      ['google::gemini', ['five_hour']],
+      ['google::3p', ['five_hour']],
+      ['openai:b:codex', ['five_hour']],
+    ])
+  })
+})

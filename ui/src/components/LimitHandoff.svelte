@@ -134,7 +134,7 @@
 {/snippet}
 
 {#if info}
-  <AutoCard title={t('limits.handoff.title')} help={t('limits.handoff.help')} {tag} {on} disabled={busy} onchange={toggleAll} {icon} {about}>
+  <AutoCard title={t('limits.handoff.title')} help={t('limits.handoff.help')} {tag} {on} disabled={busy} onchange={toggleAll} {icon} {about} attention={asking.length > 0 || !!error || moved > 0 || (claudeOn && !!info.hooks_off) || (on && info.notes.length > 0)}>
     {#if asking.length}
       <div class="inset ask" role="group" aria-label={t('limits.handoff.title')}>
         {#if asking.includes('claude')}

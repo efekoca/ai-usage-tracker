@@ -33,11 +33,16 @@ const settle = async () => {
   flushSync()
 }
 
-async function render(first: ResumeInfo) {
+async function render(first: ResumeInfo, open = true) {
   mocks.limitResumeInfo.mockResolvedValue(first)
   const target = document.body.appendChild(document.createElement('div'))
   const c = mount(LimitResume, { target })
   await settle()
+  // the card comes folded, its details one click away
+  if (open) {
+    target.querySelector<HTMLButtonElement>('.fold[aria-expanded="false"]')?.click()
+    await settle()
+  }
   done.push(() => {
     unmount(c)
     target.remove()

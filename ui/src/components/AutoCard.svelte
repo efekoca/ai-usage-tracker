@@ -1,8 +1,10 @@
 <script lang="ts">
   import type { Snippet } from 'svelte'
+  import { t } from '../lib/i18n.svelte'
+  import Icon from './Icon.svelte'
   import Toggle from './Toggle.svelte'
 
-  // a card for something the app does by itself: what it is, whether it is on, and its details below
+  // a card for something the app does by itself: what it is and whether it is on, its details folded away until asked for
   let {
     title,
     help,
@@ -13,7 +15,29 @@
     icon,
     about,
     children,
-  }: { title: string; help: string; tag?: string; on: boolean; disabled?: boolean; onchange: (v: boolean) => void; icon: Snippet; about?: Snippet; children?: Snippet } = $props()
+    attention = false,
+  }: {
+    title: string
+    help: string
+    tag?: string
+    on: boolean
+    disabled?: boolean
+    onchange: (v: boolean) => void
+    icon: Snippet
+    about?: Snippet
+    children?: Snippet
+    /** the body asks something of the user (a consent, an error, a setting that blocks it), so it shows */
+    attention?: boolean
+  } = $props()
+
+  let open = $state(false)
+  const shown = $derived(open || attention)
+  const id = `auto-${Math.random().toString(36).slice(2, 10)}`
+  // switching it on is when its details matter, so the card opens with it
+  function change(v: boolean) {
+    if (v) open = true
+    onchange(v)
+  }
 </script>
 
 <section class="card auto" class:off={!on}>
@@ -24,12 +48,19 @@
         <h2>{title}</h2>
         {#if tag}<span class="tag">{tag}</span>{/if}
       </div>
-      <p class="subtle small">{help}</p>
-      {@render about?.()}
+      {#if shown}
+        <p class="subtle small">{help}</p>
+        {@render about?.()}
+      {/if}
+      {#if !attention}
+        <button class="fold" aria-expanded={open} aria-controls={id} onclick={() => (open = !open)}>
+          {t(open ? 'auto.less' : 'auto.more')}<span class="chev" class:up={open}><Icon name="chevron" size={11} /></span>
+        </button>
+      {/if}
     </div>
-    <Toggle checked={on} {disabled} label={title} {onchange} />
+    <Toggle checked={on} {disabled} label={title} onchange={change} />
   </div>
-  {@render children?.()}
+  {#if shown}<div class="body" {id}>{@render children?.()}</div>{/if}
 </section>
 
 <style>
@@ -77,6 +108,36 @@
   .what p {
     margin: 0;
     max-width: 640px;
+  }
+  .fold {
+    justify-self: start;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .fold:hover {
+    color: var(--ink);
+  }
+  .chev {
+    display: inline-flex;
+    transform: rotate(90deg);
+    transition: transform var(--dur) var(--ease);
+  }
+  .chev.up {
+    transform: rotate(-90deg);
+  }
+  .body {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
   }
   .tag {
     padding: 2px 9px;
