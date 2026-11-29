@@ -61,7 +61,7 @@
   // names a page had before when no dedicated tab entry already carries them
   const FORMER: Record<string, string> = {
     sessions: 'oturumlar sessions',
-    widget: 'widget',
+    widget: 'widget menü çubuğu menu bar görev çubuğu taskbar',
   }
 
   const projectName = (s: SessionRow) => (s.hidden ? `${t('projects.hidden')}${s.project_id !== null ? ` #${s.project_id}` : ''}` : s.project || t('projects.noProject'))

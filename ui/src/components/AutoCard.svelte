@@ -19,6 +19,7 @@
     aboutLabel = '',
     children,
     attention = false,
+    inline = false,
   }: {
     id?: string
     title: string
@@ -33,11 +34,13 @@
     children?: Snippet
     /** the body asks something of the user (a consent, an error, a setting that blocks it), so it shows */
     attention?: boolean
+    /** compact cards open directly when turned on instead of hiding behind a chevron */
+    inline?: boolean
   } = $props()
 
   let open = $state(false)
-  const expandable = $derived(on && !attention)
-  const shown = $derived((on && open) || attention)
+  const expandable = $derived(on && !attention && !inline)
+  const shown = $derived((on && (inline || open)) || attention)
   const bodyId = `auto-${Math.random().toString(36).slice(2, 10)}`
   // switching it on opens its settings/status; turning it off folds the empty body away
   function change(v: boolean) {
@@ -52,12 +55,12 @@
     <div class="what">
       <div class="line">
         <h2>{title}</h2>
+        {#if tag}<span class="tag">{tag}</span>{/if}
         {#if about}
           <Explain wide label={aboutLabel || t('limits.resume.how')}>
             {@render about()}
           </Explain>
         {/if}
-        {#if tag}<span class="tag">{tag}</span>{/if}
       </div>
       <p class="subtle small">{help}</p>
     </div>
@@ -104,11 +107,11 @@
     border-radius: 11px;
     display: grid;
     place-items: center;
-    background: var(--tint);
-    color: var(--tint-ink);
+    background: var(--surface-2);
+    border: 0.5px solid var(--hairline);
+    color: var(--ink);
   }
   .off .tile {
-    background: var(--surface-2);
     color: var(--ink-3);
   }
   .what {
@@ -144,7 +147,6 @@
     border-radius: 8px;
     background: var(--surface-2);
     color: var(--ink-2);
-    cursor: pointer;
     transition:
       background var(--dur) var(--ease),
       color var(--dur) var(--ease),

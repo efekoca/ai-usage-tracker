@@ -60,7 +60,7 @@ const settle = async () => {
   flushSync()
 }
 
-describe('the Widget and menu bar page', () => {
+describe('the Indicators page', () => {
   it('shows two ARIA tabs named for the platform, uses Size for the slider and folds advanced options', async () => {
     const target = document.body.appendChild(document.createElement('div'))
     const c = mount(WidgetBar, { target })
@@ -70,7 +70,7 @@ describe('the Widget and menu bar page', () => {
     })
     await settle()
 
-    expect(target.querySelector('h1')?.textContent).toBe('Widget and menu bar')
+    expect(target.querySelector('h1')?.textContent).toBe('Indicators')
     const tabs = [...target.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
     expect(tabs.map((b) => b.textContent?.trim())).toEqual(['Widget', 'Menu bar'])
     expect(target.querySelector('input[aria-label="Size"]')).not.toBeNull()

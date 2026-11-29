@@ -100,16 +100,20 @@ describe('Sources view', () => {
       [{ path: '/Users/you/.claude/projects/a.jsonl', parser: 'claude_code', count: 2, last: 'invalid_json_at:42' }],
     )
 
-    const srcDetails = target.querySelector<HTMLDetailsElement>('.src-details')!
-    expect(srcDetails.open).toBe(false)
-    expect(srcDetails.textContent).toContain('/Users/you/.claude/projects')
+    const srcBtn = target.querySelector<HTMLButtonElement>('.src-row .explain .q')!
+    expect(srcBtn.getAttribute('aria-expanded')).toBe('false')
+    srcBtn.click()
+    flushSync()
+    expect(target.querySelector('.src-row .explain .pop')?.textContent).toContain('/Users/you/.claude/projects')
 
-    const extra = target.querySelector<HTMLDetailsElement>('.extra-card')!
-    expect(extra.open).toBe(false)
+    const extraBtn = target.querySelector<HTMLButtonElement>('.extra-card .fold-head')!
+    expect(extraBtn.getAttribute('aria-expanded')).toBe('false')
 
-    const warn = target.querySelector<HTMLDetailsElement>('.warn-card')!
-    expect(warn.open).toBe(false)
-    expect(warn.textContent).toContain('42. baytta okunamayan JSON kaydı atlandı.')
+    const warnBtn = target.querySelector<HTMLButtonElement>('.warn-card .fold-head')!
+    expect(warnBtn.getAttribute('aria-expanded')).toBe('false')
+    warnBtn.click()
+    flushSync()
+    expect(target.querySelector('.warn-card')?.textContent).toContain('42. baytta okunamayan JSON kaydı atlandı.')
   })
 
   it('opens the extra folders section when custom folders are configured', async () => {
@@ -118,8 +122,8 @@ describe('Sources view', () => {
       extra_paths: { claude_config_dirs: ['/work/.claude'], codex_homes: [] },
     }
     const target = await render([])
-    const extra = target.querySelector<HTMLDetailsElement>('.extra-card')!
-    expect(extra.open).toBe(true)
-    expect(extra.textContent).toContain('/work/.claude')
+    const extraBtn = target.querySelector<HTMLButtonElement>('.extra-card .fold-head')!
+    expect(extraBtn.getAttribute('aria-expanded')).toBe('true')
+    expect(target.querySelector('.extra-card')?.textContent).toContain('/work/.claude')
   })
 })

@@ -157,9 +157,8 @@ function focusHeading() {
   })
 }
 
-/** A page's name: outside macOS the combined surface page is named after the taskbar. */
-export const navLabel = (view: View) =>
-  view === 'widget' ? t(app.info?.platform === 'macos' ? 'nav.widgetBar.mac' : 'nav.widgetBar.taskbar') : t(`nav.${view}`)
+/** A page's display label in the sidebar, header, and command palette. */
+export const navLabel = (view: View) => t(view === 'widget' ? 'nav.widgetBar' : `nav.${view}`)
 
 export function goBack() {
   const { view, top } = back

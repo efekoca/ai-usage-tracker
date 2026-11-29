@@ -280,7 +280,7 @@
     line-height: 1.5;
   }
   details summary {
-    cursor: pointer;
+    cursor: default;
     font-size: 12px;
     color: var(--ink-2);
   }

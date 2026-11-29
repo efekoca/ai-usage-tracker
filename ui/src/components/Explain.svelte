@@ -95,7 +95,6 @@
     border-radius: 50%;
     background: transparent;
     color: var(--ink-3);
-    cursor: pointer;
     transition:
       background var(--dur) var(--ease),
       color var(--dur) var(--ease);

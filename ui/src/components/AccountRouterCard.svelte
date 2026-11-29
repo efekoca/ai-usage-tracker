@@ -19,21 +19,30 @@
     title={t('settings.router')}
     help={t('settings.router.help')}
     on={s.account_router}
+    inline
     onchange={(v) => saveSettings({ account_router: v })}
     {icon}
   >
     {#if s.account_router}
-      <div class="inset">
-        <div class="row option">
-          <span>{t('settings.router.page')}</span>
+      <div class="router-grid">
+        <div class="router-item">
+          <span class="glyph" aria-hidden="true"><Icon name="limits" size={15} /></span>
+          <div class="copy">
+            <b>{t('settings.router.page')}</b>
+          </div>
           <Toggle small checked={s.router_page} label="{t('settings.router')}: {t('settings.router.page')}" onchange={(v) => saveSettings({ router_page: v })} />
         </div>
-        <div class="row option">
-          <div>
-            <span>{t('settings.router.notify')}</span>
-            <div class="subtle small">{t(notifyOn ? 'limits.handoff.tool.on' : s.notify.enabled ? 'common.off' : 'settings.notifyOff')}</div>
+        <div class="router-item">
+          <span class="glyph" aria-hidden="true"><Icon name="bell" size={15} /></span>
+          <div class="copy">
+            <b>{t('settings.router.notify')}</b>
+            <span class="state-pill" class:active={notifyOn}>
+              {t(notifyOn ? 'limits.handoff.tool.on' : s.notify.enabled ? 'common.off' : 'settings.notifyOff')}
+            </span>
           </div>
-          <button class="btn ghost small" onclick={() => navigate('settings:notify', { from: true })}>{t('settings.change')}</button>
+          <button class="btn ghost small" onclick={() => navigate('settings:notify', { from: true })}>
+            {t('settings.change')}<Icon name="chevron" size={12} />
+          </button>
         </div>
       </div>
     {/if}
@@ -41,8 +50,61 @@
 {/if}
 
 <style>
-  .row.option {
-    grid-template-columns: minmax(0, 1fr) auto;
-    font-size: 13.5px;
+  .router-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .router-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: var(--surface-2);
+    border: 0.5px solid var(--hairline);
+    min-width: 0;
+  }
+  .glyph {
+    flex: none;
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    display: grid;
+    place-items: center;
+    background: var(--surface-hover);
+    color: var(--ink-2);
+  }
+  .copy {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+  .copy b {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--ink);
+  }
+  .state-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: var(--surface-hover);
+    color: var(--ink-3);
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .state-pill.active {
+    background: color-mix(in srgb, var(--good-ink) 14%, transparent);
+    color: var(--good-ink);
+  }
+  @container main (max-width: 720px) {
+    .router-grid {
+      grid-template-columns: 1fr;
+    }
   }
 </style>

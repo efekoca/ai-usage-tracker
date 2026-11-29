@@ -220,20 +220,22 @@
 
   {#if topTip}
     <article class="card tip-card">
-      <div class="tip-head">
-        <span class="mark" aria-hidden="true"><Icon name={topTip.icon} size={15} /></span>
+      <span class="mark" aria-hidden="true"><Icon name={topTip.icon} size={16} /></span>
+      <div class="tip-copy">
         <h3>{topTip.title}</h3>
+        <p class="tip-body">{topTip.body}</p>
+      </div>
+      <div class="tip-aside">
         {#if topTip.amount}
-          <span class="tip-amount">
+          <div class="tip-metric">
             <b class="num">{topTip.amount}</b>
             {#if topTip.share}<span class="subtle small">{t('tips.share', { pct: topTip.share })}</span>{/if}
-          </span>
+          </div>
         {/if}
         <button class="btn ghost small" onclick={() => navigate('efficiency:tips', { from: true })}>
           {t('overview.seeTips')}<Icon name="chevron" size={13} />
         </button>
       </div>
-      <p class="tip-body small">{topTip.body}</p>
     </article>
   {/if}
 {/if}
@@ -265,24 +267,28 @@
   }
   .ltop {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     flex-wrap: wrap;
     gap: 4px 10px;
+    line-height: 1.25;
   }
   .lwho {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 13px;
+    font-size: 13.5px;
     font-weight: 600;
     color: var(--ink);
   }
+  .lwho :global(.brand) {
+    vertical-align: 0;
+  }
   .lwin {
-    font-size: 12.5px;
+    font-size: 13px;
     color: var(--ink-2);
   }
   .lval {
-    font-size: 14px;
+    font-size: 13.5px;
   }
   b.lval {
     font-weight: 650;
@@ -341,52 +347,99 @@
     }
   }
   .inline-link {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 8px;
     border: 0;
-    padding: 0;
-    background: none;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--accent) 11%, transparent);
     color: var(--accent);
     font: inherit;
-    cursor: pointer;
+    font-size: 12px;
+    font-weight: 500;
+    transition: background var(--dur) var(--ease);
   }
   .inline-link:hover {
-    text-decoration: underline;
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
   }
   .facts {
     display: flex;
     gap: 14px;
     margin-top: 10px;
   }
-  .tip-head {
-    display: flex;
+  .tip-card {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr) auto;
     align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    margin-bottom: 6px;
+    gap: 14px 18px;
   }
   .mark {
     display: grid;
     place-items: center;
-    width: 28px;
-    height: 28px;
-    border-radius: 8px;
-    flex: none;
-    background: var(--surface-hover);
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    align-self: start;
+    margin-top: 1px;
+    background: var(--surface-2);
+    border: 0.5px solid var(--hairline);
     color: var(--ink-2);
   }
-  .tip-head h3 {
-    flex: 1 1 200px;
+  .tip-copy {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .tip-copy h3 {
     margin: 0;
     font-size: 14.5px;
     font-weight: 600;
-  }
-  .tip-amount {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 6px;
+    line-height: 1.3;
   }
   .tip-body {
     margin: 0;
+    font-size: 13px;
     color: var(--ink-2);
     line-height: 1.5;
+  }
+  .tip-aside {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding-left: 18px;
+    border-left: 0.5px solid var(--hairline);
+  }
+  .tip-metric {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 1px;
+    text-align: right;
+    white-space: nowrap;
+  }
+  .tip-metric b {
+    font-size: 19px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+  @container main (max-width: 760px) {
+    .tip-card {
+      grid-template-columns: 36px minmax(0, 1fr);
+    }
+    .tip-aside {
+      grid-column: 2;
+      padding-left: 0;
+      padding-top: 10px;
+      border-left: 0;
+      border-top: 0.5px solid var(--hairline);
+      justify-content: space-between;
+    }
+    .tip-metric {
+      align-items: flex-start;
+      text-align: left;
+    }
   }
 </style>

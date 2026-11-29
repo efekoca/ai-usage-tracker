@@ -7,6 +7,8 @@
   import Select from './Select.svelte'
   import Icon from './Icon.svelte'
 
+  let { controls = true }: { controls?: boolean } = $props()
+
   const twoWeeks = (today: string) => {
     const d = new Date(`${today}T00:00:00`)
     return { from: localDate(new Date(d.getFullYear(), d.getMonth(), d.getDate() - 13)), to: today }
@@ -157,40 +159,42 @@
 
 <header class="bar">
   <h1>{navLabel(app.view)}</h1>
-  <div class="spacer"></div>
-  <div class="periods" role="group" aria-label={t('period.label')}>
-    {#each QUICK_CHOICES as q (q)}
-      <button class="pbtn" class:active={choice === q} aria-pressed={choice === q} onclick={() => pick(q)}>{t(`period.${q}`)}</button>
-    {/each}
-    <div class="more-wrap" role="presentation" bind:this={moreWrap} onmouseenter={moreEnter} onmouseleave={moreLeave}>
-      <button
-        class="pbtn more-btn"
-        class:active={moreActive}
-        aria-haspopup="menu"
-        aria-expanded={moreOpen}
-        onclick={toggleMore}
-        onkeydown={onMenuKey}
-      >
-        <span>{moreActive ? t(`period.${choice}`) : t('period.more')}</span>
-        <span class="chev" class:open={moreOpen}><Icon name="chevron" size={11} /></span>
-      </button>
-      {#if moreOpen}
-        <div class="pmenu" role="menu" tabindex="-1" aria-label={t('period.more')} onkeydown={onMenuKey}>
-          {#each MORE_CHOICES as m (m)}
-            <button role="menuitemradio" aria-checked={choice === m} class:active={choice === m} onclick={() => pick(m as MoreChoice)}>
-              <span>{t(`period.${m}`)}</span>
-              {#if choice === m}<Icon name="check" size={13} />{/if}
-            </button>
-          {/each}
-        </div>
-      {/if}
+  {#if controls}
+    <div class="spacer"></div>
+    <div class="periods" role="group" aria-label={t('period.label')}>
+      {#each QUICK_CHOICES as q (q)}
+        <button class="pbtn" class:active={choice === q} aria-pressed={choice === q} onclick={() => pick(q)}>{t(`period.${q}`)}</button>
+      {/each}
+      <div class="more-wrap" role="presentation" bind:this={moreWrap} onmouseenter={moreEnter} onmouseleave={moreLeave}>
+        <button
+          class="pbtn more-btn"
+          class:active={moreActive}
+          aria-haspopup="menu"
+          aria-expanded={moreOpen}
+          onclick={toggleMore}
+          onkeydown={onMenuKey}
+        >
+          <span>{moreActive ? t(`period.${choice}`) : t('period.more')}</span>
+          <span class="chev" class:open={moreOpen}><Icon name="chevron" size={11} /></span>
+        </button>
+        {#if moreOpen}
+          <div class="pmenu" role="menu" tabindex="-1" aria-label={t('period.more')} onkeydown={onMenuKey}>
+            {#each MORE_CHOICES as m (m)}
+              <button role="menuitemradio" aria-checked={choice === m} class:active={choice === m} onclick={() => pick(m as MoreChoice)}>
+                <span>{t(`period.${m}`)}</span>
+                {#if choice === m}<Icon name="check" size={13} />{/if}
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </div>
     </div>
-  </div>
-  <button class="btn" class:primary={activeFilters > 0} aria-expanded={showFilters} onclick={() => (showFilters = !showFilters)}>
-    <Icon name="filter" size={15} />{t('common.filters')}{activeFilters ? ` (${activeFilters})` : ''}
-  </button>
+    <button class="btn" class:primary={activeFilters > 0} aria-expanded={showFilters} onclick={() => (showFilters = !showFilters)}>
+      <Icon name="filter" size={15} />{t('common.filters')}{activeFilters ? ` (${activeFilters})` : ''}
+    </button>
+  {/if}
 </header>
-{#if customOpen}
+{#if controls && customOpen}
   <div class="sub">
     <label>{t('period.from')} <input class="field" type="date" bind:value={from} max={to} /></label>
     <label>{t('period.to')} <input class="field" type="date" bind:value={to} min={from} /></label>
@@ -198,7 +202,7 @@
     {#if customError}<span class="err" role="alert">{customError}</span>{/if}
   </div>
 {/if}
-{#if !showFilters && chips.length}
+{#if controls && !showFilters && chips.length}
   <div class="sub chips">
     {#each chips as c (c.id)}
       <button class="chip" aria-label={t('common.removeFilter', { name: c.label })} onclick={c.remove}>
@@ -209,7 +213,7 @@
     <button class="btn ghost small" onclick={() => setFilter({})}>{t('common.clearAll')}</button>
   </div>
 {/if}
-{#if showFilters}
+{#if controls && showFilters}
   <div class="sub filters">
     <label>
       {t('common.tool')}
@@ -253,6 +257,7 @@
     display: flex;
     align-items: center;
     gap: 10px 12px;
+    min-height: 34px;
     padding: 22px 28px 12px;
     flex-wrap: wrap;
   }
@@ -282,7 +287,6 @@
     font-size: 13px;
     font-weight: 500;
     white-space: nowrap;
-    cursor: pointer;
   }
   .pbtn:hover {
     color: var(--ink);
@@ -340,7 +344,6 @@
     font: inherit;
     font-size: 13px;
     text-align: left;
-    cursor: pointer;
     white-space: nowrap;
   }
   .pmenu button:hover,
@@ -381,7 +384,6 @@
     color: var(--ink);
     font: inherit;
     font-size: 12.5px;
-    cursor: pointer;
   }
   .chip:hover {
     background: var(--surface-hover);
