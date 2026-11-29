@@ -17,6 +17,19 @@
   let dropped = $state<LiveCache[]>([])
   let showDropped = $state(false)
   let droppedToggle = $state<HTMLButtonElement>()
+  let stripEl = $state<HTMLButtonElement>()
+  let stripWidth = $state(0)
+
+  $effect(() => {
+    if (!strip || !stripEl || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver((entries) => {
+      stripWidth = entries[0]?.contentRect.width ?? 0
+    })
+    ro.observe(stripEl)
+    return () => ro.disconnect()
+  })
+  // keep the overview strip on one line by trimming visible items as width shrinks
+  const stripLimit = $derived(!stripWidth || stripWidth >= 980 ? 3 : stripWidth >= 680 ? 2 : 1)
 
   let gen = 0
   async function load() {
@@ -171,11 +184,11 @@
 </script>
 
 {#if strip}
-  <button class="card strip" onclick={() => navigate('efficiency:cache', { from: true })}>
+  <button class="card strip" bind:this={stripEl} onclick={() => navigate('efficiency:cache', { from: true })}>
     <Icon name="cache" size={15} />
     {#if app.settings?.cache_timer && live.length}
       <span class="strip-items">
-        {#each live.slice(0, 3) as c (c.session_id)}
+        {#each live.slice(0, stripLimit) as c (c.session_id)}
           {@const left = c.expires_ms - now}
           {@const tone = cacheTone(c, left)}
           <span class="strip-item">
@@ -184,7 +197,7 @@
             <span class="cname">{clip(cacheName(c), 24)}</span>
           </span>
         {/each}
-        {#if live.length > 3}<span class="subtle small">{t('overview.moreCaches', { n: live.length - 3 })}</span>{/if}
+        {#if live.length > stripLimit}<span class="strip-more">{t('overview.moreCaches', { n: live.length - stripLimit })}</span>{/if}
       </span>
       <span class="grow"></span>
       <span class="strip-open subtle small">{t('overview.openCache')}</span>
@@ -305,7 +318,6 @@
     color: var(--ink);
     font: inherit;
     text-align: left;
-    cursor: pointer;
   }
   .strip:hover {
     background: var(--surface-hover);
@@ -313,27 +325,43 @@
   .strip-items {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 6px 16px;
+    flex-wrap: nowrap;
+    gap: 14px;
     min-width: 0;
+    overflow: hidden;
   }
   .strip-item {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     min-width: 0;
+    flex: 0 1 auto;
     font-size: 13px;
   }
   .strip-item .time {
     font-size: 13.5px;
+    flex: none;
   }
   .cname {
     color: var(--ink-2);
+    max-width: 170px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .strip-more {
+    flex: none;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    border: 0.5px solid var(--hairline);
+    color: var(--ink-2);
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
   .strip-open {
+    flex: none;
     font-size: 13px;
     font-weight: 500;
     white-space: nowrap;

@@ -7,6 +7,7 @@
   import Select from '../../components/Select.svelte'
   import Toggle from '../../components/Toggle.svelte'
   import Icon from '../../components/Icon.svelte'
+  import Explain from '../../components/Explain.svelte'
 
   let { flash, guard }: { flash: (msg: string) => void; guard: (fn: () => Promise<void>) => Promise<void> } = $props()
 
@@ -146,23 +147,33 @@
   <div class="banner failed error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: loadFailed })}</div>
 {:else if pricing}
   <section class="card group" id="settings-pricing">
-    <div class="row">
+    <div class="row head-row">
       <h2>{t('settings.pricing')}</h2>
       <span class="spacer"></span>
-      <span class="subtle small spaced"><span>{t(`settings.pricing.origin.${pricingOrigin}`)}</span> <span>{t('settings.pricing.updated', { d: fmtDate(pricing.updated_at) })}</span></span>
+      <span class="updated-pill">{t('settings.pricing.updated', { d: fmtDate(pricing.updated_at) })}</span>
     </div>
     <p class="subtle small prose">{t('settings.pricing.help')}</p>
     {#if canUpdatePrices}
-      <div class="item">
-        <div>
-          <span>{t('settings.pricing.follow')}</span>
-          <div class="subtle small">{t('settings.pricing.follow.help')}</div>
-          <div class="subtle small" aria-live="polite">
+      <div class="sync-row">
+        <div class="sync-copy">
+          <span class="sync-title">
+            <b>{t('settings.pricing.follow')}</b>
+            <Explain wide text={t('settings.pricing.follow.help')} />
+          </span>
+          <span
+            class="sync-meta small"
+            class:ok={!!priceCheck}
+            class:bad={!!priceStatus?.last_error && !priceCheck}
+            aria-live="polite"
+          >
             {#if priceCheck}{priceCheck}{:else if priceStatus?.last_error}{t('settings.pricing.checkFailed', { e: priceStatus.last_error })}{:else if priceStatus?.last_check_ms}{t('settings.pricing.checked', { t: fmtDuration(Date.now() - priceStatus.last_check_ms) })}{:else}{t('settings.pricing.never')}{/if}
-          </div>
+          </span>
         </div>
-        <div class="row">
-          <button class="btn small" onclick={checkPrices} disabled={checkingPrices}>{checkingPrices ? t('settings.pricing.checking') : t('settings.pricing.checkNow')}</button>
+        <div class="sync-actions">
+          <button class="btn ghost small" onclick={checkPrices} disabled={checkingPrices}>
+            <span class="ico" class:spinning={checkingPrices}><Icon name="refresh" size={13} /></span>
+            {checkingPrices ? t('settings.pricing.checking') : t('settings.pricing.checkNow')}
+          </button>
           <Toggle checked={s.price_updates} label={t('settings.pricing.follow')} onchange={(v) => saveSettings({ price_updates: v })} />
         </div>
       </div>
@@ -305,6 +316,72 @@
 {/if}
 
 <style>
+  .head-row {
+    margin-bottom: 8px;
+  }
+  .updated-pill {
+    padding: 3px 9px;
+    border-radius: 6px;
+    background: var(--surface-2);
+    border: 0.5px solid var(--hairline);
+    color: var(--ink-2);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .sync-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    margin: 12px 0 14px;
+    padding: 12px 0;
+    border-top: 0.5px solid var(--hairline);
+    border-bottom: 0.5px solid var(--hairline);
+    flex-wrap: wrap;
+  }
+  .sync-copy {
+    flex: 1 1 220px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .sync-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .sync-title b {
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--ink);
+  }
+  .sync-meta {
+    color: var(--ink-3);
+  }
+  .sync-meta.ok {
+    color: var(--good-ink);
+  }
+  .sync-meta.bad {
+    color: var(--bad-ink);
+  }
+  .sync-actions {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .ico {
+    display: inline-flex;
+  }
+  .spinning {
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
   .table-wrap {
     position: relative;
     overflow-x: auto;
@@ -347,7 +424,7 @@
     background: var(--surface-2);
   }
   .sub {
-    margin: 16px 0 6px;
+    margin: 22px 0 10px;
   }
   code {
     font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;

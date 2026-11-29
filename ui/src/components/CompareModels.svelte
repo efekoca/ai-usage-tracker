@@ -34,8 +34,9 @@
 
 <section class="card">
   <div class="head">
-    <h2>{t('compare.title')} <Explain text={t('compare.caveat')} /></h2>
+    <h2>{t('compare.title')}</h2>
     <AccuracyBadge kind="estimated" compact />
+    <Explain text={t('compare.caveat')} />
     <span class="spacer"></span>
     <span class="wide"><Segmented label={t('compare.title')} value={provider} onchange={(v) => (provider = v as typeof provider)} options={choices} /></span>
     <span class="narrow"><Select label={t('compare.title')} value={provider} minWidth={130} onchange={(v) => (provider = v as typeof provider)} options={choices} /></span>

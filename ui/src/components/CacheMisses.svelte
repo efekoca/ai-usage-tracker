@@ -421,9 +421,6 @@
     transform: rotate(90deg);
   }
   /* one rounded band across the row, the arrow inside it and not a box of its own */
-  .group {
-    cursor: pointer;
-  }
   .group td {
     transition: background var(--dur) var(--ease);
   }

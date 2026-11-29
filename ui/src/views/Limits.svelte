@@ -220,11 +220,27 @@
   {#if plansFailed}
     <div class="banner failed error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: plansFailed })}</div>
   {/if}
+
+  <div class="value"><PlanValue /></div>
+
+  {#if history?.advice.length}
+    <h2 class="section">{t('advice.title')}{' '}<span class="subtle small basis">{t('limits.advice.basis', { n: ADVICE_DAYS })}</span></h2>
+    <div class="advice">
+      {#each history.advice as a (a.provider + (a.account ?? ''))}
+        <PlanAdvice advice={a} {plans} />
+      {/each}
+    </div>
+  {/if}
+
   {#if plans}
+    {@const planDisclaimer = `${plans.notes[i18n.lang]} ${providers.map((p) => plans?.providers[p]?.shared_pool_note?.[i18n.lang] ?? '').filter(Boolean).join(' ')}`.trim()}
     <section class="card plans" id="limits-plans">
+      <div class="plans-head">
+        <h2>{t('limits.plan')} {#if planDisclaimer}<Explain wide text={planDisclaimer} />{/if}</h2>
+      </div>
       {#each providers as p (p)}
         <div class="plan-row">
-          <label for="plan-{p}"><b class="brandname"><BrandIcon provider={p} color={markTint(p)} />{plans.providers[p].label}</b>{' '}<span class="trail">{t('limits.plan')}</span></label>
+          <label for="plan-{p}"><b class="brandname"><BrandIcon provider={p} color={markTint(p)} />{plans.providers[p].label}</b></label>
           <Select
             id="plan-{p}"
             label={listText([plans.providers[p].label, t('limits.plan')])}
@@ -254,7 +270,6 @@
           {/if}
         </div>
       {/each}
-      <p class="subtle small">{plans.notes[i18n.lang]} {providers.map((p) => plans?.providers[p]?.shared_pool_note?.[i18n.lang] ?? '').filter(Boolean).join(' ')}</p>
     </section>
   {/if}
 
@@ -319,17 +334,6 @@
       {/each}
     </section>
   {/each}
-
-  <div class="value"><PlanValue /></div>
-
-  {#if history?.advice.length}
-    <h2 class="section">{t('advice.title')}{' '}<span class="subtle small basis">{t('limits.advice.basis', { n: ADVICE_DAYS })}</span></h2>
-    <div class="advice">
-      {#each history.advice as a (a.provider + (a.account ?? ''))}
-        <PlanAdvice advice={a} {plans} />
-      {/each}
-    </div>
-  {/if}
 
   <section class="card" id="limits-plans-budget">
     <h2>{t('settings.budget')}</h2>
@@ -443,15 +447,32 @@
   .plans {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 0;
     container: plans / inline-size;
+  }
+  .plans-head {
+    margin-bottom: 10px;
+  }
+  .plans-head h2 {
+    display: flex;
+    align-items: center;
+    gap: 6px;
   }
   /* name, plan list, then price and links; on a narrow window the extras move under the list */
   .plan-row {
     display: grid;
-    grid-template-columns: 196px 240px minmax(0, 1fr);
+    grid-template-columns: 164px 230px minmax(0, 1fr);
     align-items: center;
     gap: 8px 12px;
+    padding: 10px 0;
+    border-top: 0.5px solid var(--hairline);
+  }
+  .plan-row:first-of-type {
+    border-top: 0;
+    padding-top: 2px;
+  }
+  .plan-row:last-of-type {
+    padding-bottom: 2px;
   }
   .extra {
     display: flex;

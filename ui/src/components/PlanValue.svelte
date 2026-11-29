@@ -205,12 +205,12 @@
   <div class="card-head">
     <h2>{t('value.title')}</h2>
     <span class="pill scope">{t(cycles.some(Boolean) ? 'value.scope.cycle' : 'value.scope.rolling')}</span>
+    <AccuracyBadge kind="estimated" compact />
     <Explain>
       <p>{t('value.notSavings')}</p>
       <p>{t('value.lowerBound')}</p>
       {#if plans?.prices_verified_at}<p>{t('value.source', { d: fmtDate(plans.prices_verified_at) })}</p>{/if}
     </Explain>
-    <AccuracyBadge kind="estimated" compact />
     <span class="spacer"></span>
     <span class="subtle small">{t(lead)}</span>
   </div>

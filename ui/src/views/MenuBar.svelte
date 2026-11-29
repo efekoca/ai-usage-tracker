@@ -743,7 +743,6 @@
     padding-top: 8px;
   }
   .adv summary {
-    cursor: pointer;
     font-size: 12.5px;
     color: var(--ink-2);
   }

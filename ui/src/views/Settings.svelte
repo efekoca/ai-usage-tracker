@@ -127,7 +127,6 @@
     font: inherit;
     font-size: 13.5px;
     text-align: left;
-    cursor: pointer;
   }
   .sec-nav button:hover {
     background: var(--surface-hover);
@@ -162,7 +161,14 @@
     margin-bottom: 16px;
   }
   .pane :global(.group h2) {
-    margin-bottom: 6px;
+    margin-bottom: 12px;
+  }
+  .pane :global(.group .row > h2) {
+    margin-bottom: 0;
+  }
+  .pane :global(.group h2 + .prose) {
+    margin-top: -4px;
+    margin-bottom: 14px;
   }
   .pane :global(.item) {
     display: flex;
@@ -194,7 +200,7 @@
     border-bottom: 0;
   }
   .pane :global(.choices) {
-    margin: -2px 0 14px;
+    margin: 0 0 14px;
     background: var(--surface-2);
     border: 0.5px solid var(--hairline);
     border-radius: 12px;
@@ -232,10 +238,13 @@
   }
   .pane :global(.choices-title) {
     display: block;
-    margin: 2px 2px 6px;
-    font-size: 11.5px;
-    font-weight: 500;
-    color: var(--ink-3);
+    margin: 16px 2px 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-2);
+  }
+  .pane :global(.bundle > .item + .choices-title) {
+    margin-top: 8px;
   }
   .pane :global(.choice .label) {
     flex: 1;
@@ -246,7 +255,6 @@
     font-size: 13px;
   }
   .pane :global(.prose) {
-    max-width: 720px;
     margin: 6px 0 8px;
   }
   .pane :global(section[id]),

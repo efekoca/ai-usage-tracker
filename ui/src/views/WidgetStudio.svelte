@@ -484,7 +484,6 @@
     margin: -6px 0 12px;
   }
   .advanced summary {
-    cursor: pointer;
     font-size: 14px;
     font-weight: 600;
     color: var(--ink);

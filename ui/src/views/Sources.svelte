@@ -1,21 +1,27 @@
 <script lang="ts">
   import { open } from '@tauri-apps/plugin-dialog'
-  import { app, saveSettings, type SettingsPatch } from '../lib/store.svelte'
-  import { api, type ParserWarning, type SourceId, type SourceInfo } from '../lib/api'
+  import { app, markTint, saveSettings, type SettingsPatch } from '../lib/store.svelte'
+  import { api, type ParserWarning, type Provider, type SourceId, type SourceInfo } from '../lib/api'
   import { fmtDuration, t, warningText } from '../lib/i18n.svelte'
   import Toggle from '../components/Toggle.svelte'
   import Icon from '../components/Icon.svelte'
+  import BrandIcon from '../components/BrandIcon.svelte'
   import Explain from '../components/Explain.svelte'
   import CapturePanel from '../components/CapturePanel.svelte'
 
   let sources: SourceInfo[] = $state([])
   let warnings: ParserWarning[] = $state([])
   let now = $state(Date.now())
+  let extraOpen = $state(false)
+  let warnOpen = $state(false)
 
   let loadFailed = $state('')
   let failed = $state('')
 
   const extraCount = $derived((app.settings?.extra_paths.claude_config_dirs.length ?? 0) + (app.settings?.extra_paths.codex_homes.length ?? 0))
+  $effect(() => {
+    if (extraCount > 0) extraOpen = true
+  })
 
   let gen = 0
   async function load() {
@@ -82,19 +88,32 @@
       return { extra_paths: ep }
     })
   }
+
+  const brandOf = (id: SourceId): Provider | 'opencode' => {
+    if (id === 'claude_code' || id === 'cowork' || id === 'claude_desktop') return 'anthropic'
+    if (id === 'codex' || id === 'chatgpt_desktop') return 'openai'
+    if (id === 'antigravity') return 'google'
+    return 'opencode'
+  }
+  const colorOf = (id: SourceId) => {
+    const b = brandOf(id)
+    return b === 'opencode' ? null : markTint(b)
+  }
+  const statusKind = (s: SourceInfo) => (s.cloud_only ? 'cloud' : s.found && s.supported ? 'ok' : 'off')
+  const statusLabel = (s: SourceInfo) => (s.cloud_only ? t('source.cloud') : s.found ? (s.supported ? t('source.found') : t('source.unsupported')) : t('source.notFound'))
 </script>
 
 <header class="bar">
   <h1>{t('sources.title')}</h1>
   <span class="spacer"></span>
   {#if app.scan?.running}
-    <span class="muted small">{t('sources.scanning', { done: app.scan.done, total: app.scan.total })}</span>
+    <span class="scan-pill">{t('sources.scanning', { done: app.scan.done, total: app.scan.total })}</span>
   {:else if app.scan?.last_scan_ms}
-    <span class="muted small">{t('sources.lastScan', { t: fmtDuration(now - app.scan.last_scan_ms) })}</span>
+    <span class="scan-pill">{t('sources.lastScan', { t: fmtDuration(now - app.scan.last_scan_ms) })}</span>
   {/if}
   <button class="btn" onclick={rescan} disabled={app.scan?.running}><Icon name="refresh" size={15} />{t('sources.rescan')}</button>
 </header>
-<p class="subtle small help icon-text"><Icon name="lock" size={13} /> {t('sources.help')}</p>
+<p class="subtle small help">{t('sources.help')}</p>
 {#if failed || loadFailed}
   <div class="banner failed error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: failed || loadFailed })}</div>
 {/if}
@@ -103,187 +122,232 @@
   <div class="card-head">
     <h2>{t('sources.logs')} <Explain text={t('sources.retention')} /></h2>
   </div>
-  {#each sources as s (s.id)}
-    <div class="list-row src">
-      <div class="state" class:found={s.found && !s.cloud_only} aria-hidden="true"><Icon name={s.cloud_only ? 'info' : s.found ? 'check' : 'close'} size={14} /></div>
-      <div class="body">
-        <div class="title">
-          <b>{t(`source.${s.id}`)}</b>
-          <span class="tag">{s.cloud_only ? t('source.cloud') : s.found ? (s.supported ? t('source.found') : t('source.unsupported')) : t('source.notFound')}</span>
-          {#if s.file_count}<span class="subtle small">{t('source.files', { n: s.file_count })}</span>{/if}
-        </div>
-        <details class="src-details">
-          <summary>{t('sources.details')}</summary>
-          <div class="details-body">
-            <p class="subtle small">{t(s.cloud_only ? `source.desc.${s.id}.cloud` : `source.desc.${s.id}`)}</p>
-            {#each s.roots as r (r)}<div class="path small">{r}</div>{/each}
+  <div class="rows">
+    {#each sources as s (s.id)}
+      <div class="src-row" class:dim={!s.enabled && s.supported}>
+        <span class="tile" aria-hidden="true">
+          <BrandIcon provider={brandOf(s.id)} size={17} color={colorOf(s.id)} always />
+        </span>
+        <div class="body">
+          <div class="title">
+            <b>{t(`source.${s.id}`)}</b>
+            <span class="badge {statusKind(s)}">{statusLabel(s)}</span>
+            {#if s.file_count}<span class="meta-pill">{t('source.files', { n: s.file_count })}</span>{/if}
+            <Explain wide label={t('sources.details')}>
+              <p>{t(s.cloud_only ? `source.desc.${s.id}.cloud` : `source.desc.${s.id}`)}</p>
+              {#if s.roots.length}
+                <div class="pop-paths">
+                  {#each s.roots as r (r)}<code class="pop-path">{r}</code>{/each}
+                </div>
+              {/if}
+            </Explain>
           </div>
-        </details>
+          <div class="sub small subtle">
+            {#if s.roots.length}
+              <span class="path" title={s.roots.join(', ')}>{s.roots[0]}{#if s.roots.length > 1}{' '}+{s.roots.length - 1}{/if}</span>
+            {:else}
+              <span>{t(s.cloud_only ? `source.desc.${s.id}.cloud` : `source.desc.${s.id}`)}</span>
+            {/if}
+          </div>
+        </div>
+        {#if s.supported}
+          <Toggle checked={s.enabled} label={t(`source.${s.id}`)} onchange={(v) => setEnabled(s.id, v)} />
+        {/if}
       </div>
-      {#if s.supported}
-        <Toggle checked={s.enabled} label={t(`source.${s.id}`)} onchange={(v) => setEnabled(s.id, v)} />
-      {/if}
-    </div>
-  {/each}
+    {/each}
+  </div>
 </section>
 
-<details class="card group extra-card" open={extraCount > 0}>
-  <summary>
-    <h2>{t('sources.extra')}</h2>
-    {#if extraCount > 0}<span class="tag">{t('sources.extra.count', { n: extraCount })}</span>{/if}
-  </summary>
-  {#each [['claude', t('sources.extra.claude'), app.settings?.extra_paths.claude_config_dirs ?? []], ['codex', t('sources.extra.codex'), app.settings?.extra_paths.codex_homes ?? []]] as [kind, label, dirs] (kind)}
-    <div class="extra">
-      <div class="row">
-        <span class="muted">{label}</span>
-        <span class="spacer"></span>
-        <button class="btn" onclick={() => addFolder(kind as 'claude' | 'codex')}><Icon name="plus" size={14} />{t('sources.addFolder')}</button>
-      </div>
-      {#each dirs as d (d)}
-        <div class="list-row">
-          <Icon name="folder" size={15} /><span class="path">{d}</span><span class="spacer"></span>
-          <button class="btn ghost" aria-label="{t('common.remove')}: {d}" onclick={() => removeFolder(kind as 'claude' | 'codex', d as string)}><Icon name="trash" size={15} /></button>
+<CapturePanel />
+
+<section class="card fold-card extra-card">
+  <button type="button" class="fold-head" aria-expanded={extraOpen} onclick={() => (extraOpen = !extraOpen)}>
+    <span class="tile small-tile" aria-hidden="true"><Icon name="folder" size={16} /></span>
+    <span class="fold-title">
+      <h2>{t('sources.extra')}</h2>
+      {#if extraCount > 0}<span class="meta-pill">{t('sources.extra.count', { n: extraCount })}</span>{/if}
+    </span>
+    <span class="chev" class:up={extraOpen}><Icon name="chevron" size={13} /></span>
+  </button>
+  {#if extraOpen}
+    <div class="fold-body">
+      {#each [['claude', t('sources.extra.claude'), app.settings?.extra_paths.claude_config_dirs ?? []], ['codex', t('sources.extra.codex'), app.settings?.extra_paths.codex_homes ?? []]] as [kind, label, dirs] (kind)}
+        <div class="extra-group">
+          <div class="extra-head">
+            <span class="small subtle">{label}</span>
+            <button class="btn small" onclick={() => addFolder(kind as 'claude' | 'codex')}><Icon name="plus" size={13} />{t('sources.addFolder')}</button>
+          </div>
+          {#if (dirs as string[]).length}
+            <div class="extra-list">
+              {#each dirs as d (d)}
+                <div class="extra-row">
+                  <Icon name="folder" size={14} />
+                  <span class="path">{d}</span>
+                  <span class="spacer"></span>
+                  <button class="btn ghost small icon-btn" aria-label="{t('common.remove')}: {d}" onclick={() => removeFolder(kind as 'claude' | 'codex', d as string)}><Icon name="trash" size={14} /></button>
+                </div>
+              {/each}
+            </div>
+          {/if}
         </div>
       {/each}
     </div>
-  {/each}
-</details>
+  {/if}
+</section>
 
 {#if warnings.length}
-  <details class="card group warn-card">
-    <summary>
-      <h2><Icon name="warning" size={16} /> {t('sources.warnings')}</h2>
-      <span class="tag">{warnings.length}</span>
-    </summary>
-    <p class="subtle small help warn-help">{t('sources.warnings.help')}</p>
-    {#each warnings.slice(0, 20) as w, i (i)}
-      <div class="list-row warn">
-        <span class="path small">{w.path}</span>
-        <span class="spacer"></span>
-        <span class="subtle small">{warningText(w.last)} ({w.count})</span>
+  <section class="card fold-card warn-card">
+    <button type="button" class="fold-head" aria-expanded={warnOpen} onclick={() => (warnOpen = !warnOpen)}>
+      <span class="tile small-tile warn-tile" aria-hidden="true"><Icon name="warning" size={16} /></span>
+      <span class="fold-title">
+        <h2>{t('sources.warnings')}</h2>
+        <span class="badge warn">{warnings.length}</span>
+      </span>
+      <span class="chev" class:up={warnOpen}><Icon name="chevron" size={13} /></span>
+    </button>
+    {#if warnOpen}
+      <div class="fold-body">
+        <p class="subtle small warn-help">{t('sources.warnings.help')}</p>
+        <div class="extra-list">
+          {#each warnings.slice(0, 20) as w, i (i)}
+            <div class="extra-row warn-row">
+              <span class="path">{w.path}</span>
+              <span class="spacer"></span>
+              <span class="subtle small">{warningText(w.last)} ({w.count})</span>
+            </div>
+          {/each}
+        </div>
       </div>
-    {/each}
-  </details>
+    {/if}
+  </section>
 {/if}
-
-<CapturePanel />
 
 <style>
   .bar {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
     padding: 16px 0 8px;
   }
   .spacer {
     flex: 1;
   }
+  .scan-pill {
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 0.5px solid var(--hairline);
+    color: var(--ink-3);
+    font-size: 12px;
+    white-space: nowrap;
+  }
   .help {
-    display: flex;
-    gap: 6px;
-    margin-bottom: 14px;
-    max-width: 760px;
+    margin: 0 0 16px;
   }
   section,
-  .group,
   .failed {
     margin-bottom: 16px;
   }
   .list-card {
-    padding: 14px 20px 6px;
+    padding: 18px 20px 8px;
   }
   .card-head {
-    margin-bottom: 4px;
+    margin-bottom: 8px;
   }
-  .src {
-    align-items: flex-start;
-    padding: 11px 0;
+  .card-head h2 {
+    display: flex;
+    align-items: center;
+    gap: 6px;
   }
-  .state {
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
+  .rows {
+    display: flex;
+    flex-direction: column;
+  }
+  .src-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 13px 0;
+    border-top: 0.5px solid var(--hairline);
+  }
+  .src-row:first-child {
+    border-top: 0;
+  }
+  .tile {
+    flex: none;
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
     display: grid;
     place-items: center;
-    background: var(--surface-hover);
-    color: var(--ink-3);
-    margin-top: 1px;
+    background: var(--surface-2);
+    border: 0.5px solid var(--hairline);
+    color: var(--ink);
   }
-  .state.found {
-    color: var(--good-ink);
+  .src-row.dim .tile {
+    color: var(--ink-3);
+  }
+  .small-tile {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    color: var(--ink-2);
+  }
+  .warn-tile {
+    color: var(--serious);
   }
   .body {
     flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 4px;
-    min-width: 0;
   }
   .title {
     display: flex;
-    gap: 8px;
-    align-items: baseline;
+    align-items: center;
+    gap: 7px;
     flex-wrap: wrap;
   }
-  .tag {
-    font-size: 11.5px;
-    color: var(--ink-2);
-    background: var(--surface-hover);
-    padding: 1px 7px;
-    border-radius: 6px;
+  .title b {
+    font-size: 14px;
+    font-weight: 600;
   }
-  .src-details summary {
-    cursor: pointer;
-    font-size: 12px;
-    color: var(--ink-3);
-    user-select: none;
-    list-style: none;
+  .badge {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-  }
-  .src-details summary::-webkit-details-marker {
-    display: none;
-  }
-  .src-details summary::before {
-    content: '▸';
-    font-size: 10px;
-    transition: transform var(--dur) var(--ease);
-  }
-  .src-details[open] summary::before {
-    transform: rotate(90deg);
-  }
-  .src-details summary:hover {
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    font-weight: 500;
+    background: var(--surface-2);
     color: var(--ink-2);
   }
-  .details-body {
-    margin-top: 6px;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
+  .badge.ok {
+    background: color-mix(in srgb, var(--good-ink) 14%, transparent);
+    color: var(--good-ink);
   }
-  .group summary {
-    cursor: pointer;
-    list-style: none;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    user-select: none;
+  .badge.warn {
+    background: color-mix(in srgb, var(--serious) 16%, transparent);
+    color: var(--serious);
   }
-  .group summary::-webkit-details-marker {
-    display: none;
-  }
-  .group summary::after {
-    content: '▸';
-    margin-left: auto;
+  .badge.off {
     color: var(--ink-3);
-    transition: transform var(--dur) var(--ease);
   }
-  .group[open] summary::after {
-    transform: rotate(90deg);
+  .meta-pill {
+    padding: 1px 7px;
+    border-radius: 6px;
+    background: var(--surface-hover);
+    color: var(--ink-3);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
   }
-  .warn-help {
-    margin-top: 10px;
+  .sub {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .path {
     font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
@@ -294,12 +358,108 @@
     white-space: nowrap;
     min-width: 0;
   }
-  .extra {
-    margin-top: 12px;
+  .pop-paths {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 8px;
   }
-  h2 {
+  .pop-path {
+    display: block;
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: var(--surface-2);
+    color: var(--ink-2);
+    font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+    font-size: 11px;
+    word-break: break-all;
+  }
+  .fold-card {
+    padding: 0;
+    overflow: hidden;
+  }
+  .fold-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    padding: 14px 18px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    transition: background var(--dur) var(--ease);
+  }
+  .fold-head:hover {
+    background: var(--surface-hover);
+  }
+  .fold-title {
+    flex: 1;
     display: flex;
     align-items: center;
     gap: 8px;
+    min-width: 0;
+  }
+  .fold-title h2 {
+    margin: 0;
+    font-size: 14.5px;
+  }
+  .chev {
+    display: inline-flex;
+    color: var(--ink-3);
+    transform: rotate(90deg);
+    transition: transform var(--dur) var(--ease);
+  }
+  .chev.up {
+    transform: rotate(-90deg);
+  }
+  .fold-body {
+    padding: 0 18px 16px;
+    border-top: 0.5px solid var(--hairline);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .extra-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 12px;
+  }
+  .extra-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .extra-list {
+    border-radius: 10px;
+    background: var(--surface-2);
+    border: 0.5px solid var(--hairline);
+    overflow: hidden;
+  }
+  .extra-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    border-top: 0.5px solid var(--hairline);
+    color: var(--ink-2);
+  }
+  .extra-row:first-child {
+    border-top: 0;
+  }
+  .warn-row {
+    flex-wrap: wrap;
+  }
+  .warn-help {
+    margin: 12px 0 0;
+  }
+  .icon-btn {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    justify-content: center;
   }
 </style>

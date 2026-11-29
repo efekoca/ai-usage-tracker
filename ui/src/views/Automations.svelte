@@ -41,6 +41,5 @@
   }
   .help {
     margin: 0 0 18px;
-    max-width: 720px;
   }
 </style>

@@ -416,11 +416,11 @@
     padding: 0;
     font: inherit;
     color: inherit;
-    cursor: pointer;
     text-align: left;
+    transition: color var(--dur) var(--ease);
   }
   .link:hover:not(:disabled) {
-    text-decoration: underline;
+    color: var(--accent);
   }
   .link:disabled {
     cursor: default;

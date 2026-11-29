@@ -342,9 +342,6 @@
   .chev.down {
     transform: rotate(90deg);
   }
-  tr.toggles {
-    cursor: pointer;
-  }
   tr.open td,
   tr.open th {
     border-bottom-color: transparent;

@@ -466,7 +466,6 @@
     font: inherit;
     color: inherit;
     text-align: inherit;
-    cursor: pointer;
   }
   .sort:hover {
     color: var(--ink);

@@ -252,7 +252,6 @@
     font-size: 13px;
     text-align: left;
     white-space: nowrap;
-    cursor: pointer;
   }
   .menu button:hover,
   .menu button:focus-visible {

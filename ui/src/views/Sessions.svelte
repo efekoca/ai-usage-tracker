@@ -392,9 +392,6 @@
     margin-right: 4px;
     white-space: nowrap;
   }
-  tr.toggles {
-    cursor: pointer;
-  }
   tr.open td {
     border-bottom-color: transparent;
   }

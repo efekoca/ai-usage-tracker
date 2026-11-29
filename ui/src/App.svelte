@@ -61,8 +61,9 @@
 
   const nav = NAV
   const withToolbar: View[] = ['overview', 'usage', 'efficiency', 'sessions']
-  // Before and after compares its own date ranges instead of the shared toolbar period
-  const showToolbar = $derived(withToolbar.includes(app.view) && !(app.view === 'efficiency' && app.efficiencyTab === 'experiments'))
+  const showToolbar = $derived(withToolbar.includes(app.view))
+  // Before and after compares its own date ranges, so the shared period and filter controls hide while keeping the header aligned
+  const toolbarControls = $derived(!(app.view === 'efficiency' && app.efficiencyTab === 'experiments'))
 
   // dismissed for this run only (not persisted)
   let updateDismissed = $state('')
@@ -156,7 +157,7 @@
     </nav>
     <main class="content">
       {#if showToolbar}
-        <Toolbar />
+        <Toolbar controls={toolbarControls} />
       {/if}
       {#if back.view && back.view !== app.view}
         <div class="back">

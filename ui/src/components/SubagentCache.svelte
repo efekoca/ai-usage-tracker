@@ -218,7 +218,7 @@
     border-top: 0.5px solid var(--hairline);
   }
   .more summary {
-    cursor: pointer;
+    cursor: default;
     font-size: 13px;
     font-weight: 500;
     color: var(--ink-2);

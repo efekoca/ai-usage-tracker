@@ -74,7 +74,7 @@
 <section class="card group" id="settings-about">
   <h2>{t('settings.about.section')}</h2>
   <div class="item">
-    <span class="spaced"><span>{t('app.name')}</span> <span>{t('settings.version', { v: app.info?.version ?? '' })}</span></span>
+    <span>{t('settings.version', { v: app.info?.version ?? '' })}</span>
     <button class="btn" onclick={() => api.quit()}><Icon name="power" size={15} />{t('settings.quit')}</button>
   </div>
 </section>
