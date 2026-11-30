@@ -41,48 +41,50 @@
     {#if data.rows.length === 0}
       <p class="muted pad empty">{t('branches.empty')}</p>
     {:else}
-      <table>
-        <thead>
-          <tr>
-            <th scope="col">{t('branches.col.project')}</th>
-            <th scope="col">{t('branches.col.branch')}</th>
-            <th scope="col" class="opt">{t('branches.col.tools')}</th>
-            <th scope="col" class="num">{t('branches.col.sessions')}</th>
-            <th scope="col" class="num">{t('branches.col.requests')}</th>
-            <th scope="col" class="num">{t('metric.tokens')}</th>
-            <th scope="col" class="num">{t('metric.cost')}</th>
-            <th scope="col" class="num">{t('breakdown.share')}</th>
-            <th scope="col" class="num">{t('branches.col.last')}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each visible as r, i ((r.project_id ?? -1) + ':' + (r.branch ?? (r.branch_hidden ? `#${i}` : '')))}
+      <div class="scroll">
+        <table>
+          <thead>
             <tr>
-              <th scope="row">
-                {#if r.project_id !== null}
-                  <button class="link" onclick={() => focus(r.project_id)} title={t('branches.filter')}><Icon name="folder" size={14} /><span class="clip" title={project(r)}>{project(r)}</span></button>
-                {:else}
-                  <span class="muted clip" title={project(r)}>{project(r)}</span>
-                {/if}
-              </th>
-              <td>
-                {#if r.branch}<code class="clip" title={r.branch}>{r.branch}</code>{:else if r.branch_hidden}<span class="subtle">{t('branches.hidden')}</span>{:else}<span class="subtle" title={t('branches.noneHelp')}>{t('branches.none')}</span>{/if}
-              </td>
-              <td class="opt">
-                <span class="tools" aria-label={r.tools.map(toolLabel).join(', ')}>{#each r.tools as tool (tool)}<i class="dot" style="background:{toolColor[tool]}" title={toolLabel(tool)}></i>{/each}</span>
-              </td>
-              <td class="num">{fmtInt(r.sessions)}</td>
-              <td class="num">{fmtInt(r.totals.events)}</td>
-              <td class="num">{fmtCompact(r.totals.total_tokens)}</td>
-              <td class="num">
-                {#if r.totals.unpriced_events === r.totals.events}<span class="subtle" title={t('overview.unpricedAction')}>—</span>{:else}{fmtMoney(r.totals.cost_usd)}{/if}
-              </td>
-              <td class="num"><BarValue pct={(r.totals.cost_usd / total) * 100} text={fmtPct((r.totals.cost_usd / total) * 100, 1)} /></td>
-              <td class="num subtle">{fmtDateTime(r.last_ms)}</td>
+              <th scope="col">{t('branches.col.project')}</th>
+              <th scope="col">{t('branches.col.branch')}</th>
+              <th scope="col" class="opt">{t('branches.col.tools')}</th>
+              <th scope="col" class="num">{t('branches.col.sessions')}</th>
+              <th scope="col" class="num">{t('branches.col.requests')}</th>
+              <th scope="col" class="num">{t('metric.tokens')}</th>
+              <th scope="col" class="num">{t('metric.cost')}</th>
+              <th scope="col" class="num">{t('breakdown.share')}</th>
+              <th scope="col" class="num">{t('branches.col.last')}</th>
             </tr>
-          {/each}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {#each visible as r, i ((r.project_id ?? -1) + ':' + (r.branch ?? (r.branch_hidden ? `#${i}` : '')))}
+              <tr>
+                <th scope="row">
+                  {#if r.project_id !== null}
+                    <button class="link" onclick={() => focus(r.project_id)} title={t('branches.filter')}><Icon name="folder" size={14} /><span class="clip" title={project(r)}>{project(r)}</span></button>
+                  {:else}
+                    <span class="muted clip" title={project(r)}>{project(r)}</span>
+                  {/if}
+                </th>
+                <td>
+                  {#if r.branch}<code class="clip" title={r.branch}>{r.branch}</code>{:else if r.branch_hidden}<span class="subtle">{t('branches.hidden')}</span>{:else}<span class="subtle" title={t('branches.noneHelp')}>{t('branches.none')}</span>{/if}
+                </td>
+                <td class="opt">
+                  <span class="tools" aria-label={r.tools.map(toolLabel).join(', ')}>{#each r.tools as tool (tool)}<i class="dot" style="background:{toolColor[tool]}" title={toolLabel(tool)}></i>{/each}</span>
+                </td>
+                <td class="num">{fmtInt(r.sessions)}</td>
+                <td class="num">{fmtInt(r.totals.events)}</td>
+                <td class="num">{fmtCompact(r.totals.total_tokens)}</td>
+                <td class="num">
+                  {#if r.totals.unpriced_events === r.totals.events}<span class="subtle" title={t('overview.unpricedAction')}>—</span>{:else}{fmtMoney(r.totals.cost_usd)}{/if}
+                </td>
+                <td class="num"><BarValue pct={(r.totals.cost_usd / total) * 100} text={fmtPct((r.totals.cost_usd / total) * 100, 1)} /></td>
+                <td class="num subtle">{fmtDateTime(r.last_ms)}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
       {#if data.rows.length > 20}
         <div class="pad foot"><button class="btn ghost small" onclick={() => (showAll = !showAll)}>{showAll ? t('tools.showLess') : t('tools.showAll', { n: data.rows.length })}</button></div>
       {/if}
@@ -95,8 +97,11 @@
 <style>
   .table-card {
     padding: 6px 0;
-    overflow-x: auto;
     margin-top: 16px;
+  }
+  /* only the table scrolls sideways; the card's heading and its controls stay put */
+  .scroll {
+    overflow-x: auto;
   }
   /* the same inset as the project list above */
   .pad {

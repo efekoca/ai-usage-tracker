@@ -15,6 +15,8 @@
     sum = true,
     xLabel = (d: string) => fmtDate(d, 'short'),
     tipLabel = (d: string) => fmtDate(d, 'long'),
+    legend = true,
+    frame = undefined,
   }: {
     dates: string[]
     values: Record<string, number>[]
@@ -26,13 +28,17 @@
     sum?: boolean
     xLabel?: (d: string) => string
     tipLabel?: (d: string) => string
+    /** false when the page shows the series' names itself */
+    legend?: boolean
+    /** the plot's top and bottom margins, to line up with a chart beside it */
+    frame?: { top: number; bottom: number }
   } = $props()
 
   let width = $state(600)
   let hover: number | null = $state(null)
   // the data can shrink under a resting pointer
   const hi = $derived(hover !== null && hover < dates.length && hover < values.length ? hover : null)
-  const m = { top: 12, right: 12, bottom: 26, left: 52 }
+  const m = $derived({ top: frame?.top ?? 12, right: 12, bottom: frame?.bottom ?? 26, left: 52 })
   const iw = $derived(Math.max(10, width - m.left - m.right))
   const ih = $derived(height - m.top - m.bottom)
 
@@ -73,7 +79,7 @@
 </script>
 
 <div class="wrap" bind:clientWidth={width}>
-  {#if series.length > 1}
+  {#if legend && series.length > 1}
     <div class="legend" aria-hidden="true">
       {#each series as s (s.key)}
         <span><i style="background:{s.color}"></i>{s.label}</span>

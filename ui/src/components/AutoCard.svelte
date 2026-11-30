@@ -54,13 +54,15 @@
     <span class="tile" aria-hidden="true">{@render icon()}</span>
     <div class="what">
       <div class="line">
-        <h2>{title}</h2>
+        <div class="with-help">
+          <h2>{title}</h2>
+          {#if about}
+            <Explain wide label={aboutLabel || t('limits.resume.how')}>
+              {@render about()}
+            </Explain>
+          {/if}
+        </div>
         {#if tag}<span class="tag">{tag}</span>{/if}
-        {#if about}
-          <Explain wide label={aboutLabel || t('limits.resume.how')}>
-            {@render about()}
-          </Explain>
-        {/if}
       </div>
       <p class="subtle small">{help}</p>
     </div>

@@ -160,7 +160,7 @@ describe('the handoff note', () => {
   it('turns Codex on by itself after asking about Codex alone, and says when Codex has not run the hook yet', async () => {
     app.settings = { limit_handoff: true, codex_handoff: false } as unknown as Settings
     const target = await render(info({ codex_installed: false, codex_seen: false }))
-    expect(target.querySelector('.tools')?.textContent).toContain('Off')
+    expect(target.querySelector('.tools [aria-label="Codex"]')?.getAttribute('aria-checked')).toBe('false')
     button(target, 'Codex').focus()
     button(target, 'Codex').click()
     flushSync()

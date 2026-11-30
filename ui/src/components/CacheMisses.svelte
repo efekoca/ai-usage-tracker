@@ -395,7 +395,7 @@
   }
   .projects th:last-child,
   .projects td:last-child {
-    padding-right: 0;
+    padding-right: 12px;
   }
   .projects th.num,
   .projects td.num {
@@ -424,14 +424,31 @@
   .group td {
     transition: background var(--dur) var(--ease);
   }
-  .group:hover td {
+  .group:not(.open):hover td {
     background: var(--surface-hover);
   }
-  .group:hover td:first-child {
+  .group:not(.open):hover td:first-child {
     border-radius: 8px 0 0 8px;
   }
-  .group:hover td:last-child {
+  .group:not(.open):hover td:last-child {
     border-radius: 0 8px 8px 0;
+  }
+  /* an open project and its events share one band, rounded only at its outer corners */
+  tr.open td,
+  .detail > td {
+    background: var(--surface-hover);
+  }
+  tr.open td:first-child {
+    border-radius: 10px 0 0 0;
+  }
+  tr.open td:last-child {
+    border-radius: 0 10px 0 0;
+  }
+  .detail > td:first-child {
+    border-radius: 0 0 0 10px;
+  }
+  .detail > td:last-child {
+    border-radius: 0 0 10px 0;
   }
   .group .icon:hover {
     background: transparent;
@@ -486,22 +503,22 @@
   }
   .detail > td {
     padding-top: 0;
-    padding-bottom: 14px;
+    padding-bottom: 8px;
   }
   .events {
     list-style: none;
     margin: 0;
-    padding: 4px 0;
-    border: 0.5px solid var(--hairline);
-    border-radius: 10px;
-    background: var(--surface-hover);
+    padding: 0;
+  }
+  .events li:first-child {
+    border-top: 0.5px solid var(--hairline);
   }
   .events li {
     display: grid;
     grid-template-columns: 8px 112px minmax(0, 1.1fr) minmax(0, 1.3fr) 64px 26px;
     align-items: center;
     gap: 12px;
-    padding: 6px 8px 6px 14px;
+    padding: 7px 0;
     font-size: 12.5px;
   }
   .events li + li {

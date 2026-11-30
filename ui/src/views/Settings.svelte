@@ -197,6 +197,9 @@
   .pane :global(.bundle) {
     border-bottom: 0.5px solid var(--hairline);
   }
+  .pane :global(.bundle:last-child) {
+    border-bottom: 0;
+  }
   .pane :global(.bundle > .item) {
     border-bottom: 0;
   }

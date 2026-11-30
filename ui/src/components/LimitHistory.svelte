@@ -230,44 +230,46 @@
     {#if rows.length === 0}
       <p class="muted pad empty">{t('history.none')}</p>
     {:else}
-      <table>
-        <thead>
-          <tr>
-            {#if series.length > 1 || accountsShown}<th scope="col">{t('history.col.provider')}</th>{/if}
-            <th scope="col"><button class="sort" onclick={() => sortBy('start')}>{t('history.col.start')}{sortKey === 'start' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
-            <th scope="col">{t('history.col.end')}</th>
-            <th scope="col" class="num"><button class="sort" onclick={() => sortBy('peak')}>{t('history.col.peak')}{sortKey === 'peak' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
-            <th scope="col">{t('history.col.status')}</th>
-            <th scope="col" class="num"><button class="sort" onclick={() => sortBy('toFull')}>{t('history.col.toFull')}{sortKey === 'toFull' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
-            <th scope="col" class="num">{t('history.col.fullFor')}</th>
-            <th scope="col" class="num" title={t('history.localHelp')}><button class="sort" onclick={() => sortBy('local')}>{t('history.col.local')}{sortKey === 'local' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
-            <th scope="col" class="num opt">{t('history.col.readings')}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each visible as w (keyOf(w, w))}
-            {@const st = stateOf(w)}
+      <div class="scroll">
+        <table>
+          <thead>
             <tr>
-              {#if series.length > 1 || accountsShown}<td><span class="brandname"><BrandIcon provider={w.provider} size={13} color={markTint(w.provider)} />{nameOf(w)}</span></td>{/if}
-              <td>{fmtDateTime(startOf(w))}</td>
-              <td>
-                {fmtDateTime(w.end_ms ?? w.resets_at_ms ?? w.last_ms)}
-                {#if early(w)}<span class="subtle small trail">{t('history.state.early')}</span>{/if}
-              </td>
-              <td class="num">
-                <BarValue pct={w.peak_pct} tone={w.full ? 'critical' : 'series'} text="{w.complete || w.full || w.in_progress ? '' : '≥ '}{fmtPct(w.peak_pct)}" />
-              </td>
-              <td><span class="state {st}"><i></i>{t(`history.state.${st}`)}</span></td>
-              <td class="num">{toFull(w) === null ? '—' : fmtDuration(toFull(w)!)}</td>
-              <td class="num">{w.full_minutes ? fmtDuration(w.full_minutes * 60000) : '—'}</td>
-              <td class="num">
-                {#if w.local.requests === 0}—{:else}{fmtCompact(w.local.tokens)} <span class="subtle trail">{fmtMoney(w.local.cost_usd)}</span>{/if}
-              </td>
-              <td class="num opt">{fmtInt(w.readings)}</td>
+              {#if series.length > 1 || accountsShown}<th scope="col">{t('history.col.provider')}</th>{/if}
+              <th scope="col"><button class="sort" onclick={() => sortBy('start')}>{t('history.col.start')}{sortKey === 'start' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
+              <th scope="col">{t('history.col.end')}</th>
+              <th scope="col" class="num"><button class="sort" onclick={() => sortBy('peak')}>{t('history.col.peak')}{sortKey === 'peak' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
+              <th scope="col">{t('history.col.status')}</th>
+              <th scope="col" class="num"><button class="sort" onclick={() => sortBy('toFull')}>{t('history.col.toFull')}{sortKey === 'toFull' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
+              <th scope="col" class="num">{t('history.col.fullFor')}</th>
+              <th scope="col" class="num" title={t('history.localHelp')}><button class="sort" onclick={() => sortBy('local')}>{t('history.col.local')}{sortKey === 'local' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
+              <th scope="col" class="num opt">{t('history.col.readings')}</th>
             </tr>
-          {/each}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {#each visible as w (keyOf(w, w))}
+              {@const st = stateOf(w)}
+              <tr>
+                {#if series.length > 1 || accountsShown}<td><span class="brandname"><BrandIcon provider={w.provider} size={13} color={markTint(w.provider)} />{nameOf(w)}</span></td>{/if}
+                <td>{fmtDateTime(startOf(w))}</td>
+                <td>
+                  {fmtDateTime(w.end_ms ?? w.resets_at_ms ?? w.last_ms)}
+                  {#if early(w)}<span class="subtle small trail">{t('history.state.early')}</span>{/if}
+                </td>
+                <td class="num">
+                  <BarValue pct={w.peak_pct} tone={w.full ? 'critical' : 'series'} text="{w.complete || w.full || w.in_progress ? '' : '≥ '}{fmtPct(w.peak_pct)}" />
+                </td>
+                <td><span class="state {st}"><i></i>{t(`history.state.${st}`)}</span></td>
+                <td class="num">{toFull(w) === null ? '—' : fmtDuration(toFull(w)!)}</td>
+                <td class="num">{w.full_minutes ? fmtDuration(w.full_minutes * 60000) : '—'}</td>
+                <td class="num">
+                  {#if w.local.requests === 0}—{:else}{fmtCompact(w.local.tokens)} <span class="subtle trail">{fmtMoney(w.local.cost_usd)}</span>{/if}
+                </td>
+                <td class="num opt">{fmtInt(w.readings)}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
       {#if rows.length > 30}
         <div class="pad foot"><button class="btn ghost small" onclick={() => (showAll = !showAll)}>{showAll ? t('tools.showLess') : t('tools.showAll', { n: rows.length })}</button></div>
       {/if}
@@ -471,6 +473,9 @@
   }
   .table-card {
     padding: 6px 0;
+  }
+  /* only the table scrolls sideways; the card's heading and its controls stay put */
+  .scroll {
     overflow-x: auto;
   }
   .pad {
@@ -487,16 +492,16 @@
   }
   th,
   td {
-    padding: 7px 12px;
+    padding: 7px 10px;
     text-align: left;
     border-bottom: 0.5px solid var(--hairline);
     white-space: nowrap;
   }
+  /* one line per heading; the table scrolls sideways when the card is narrow */
   thead th {
     color: var(--ink-2);
     font-weight: 500;
     font-size: 12px;
-    white-space: normal;
     vertical-align: bottom;
   }
   /* the first and last cells line up with the card's heading */

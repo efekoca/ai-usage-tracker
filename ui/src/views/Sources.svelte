@@ -130,23 +130,26 @@
         </span>
         <div class="body">
           <div class="title">
-            <b>{t(`source.${s.id}`)}</b>
-            <span class="badge {statusKind(s)}">{statusLabel(s)}</span>
-            {#if s.file_count}<span class="meta-pill">{t('source.files', { n: s.file_count })}</span>{/if}
-            <Explain wide label={t('sources.details')}>
-              <p>{t(s.cloud_only ? `source.desc.${s.id}.cloud` : `source.desc.${s.id}`)}</p>
-              {#if s.roots.length}
-                <div class="pop-paths">
-                  {#each s.roots as r (r)}<code class="pop-path">{r}</code>{/each}
-                </div>
-              {/if}
-            </Explain>
+            <span class="with-help">
+              <b>{t(`source.${s.id}`)}</b>
+              <Explain wide label={t('sources.details')}>
+                <p>{t(s.cloud_only ? `source.desc.${s.id}.cloud` : `source.desc.${s.id}`)}</p>
+                {#if s.roots.length}
+                  <div class="pop-paths">
+                    {#each s.roots as r (r)}<code class="pop-path">{r}</code>{/each}
+                  </div>
+                {/if}
+              </Explain>
+            </span>
           </div>
-          <div class="sub small subtle">
+          <!-- the same two lines on every row: the name, then its state, its files and where they are -->
+          <div class="meta">
+            <span class="badge {statusKind(s)}">{statusLabel(s)}</span>
+            {#if s.file_count}<span class="count">{t('source.files', { n: s.file_count })}</span>{/if}
             {#if s.roots.length}
               <span class="path" title={s.roots.join(', ')}>{s.roots[0]}{#if s.roots.length > 1}{' '}+{s.roots.length - 1}{/if}</span>
             {:else}
-              <span>{t(s.cloud_only ? `source.desc.${s.id}.cloud` : `source.desc.${s.id}`)}</span>
+              <span class="desc">{t(s.cloud_only ? `source.desc.${s.id}.cloud` : `source.desc.${s.id}`)}</span>
             {/if}
           </div>
         </div>
@@ -232,13 +235,18 @@
   .spacer {
     flex: 1;
   }
+  /* the same shape as the scan button beside it, without its stronger edge and shadow, so it reads as a status and not a control */
   .scan-pill {
-    padding: 4px 10px;
-    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    box-sizing: border-box;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 8px;
     background: var(--surface);
     border: 0.5px solid var(--hairline);
     color: var(--ink-3);
-    font-size: 12px;
+    font-size: 12.5px;
     white-space: nowrap;
   }
   .help {
@@ -343,7 +351,24 @@
     font-size: 11.5px;
     font-variant-numeric: tabular-nums;
   }
-  .sub {
+  .meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .meta .badge,
+  .count {
+    flex: none;
+  }
+  .count {
+    font-variant-numeric: tabular-nums;
+  }
+  .meta .path,
+  .desc {
+    flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
