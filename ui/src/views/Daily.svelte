@@ -3,7 +3,8 @@
   import { api, type DayDetail, type DayPoint } from '../lib/api'
   import { fmtClock, fmtCompact, fmtDate, fmtHour, fmtInt, fmtMoney, fmtPct, limitName, limitWindow, t, toolLabel, weekdayNames } from '../lib/i18n.svelte'
   import Segmented from '../components/Segmented.svelte'
-  import StatTile from '../components/StatTile.svelte'
+  import StatStrip from '../components/StatStrip.svelte'
+  import StatCell from '../components/StatCell.svelte'
   import Icon from '../components/Icon.svelte'
   import CalendarHeatmap from '../components/charts/CalendarHeatmap.svelte'
   import Columns from '../components/charts/Columns.svelte'
@@ -115,20 +116,19 @@
 {#if !r}
   <p class="muted">{t('common.loading')}</p>
 {:else if mode === 'calendar'}
-  <section class="tiles card">
-    <StatTile label={t('days.peak')} value={busiest ? fmt(of(busiest)) : '—'}>
-      {#if busiest}<button class="link subtle" onclick={() => (picked = busiest!.date)}>{fmtDate(busiest.date, 'medium')}</button>{/if}
-    </StatTile>
-    <StatTile label={t('days.perActive')} value={fmt(perActive)}>
-      <span class="subtle">{t('days.perActiveSub', { n: active.length })}</span>
-    </StatTile>
-    <StatTile label={t('days.streak')} value={t('days.streakValue', { n: streaks.best })}>
-      <span class="subtle">{t('days.streakNow', { n: streaks.now })}</span>
-    </StatTile>
-    <StatTile label={t('days.weekend')} value={weekendShare === null ? '—' : fmtPct(weekendShare, 1)}>
-      <span class="subtle">{t('days.weekendSub')}</span>
-    </StatTile>
-  </section>
+  <StatStrip>
+    {#if busiest}
+      {@const day = busiest}
+      <StatCell label={t('days.peak')} value={fmt(of(day))}>
+        <button class="link subtle" onclick={() => (picked = day.date)}>{fmtDate(day.date, 'medium')}</button>
+      </StatCell>
+    {:else}
+      <StatCell label={t('days.peak')} value="—" />
+    {/if}
+    <StatCell label={t('days.perActive')} value={fmt(perActive)} sub={t('days.perActiveSub', { n: active.length })} />
+    <StatCell label={t('days.streak')} value={t('days.streakValue', { n: streaks.best })} sub={t('days.streakNow', { n: streaks.now })} />
+    <StatCell label={t('days.weekend')} value={weekendShare === null ? '—' : fmtPct(weekendShare, 1)} sub={t('days.weekendSub')} />
+  </StatStrip>
 
   <section class="card">
     {#if short}
@@ -284,16 +284,6 @@
   }
   section {
     margin-bottom: 16px;
-  }
-  .tiles {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 24px;
-  }
-  @container main (max-width: 940px) {
-    .tiles {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
   }
   .grid {
     display: grid;

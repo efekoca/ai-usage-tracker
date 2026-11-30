@@ -9,7 +9,16 @@
     color = 'var(--s3)',
     height = 220,
     ariaLabel,
-  }: { bars: Bar[]; format: (v: number) => string; color?: string; height?: number; ariaLabel: string } = $props()
+    frame = $bindable(),
+  }: {
+    bars: Bar[]
+    format: (v: number) => string
+    color?: string
+    height?: number
+    ariaLabel: string
+    /** Where the plot sits in the chart, for a chart beside it to line up with. */
+    frame?: { top: number; bottom: number }
+  } = $props()
 
   let width = $state(600)
   let hover: number | null = $state(null)
@@ -32,6 +41,9 @@
     return wrap && i > 0 ? [s.slice(0, i + 1), s.slice(i + 1)] : [s]
   }
   const bottom = $derived(wrap ? 43 : 30)
+  $effect(() => {
+    frame = { top: m.top, bottom }
+  })
   const ih = $derived(height - m.top - bottom)
   const y = $derived(scaleLinear().domain([0, Math.max(1e-9, ...bars.map((b) => b.value))]).range([ih, 0]))
   const bw = $derived(Math.max(6, Math.min(40, band * 0.6)))

@@ -69,11 +69,14 @@ describe('the Toolbar', () => {
     expect(t.querySelector('.more-btn')?.textContent?.trim()).toBe('Last week')
   })
 
-  it('shows removable filter chips and Clear all while the filter panel is closed', async () => {
+  it('shows each filter as a removable chip that names its kind, and Clear all, while the filter panel is closed', async () => {
     app.filter = { tools: ['codex'], projects: [7] }
     const t = await render()
     const chips = [...t.querySelectorAll<HTMLButtonElement>('.chips .chip')]
-    expect(chips.map((c) => c.textContent?.trim())).toEqual(['Codex', 'site'])
+    expect(chips.map((c) => [c.querySelector('.kind')?.textContent, c.querySelector('.val')?.textContent])).toEqual([
+      ['Tool', 'Codex'],
+      ['Project', 'site'],
+    ])
 
     chips[0].click()
     flushSync()

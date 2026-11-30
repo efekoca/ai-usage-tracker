@@ -2,7 +2,6 @@
   import { app, latest, providerColor } from '../lib/store.svelte'
   import { api, type ModelCompare, type Provider } from '../lib/api'
   import { fmtCompact, fmtInt, fmtMoney, fmtPct, t } from '../lib/i18n.svelte'
-  import Segmented from './Segmented.svelte'
   import Select from './Select.svelte'
   import AccuracyBadge from './AccuracyBadge.svelte'
   import Icon from './Icon.svelte'
@@ -30,16 +29,21 @@
   const used = $derived(new Set((c?.actual_by_model ?? []).map(([m]) => m)))
   const rows = $derived((c?.targets ?? []).filter((x) => provider === 'all' || x.provider === provider))
   const top = $derived(Math.max(1e-9, c?.actual_cost_usd ?? 0, ...rows.map((r) => r.cost_usd)))
+  // the cheapest model in the list, only when it would really have cost less
+  const best = $derived.by(() => {
+    if (!c || !rows.length || c.actual_cost_usd <= 0) return null
+    const r = rows.reduce((a, b) => (b.cost_usd < a.cost_usd ? b : a))
+    const pct = (-r.delta_usd / c.actual_cost_usd) * 100
+    return pct >= 0.5 ? { r, pct } : null
+  })
 </script>
 
 <section class="card">
   <div class="head">
-    <h2>{t('compare.title')}</h2>
+    <div class="with-help"><h2>{t('compare.title')}</h2><Explain text={t('compare.caveat')} /></div>
     <AccuracyBadge kind="estimated" compact />
-    <Explain text={t('compare.caveat')} />
     <span class="spacer"></span>
-    <span class="wide"><Segmented label={t('compare.title')} value={provider} onchange={(v) => (provider = v as typeof provider)} options={choices} /></span>
-    <span class="narrow"><Select label={t('compare.title')} value={provider} minWidth={130} onchange={(v) => (provider = v as typeof provider)} options={choices} /></span>
+    <Select label="{t('compare.title')}: {t('history.filter.provider')}" prefix={t('history.filter.provider')} value={provider} onchange={(v) => (provider = v as typeof provider)} options={choices} />
   </div>
   <p class="subtle small lead">{t('compare.lead')}</p>
 
@@ -50,10 +54,27 @@
   {:else if c.basis_events === 0}
     <p class="muted small">{t('compare.none')}</p>
   {:else}
-    <div class="actual">
-      <span class="muted small">{t('compare.actual')}</span>
-      <b class="num">{fmtMoney(c.actual_cost_usd)}</b>
-      <span class="subtle small">{t('compare.basis', { n: fmtInt(c.basis_events), t: fmtCompact(c.basis_tokens) })}</span>
+    <div class="sum">
+      <div class="fig">
+        <span class="lab">{t('compare.actual')}</span>
+        <b class="val">{fmtMoney(c.actual_cost_usd)}</b>
+        <span class="sub">{t('compare.basis', { n: fmtInt(c.basis_events), t: fmtCompact(c.basis_tokens) })}</span>
+      </div>
+      {#if best}
+        {@const line = t('compare.cheapestSub', { m: best.r.model, v: fmtPct(best.pct) })}
+        <div class="fig">
+          <span class="lab">{t('compare.cheapest')}</span>
+          <b class="val">{fmtMoney(best.r.cost_usd)}</b>
+          <span class="sub" title={line}>{line}</span>
+        </div>
+      {/if}
+    </div>
+    <!-- the column names, and the key to the line every bar carries -->
+    <div class="list-head" aria-hidden="true">
+      <span>{t('compare.model')}</span>
+      <span class="key"><i class="mk"></i>{t('compare.actual')}</span>
+      <span class="num">{t('metric.cost')}</span>
+      <span class="num">{t('compare.diff')}</span>
     </div>
     <ul class="list" aria-label={t('compare.title')}>
       {#each rows as r (r.model)}
@@ -80,10 +101,7 @@
         </li>
       {/each}
     </ul>
-    <div class="foot">
-      <span class="key small"><i class="mk"></i>{t('compare.actual')}</span>
-      {#if c.excluded_events > 0}<p class="subtle small">{t('compare.excluded', { n: fmtInt(c.excluded_events) })}</p>{/if}
-    </div>
+    {#if c.excluded_events > 0}<p class="excluded">{t('compare.excluded', { n: fmtInt(c.excluded_events) })}</p>{/if}
   {/if}
 </section>
 
@@ -97,17 +115,59 @@
     gap: 10px;
     flex-wrap: wrap;
   }
+  .head :global(h2) {
+    margin: 0;
+  }
   .lead {
-    margin: 4px 0 14px;
+    margin: 8px 0 16px;
+    max-width: 640px;
   }
-  .actual {
+  /* the same figures as the strips on the other pages, without a card of their own */
+  .sum {
     display: flex;
-    align-items: baseline;
-    gap: 10px;
-    margin-bottom: 10px;
+    flex-wrap: wrap;
+    row-gap: 14px;
+    margin: 0 0 20px;
   }
-  .actual b {
-    font-size: 20px;
+  .fig {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    padding: 0 28px;
+    border-left: 0.5px solid var(--hairline);
+  }
+  .fig:first-child {
+    padding-left: 0;
+    border-left: 0;
+  }
+  .lab,
+  .sub {
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .val {
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+  }
+  .sub {
+    max-width: 340px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .list-head {
+    display: grid;
+    grid-template-columns: minmax(170px, 1.2fr) 2fr 90px 130px;
+    gap: 12px;
+    align-items: center;
+    padding: 0 0 6px;
+    border-bottom: 0.5px solid var(--hairline);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ink-3);
   }
   .list {
     list-style: none;
@@ -196,21 +256,15 @@
   .delta.up :global(svg) {
     color: var(--serious);
   }
-  /* the bar mark's key on a line of its own, the excluded count under it */
-  .foot {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    margin-top: 12px;
-  }
-  .foot p {
-    margin: 0;
+  .excluded {
+    margin: 10px 0 0;
+    font-size: 12px;
+    color: var(--ink-3);
   }
   .key {
     display: flex;
     align-items: center;
     gap: 6px;
-    color: var(--ink-2);
   }
   .mk {
     display: inline-block;
@@ -222,29 +276,29 @@
   .spacer {
     flex: 1;
   }
-  .narrow {
-    display: none;
-  }
-  @container main (max-width: 540px) {
-    .wide {
-      display: none;
-    }
-    .narrow {
-      display: contents;
-    }
-  }
   @container main (max-width: 1040px) {
-    li {
+    li,
+    .list-head {
       grid-template-columns: minmax(150px, 1.3fr) minmax(40px, 1.5fr) 80px 110px;
       gap: 10px;
     }
   }
   @container main (max-width: 700px) {
-    li {
+    .sum {
+      flex-direction: column;
+    }
+    .fig {
+      padding: 0;
+      border-left: 0;
+    }
+    li,
+    .list-head {
       grid-template-columns: 1fr 80px;
     }
     .bar,
-    .delta {
+    .delta,
+    .list-head .key,
+    .list-head span:last-child {
       display: none;
     }
   }

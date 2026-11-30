@@ -4,7 +4,8 @@
   import { api, type SessionRow, type Sessions } from '../lib/api'
   import { clientLabel, fmtCompact, fmtDateTime, fmtInt, fmtSpan, fmtMoney, fmtPct, searchKey, t, toolLabel } from '../lib/i18n.svelte'
   import { rowToggles, scrollPageTo } from '../lib/scroll'
-  import StatTile from '../components/StatTile.svelte'
+  import StatStrip from '../components/StatStrip.svelte'
+  import StatCell from '../components/StatCell.svelte'
   import Icon from '../components/Icon.svelte'
   import Segmented from '../components/Segmented.svelte'
   import SessionTimeline from '../components/SessionTimeline.svelte'
@@ -142,16 +143,16 @@
   {:else if !data}
     <p class="muted">{t('common.loading')}</p>
   {:else}
-    <section class="tiles card">
-      <StatTile hero label={t('sessions.count')} value={fmtInt(summary.n)} />
-      <StatTile label={t('sessions.avgDuration')} hint={t('sessions.durationHelp')} value={summary.n ? fmtSpan(summary.avgDuration) : '—'} />
-      <StatTile label={t('sessions.avgCost')} hint={t('metric.apiEq.help')} value={summary.n ? fmtMoney(summary.avgCost) : '—'} />
-      <StatTile label={t('sessions.maxContext')} value={summary.n ? fmtCompact(summary.maxContext) : '—'}>
-        {#if summary.costliest}
-          <span class="subtle">{t('sessions.costliest')}: {fmtMoney(summary.costliest.totals.cost_usd)}</span>
-        {/if}
-      </StatTile>
-    </section>
+    <StatStrip>
+      <StatCell label={t('sessions.count')} value={fmtInt(summary.n)} />
+      <StatCell label={t('sessions.avgDuration')} hint={t('sessions.durationHelp')} value={summary.n ? fmtSpan(summary.avgDuration) : '—'} />
+      <StatCell label={t('sessions.avgCost')} hint={t('metric.apiEq.help')} value={summary.n ? fmtMoney(summary.avgCost) : '—'} />
+      <StatCell
+        label={t('sessions.maxContext')}
+        value={summary.n ? fmtCompact(summary.maxContext) : '—'}
+        sub={summary.costliest ? `${t('sessions.costliest')}: ${fmtMoney(summary.costliest.totals.cost_usd)}` : ''}
+      />
+    </StatStrip>
 
     <section class="card table-card" bind:this={list}>
     <div class="head">
@@ -276,17 +277,6 @@
 <style>
   .tabs {
     margin-bottom: 16px;
-  }
-  .tiles {
-    display: grid;
-    grid-template-columns: 1.4fr 1fr 1fr 1fr;
-    gap: 8px;
-    margin-bottom: 16px;
-  }
-  @container main (max-width: 840px) {
-    .tiles {
-      grid-template-columns: 1fr 1fr;
-    }
   }
   .table-card {
     padding: 6px 0;

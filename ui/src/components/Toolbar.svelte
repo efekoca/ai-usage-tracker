@@ -134,24 +134,24 @@
   const pickedAccount = $derived(app.filter.accounts?.[0] ?? '')
   const tools: Tool[] = ['claude_code', 'codex', 'antigravity', 'opencode']
 
-  type Chip = { id: string; label: string; remove: () => void }
+  type Chip = { id: string; kind: string; label: string; remove: () => void }
   const chips = $derived.by((): Chip[] => {
     const out: Chip[] = []
     for (const tl of app.filter.tools ?? []) {
-      out.push({ id: `t:${tl}`, label: toolLabel(tl), remove: () => setFilter({ ...app.filter, tools: (app.filter.tools ?? []).filter((x) => x !== tl) }) })
+      out.push({ id: `t:${tl}`, kind: t('common.tool'), label: toolLabel(tl), remove: () => setFilter({ ...app.filter, tools: (app.filter.tools ?? []).filter((x) => x !== tl) }) })
     }
     for (const m of app.filter.models ?? []) {
-      out.push({ id: `m:${m}`, label: m, remove: () => setFilter({ ...app.filter, models: (app.filter.models ?? []).filter((x) => x !== m) }) })
+      out.push({ id: `m:${m}`, kind: t('common.model'), label: m, remove: () => setFilter({ ...app.filter, models: (app.filter.models ?? []).filter((x) => x !== m) }) })
     }
     for (const id of app.filter.projects ?? []) {
       const p = projects.find((x) => x.id === id)
       const label = !p || p.hidden || app.settings?.hide_project_names ? `${t('projects.hidden')} #${id}` : p.name
-      out.push({ id: `p:${id}`, label, remove: () => setFilter({ ...app.filter, projects: (app.filter.projects ?? []).filter((x) => x !== id) }) })
+      out.push({ id: `p:${id}`, kind: t('common.project'), label, remove: () => setFilter({ ...app.filter, projects: (app.filter.projects ?? []).filter((x) => x !== id) }) })
     }
     for (const ak of app.filter.accounts ?? []) {
       const a = app.accounts.find((x) => accountKey(x.provider, x.id) === ak)
       const label = a ? providerAccount(a.provider, a.id) : ak
-      out.push({ id: `a:${ak}`, label, remove: () => setFilter({ ...app.filter, accounts: (app.filter.accounts ?? []).filter((x) => x !== ak) }) })
+      out.push({ id: `a:${ak}`, kind: t('accounts.filter'), label, remove: () => setFilter({ ...app.filter, accounts: (app.filter.accounts ?? []).filter((x) => x !== ak) }) })
     }
     return out
   })
@@ -160,38 +160,40 @@
 <header class="bar">
   <h1>{navLabel(app.view)}</h1>
   {#if controls}
-    <div class="spacer"></div>
-    <div class="periods" role="group" aria-label={t('period.label')}>
-      {#each QUICK_CHOICES as q (q)}
-        <button class="pbtn" class:active={choice === q} aria-pressed={choice === q} onclick={() => pick(q)}>{t(`period.${q}`)}</button>
-      {/each}
-      <div class="more-wrap" role="presentation" bind:this={moreWrap} onmouseenter={moreEnter} onmouseleave={moreLeave}>
-        <button
-          class="pbtn more-btn"
-          class:active={moreActive}
-          aria-haspopup="menu"
-          aria-expanded={moreOpen}
-          onclick={toggleMore}
-          onkeydown={onMenuKey}
-        >
-          <span>{moreActive ? t(`period.${choice}`) : t('period.more')}</span>
-          <span class="chev" class:open={moreOpen}><Icon name="chevron" size={11} /></span>
-        </button>
-        {#if moreOpen}
-          <div class="pmenu" role="menu" tabindex="-1" aria-label={t('period.more')} onkeydown={onMenuKey}>
-            {#each MORE_CHOICES as m (m)}
-              <button role="menuitemradio" aria-checked={choice === m} class:active={choice === m} onclick={() => pick(m as MoreChoice)}>
-                <span>{t(`period.${m}`)}</span>
-                {#if choice === m}<Icon name="check" size={13} />{/if}
-              </button>
-            {/each}
-          </div>
-        {/if}
+    <!-- one group, so a narrow bar moves the period and the filters under the title together -->
+    <div class="controls">
+      <div class="periods" role="group" aria-label={t('period.label')}>
+        {#each QUICK_CHOICES as q (q)}
+          <button class="pbtn" class:active={choice === q} aria-pressed={choice === q} onclick={() => pick(q)}>{t(`period.${q}`)}</button>
+        {/each}
+        <div class="more-wrap" role="presentation" bind:this={moreWrap} onmouseenter={moreEnter} onmouseleave={moreLeave}>
+          <button
+            class="pbtn more-btn"
+            class:active={moreActive}
+            aria-haspopup="menu"
+            aria-expanded={moreOpen}
+            onclick={toggleMore}
+            onkeydown={onMenuKey}
+          >
+            <span>{moreActive ? t(`period.${choice}`) : t('period.more')}</span>
+            <span class="chev" class:open={moreOpen}><Icon name="chevron" size={11} /></span>
+          </button>
+          {#if moreOpen}
+            <div class="pmenu" role="menu" tabindex="-1" aria-label={t('period.more')} onkeydown={onMenuKey}>
+              {#each MORE_CHOICES as m (m)}
+                <button role="menuitemradio" aria-checked={choice === m} class:active={choice === m} onclick={() => pick(m as MoreChoice)}>
+                  <span>{t(`period.${m}`)}</span>
+                  {#if choice === m}<Icon name="check" size={13} />{/if}
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
       </div>
+      <button class="btn filter-btn" aria-expanded={showFilters} onclick={() => (showFilters = !showFilters)}>
+        <Icon name="filter" size={15} />{t('common.filters')}{activeFilters ? ` (${activeFilters})` : ''}
+      </button>
     </div>
-    <button class="btn" class:primary={activeFilters > 0} aria-expanded={showFilters} onclick={() => (showFilters = !showFilters)}>
-      <Icon name="filter" size={15} />{t('common.filters')}{activeFilters ? ` (${activeFilters})` : ''}
-    </button>
   {/if}
 </header>
 {#if controls && customOpen}
@@ -205,12 +207,13 @@
 {#if controls && !showFilters && chips.length}
   <div class="sub chips">
     {#each chips as c (c.id)}
-      <button class="chip" aria-label={t('common.removeFilter', { name: c.label })} onclick={c.remove}>
-        <span>{c.label}</span>
+      <button class="chip" aria-label={t('common.removeFilter', { name: c.label })} title={t('common.removeFilter', { name: c.label })} onclick={c.remove}>
+        <span class="kind">{c.kind}</span>
+        <span class="val">{c.label}</span>
         <Icon name="close" size={11} />
       </button>
     {/each}
-    <button class="btn ghost small" onclick={() => setFilter({})}>{t('common.clearAll')}</button>
+    <button class="clear" onclick={() => setFilter({})}>{t('common.clearAll')}</button>
   </div>
 {/if}
 {#if controls && showFilters}
@@ -261,8 +264,16 @@
     padding: 22px 28px 12px;
     flex-wrap: wrap;
   }
-  .spacer {
-    flex: 1;
+  .controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px 12px;
+    margin-left: auto;
+  }
+  .filter-btn[aria-expanded='true'] {
+    background: var(--surface-hover);
   }
   .periods {
     display: inline-flex;
@@ -372,21 +383,56 @@
   .chips {
     gap: 6px 8px;
   }
+  /* shaped like the app's other controls: the kind in grey, then the value, then the remove mark */
   .chip {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 26px;
-    padding: 0 9px;
-    border-radius: 999px;
+    max-width: 280px;
+    height: 28px;
+    padding: 0 8px 0 10px;
+    border-radius: 8px;
     border: 0.5px solid var(--hairline-strong);
     background: var(--surface);
     color: var(--ink);
     font: inherit;
     font-size: 12.5px;
+    transition: background var(--dur) var(--ease);
   }
   .chip:hover {
     background: var(--surface-hover);
+  }
+  .chip .kind {
+    color: var(--ink-3);
+  }
+  .chip .val {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+  }
+  .chip :global(svg) {
+    flex: none;
+    color: var(--ink-3);
+    transition: color var(--dur) var(--ease);
+  }
+  .chip:hover :global(svg) {
+    color: var(--ink);
+  }
+  .clear {
+    height: 28px;
+    margin-left: 4px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink-3);
+    font: inherit;
+    font-size: 12.5px;
+    transition: color var(--dur) var(--ease);
+  }
+  .clear:hover {
+    color: var(--ink);
   }
   .err {
     color: var(--bad-ink);

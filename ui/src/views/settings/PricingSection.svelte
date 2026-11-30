@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import { app, refresh, saveSettings } from '../../lib/store.svelte'
   import { api, type ModelPrice, type PricingFile, type PricingInfo } from '../../lib/api'
-  import { fmtDate, fmtDuration, fmtInput, fmtInt, parseNumber, t } from '../../lib/i18n.svelte'
-  import { editedModels, ownPrice } from '../../lib/pricing'
+  import { fmtDate, fmtDuration, fmtInput, fmtInt, parseNumber, searchKey, t } from '../../lib/i18n.svelte'
+  import { editedModels, modelKeys, ownPrice } from '../../lib/pricing'
   import Select from '../../components/Select.svelte'
+  import Segmented from '../../components/Segmented.svelte'
   import Toggle from '../../components/Toggle.svelte'
   import Icon from '../../components/Icon.svelte'
   import Explain from '../../components/Explain.svelte'
@@ -31,6 +32,9 @@
   let allPrices = $state(false)
   let own = $state({ model: '', input: '', output: '', cache_read: '', cache_write_5m: '' })
   let ownError = $state('')
+  let query = $state('')
+  /** The missing-price row opened to type a price in or to pick a model whose price it takes. */
+  let open = $state<{ id: string; mode: 'price' | 'alias' } | null>(null)
 
   async function loadPricing() {
     const p = await api.pricing()
@@ -52,14 +56,74 @@
     cataloged = await api.catalogPrices(models).catch(() => [])
   })
 
-  const unpriced = $derived(models.filter((m) => pricing && !pricing.models.some((x) => x.id === m || x.aliases?.includes(m)) && !(m in (pricing.user_aliases ?? {}))))
-  const used = (p: ModelPrice) => models.some((m) => m === p.id || p.aliases?.includes(m) || pricing?.user_aliases?.[m] === p.id)
+  // matched the way the price book matches: lowercased, a date suffix dropped
+  const keysOf = (p: ModelPrice) => [p.id, ...(p.aliases ?? [])].map((x) => x.toLowerCase())
+  const listedAs = (m: string) => {
+    const k = modelKeys(m)
+    return pricing?.models.find((p) => keysOf(p).some((x) => k.includes(x)))
+  }
+  const aliasOf = (m: string) => {
+    const k = modelKeys(m)
+    return Object.entries(pricing?.user_aliases ?? {}).find(([a]) => k.includes(a.toLowerCase()))
+  }
+  const unpriced = $derived(pricing ? models.filter((m) => !listedAs(m) && !aliasOf(m)) : [])
+  const used = (p: ModelPrice) => models.some((m) => listedAs(m) === p || aliasOf(m)?.[1].toLowerCase() === p.id.toLowerCase())
   const usedPrices = $derived.by(() => pricing?.models.filter(used) ?? [])
   const shownPrices = $derived.by(() => (allPrices || !usedPrices.length ? (pricing?.models ?? []) : usedPrices))
   const baseOf = (m: ModelPrice) => priceBase.find((b) => b.id.toLowerCase() === m.id.toLowerCase())
   const changed = (m: ModelPrice) => {
     const b = baseOf(m)
     return !!b && RATE_KEYS.some((k) => (m[k] ?? null) !== (b[k] ?? null))
+  }
+  const listed = $derived.by(() => {
+    const q = searchKey(query.trim())
+    return q ? shownPrices.filter((m) => [m.id, ...(m.aliases ?? [])].some((x) => searchKey(x).includes(q))) : shownPrices
+  })
+  const cellChanged = (m: ModelPrice, k: (typeof RATE_KEYS)[number]) => {
+    const b = baseOf(m)
+    return !!b && (m[k] ?? null) !== (b[k] ?? null)
+  }
+  const catalogFor = (id: string) => {
+    const k = modelKeys(id)
+    return cataloged.find((c) => k.includes(c.id.toLowerCase()))
+  }
+  /** Models the list does not price: those the OpenCode catalog prices (counted, but unchecked), then those with no price at all. Once each. */
+  const offList = $derived.by(() => {
+    if (!pricing) return []
+    const rows: { id: string; catalog: ModelPrice | undefined }[] = []
+    const seen = new Set<string>()
+    const add = (id: string, catalog: ModelPrice | undefined) => {
+      const key = catalog ? catalog.id.toLowerCase() : modelKeys(id).at(-1)!
+      if (seen.has(key)) return
+      seen.add(key)
+      rows.push({ id, catalog })
+    }
+    for (const id of unpriced) add(id, catalogFor(id))
+    for (const c of cataloged) if (!listedAs(c.id) && !aliasOf(c.id)) add(c.id, c)
+    return rows.sort((a, b) => Number(!a.catalog) - Number(!b.catalog))
+  })
+  const noPrice = $derived(offList.filter((r) => !r.catalog).length)
+  let listHead: HTMLHeadingElement | undefined = $state()
+  let offHead: HTMLHeadingElement | undefined = $state()
+  // an action that takes its own button away leaves the focus on the heading of where the result went
+  const focusOn = (el: HTMLElement | undefined) => tick().then(() => el?.focus())
+  function openRow(id: string, mode: 'price' | 'alias') {
+    if (open?.id === id && open.mode === mode) {
+      open = null
+      return
+    }
+    open = { id, mode }
+    own = { model: id, input: '', output: '', cache_read: '', cache_write_5m: '' }
+    ownError = ''
+    aliasFrom = id
+    aliasTo = ''
+  }
+  function useCatalog(c: ModelPrice) {
+    if (!pricing) return
+    pricing.models = [...pricing.models, { ...c, notes: null, verified_at: null }]
+    pricingDirty = true
+    open = null
+    focusOn(listHead)
   }
   const priceLabel = $derived({
     input: t('metric.input'),
@@ -78,11 +142,13 @@
     if (!b) return
     for (const k of RATE_KEYS) m[k] = b[k] as number
     pricingDirty = true
+    focusOn(listHead)
   }
   function removeOwn(id: string) {
     if (!pricing) return
     pricing.models = pricing.models.filter((m) => m.id !== id)
     pricingDirty = true
+    focusOn(listHead)
   }
   function addOwn() {
     if (!pricing || !own.model) return
@@ -95,12 +161,16 @@
     pricingDirty = true
     own = { model: '', input: '', output: '', cache_read: '', cache_write_5m: '' }
     ownError = ''
+    open = null
+    focusOn(listHead)
   }
   function addAlias() {
     if (!pricing || !aliasFrom || !aliasTo) return
     pricing.user_aliases = { ...(pricing.user_aliases ?? {}), [aliasFrom]: aliasTo }
     pricingDirty = true
     aliasFrom = ''
+    open = null
+    focusOn(offHead)
   }
   function removeAlias(k: string) {
     if (!pricing) return
@@ -108,6 +178,7 @@
     delete next[k]
     pricing.user_aliases = next
     pricingDirty = true
+    focusOn(offHead)
   }
   async function savePricing() {
     if (!pricing) return
@@ -147,61 +218,93 @@
   <div class="banner failed error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: loadFailed })}</div>
 {:else if pricing}
   <section class="card group" id="settings-pricing">
-    <div class="row head-row">
+    <div class="head">
       <h2>{t('settings.pricing')}</h2>
       <span class="spacer"></span>
-      <span class="updated-pill">{t('settings.pricing.updated', { d: fmtDate(pricing.updated_at) })}</span>
+      <span class="unit">{t('settings.pricing.unit')}</span>
+      {#if Object.keys(pricing.sources ?? {}).length}
+        <!-- the providers' price pages, one click away instead of a row of their own -->
+        <Explain wide link={t('settings.pricing.sources')}>
+          <span class="src-title">{t('settings.pricing.sourcesTitle')}</span>
+          <span class="src-grid">
+            {#each Object.entries(pricing.sources ?? {}) as [prov, url] (prov)}
+              <button type="button" class="src" onclick={() => api.openUrl(url)}>{SOURCE_NAMES[prov] ?? prov}<Icon name="external" size={11} /></button>
+            {/each}
+          </span>
+        </Explain>
+      {/if}
     </div>
-    <p class="subtle small prose">{t('settings.pricing.help')}</p>
+    <p class="lead">{t('settings.pricing.lead')}</p>
+
     {#if canUpdatePrices}
-      <div class="sync-row">
+      <div class="sync">
         <div class="sync-copy">
-          <span class="sync-title">
-            <b>{t('settings.pricing.follow')}</b>
-            <Explain wide text={t('settings.pricing.follow.help')} />
-          </span>
-          <span
-            class="sync-meta small"
-            class:ok={!!priceCheck}
-            class:bad={!!priceStatus?.last_error && !priceCheck}
-            aria-live="polite"
-          >
-            {#if priceCheck}{priceCheck}{:else if priceStatus?.last_error}{t('settings.pricing.checkFailed', { e: priceStatus.last_error })}{:else if priceStatus?.last_check_ms}{t('settings.pricing.checked', { t: fmtDuration(Date.now() - priceStatus.last_check_ms) })}{:else}{t('settings.pricing.never')}{/if}
+          <span class="with-help"><span class="sync-title">{t('settings.pricing.follow')}</span><Explain wide text={t('settings.pricing.follow.help')} /></span>
+          <span class="sync-meta" aria-live="polite">
+            {t('settings.pricing.listDate', { d: fmtDate(pricing.updated_at) })}
+            <span class:ok={!!priceCheck} class:bad={!!priceStatus?.last_error && !priceCheck}>
+              {#if priceCheck}{priceCheck}{:else if priceStatus?.last_error}{t('settings.pricing.checkFailed', { e: priceStatus.last_error })}{:else if priceStatus?.last_check_ms}{t('settings.pricing.lastCheck', { t: fmtDuration(Date.now() - priceStatus.last_check_ms) })}{:else}{t('settings.pricing.notChecked')}{/if}
+            </span>
           </span>
         </div>
-        <div class="sync-actions">
-          <button class="btn ghost small" onclick={checkPrices} disabled={checkingPrices}>
-            <span class="ico" class:spinning={checkingPrices}><Icon name="refresh" size={13} /></span>
-            {checkingPrices ? t('settings.pricing.checking') : t('settings.pricing.checkNow')}
-          </button>
+        <span class="sync-acts">
+          <button type="button" class="txt" onclick={checkPrices} disabled={checkingPrices}>{checkingPrices ? t('settings.pricing.checking') : t('settings.pricing.checkNow')}</button>
           <Toggle checked={s.price_updates} label={t('settings.pricing.follow')} onchange={(v) => saveSettings({ price_updates: v })} />
-        </div>
+        </span>
       </div>
+    {:else}
+      <p class="lead">{t('settings.pricing.listDate', { d: fmtDate(pricing.updated_at) })}</p>
     {/if}
-    <div class="table-wrap">
+
+    <div class="part-head">
+      <h3 bind:this={listHead} tabindex="-1">{t('settings.pricing.list')}</h3>
+      <span class="spacer"></span>
+      {#if usedPrices.length && usedPrices.length < pricing.models.length}
+        <Segmented
+          label={t('settings.pricing.list')}
+          value={allPrices ? 'all' : 'used'}
+          options={[
+            { value: 'used', label: t('settings.pricing.usedN', { n: usedPrices.length }) },
+            { value: 'all', label: t('settings.pricing.allN', { n: pricing.models.length }) },
+          ]}
+          onchange={(v) => (allPrices = v === 'all')}
+        />
+      {/if}
+      <input class="field search" type="search" placeholder={t('settings.pricing.search')} aria-label={t('settings.pricing.search')} bind:value={query} />
+    </div>
+    <div class="box table-wrap">
       <table class="prices">
         <thead>
+          <!-- the three cache prices sit under one heading, so each column's own heading fits on one line -->
           <tr>
-            <th scope="col">{t('common.model')}</th>
-            <th scope="col" class="num">{t('metric.input')}</th>
-            <th scope="col" class="num">{t('metric.output')}</th>
-            <th scope="col" class="num">{t('metric.cacheRead')}</th>
-            <th scope="col" class="num">{t('cache.write5m')}</th>
-            <th scope="col" class="num">{t('cache.write1h')}</th>
-            <th scope="col"><span class="sr-only">{t('settings.pricing.rowActions')}</span></th>
+            <th scope="col" rowspan="2">{t('common.model')}</th>
+            <th scope="col" rowspan="2" class="num">{t('metric.input')}</th>
+            <th scope="col" rowspan="2" class="num">{t('metric.output')}</th>
+            <th scope="colgroup" colspan="3" class="group">{t('settings.pricing.cache')}</th>
+            <th scope="col" rowspan="2"><span class="sr-only">{t('settings.pricing.rowActions')}</span></th>
+          </tr>
+          <tr>
+            <th scope="col" class="num" title={t('metric.cacheRead')}>{t('settings.pricing.cacheRead')}</th>
+            <th scope="col" class="num" title={t('cache.write5m')}>{t('settings.pricing.write5m')}</th>
+            <th scope="col" class="num" title={t('cache.write1h')}>{t('settings.pricing.write1h')}</th>
           </tr>
         </thead>
         <tbody>
-          {#each shownPrices as m (m.id)}
+          {#each listed as m (m.id)}
+            {@const base = baseOf(m)}
             <tr>
               <th scope="row" title={m.notes ?? ''}>
-                {m.id}{#if m.long_context}{' '}<span class="subtle small trail">&gt;{fmtInt(m.long_context.threshold / 1000)}K</span>{/if}
-                {#if !baseOf(m)}<span class="mark mine">{t('settings.pricing.mine')}</span>{:else if changed(m)}<span class="mark">{t('settings.pricing.changed')}</span>{/if}
+                <span class="model">
+                  <code>{m.id}</code>
+                  {#if m.long_context}<span class="tag">{t('settings.pricing.longContext', { n: fmtInt(m.long_context.threshold / 1000) })}</span>{/if}
+                  {#if !base}<span class="tag">{t('settings.pricing.mine')}</span>{:else if changed(m)}<span class="tag edited">{t('settings.pricing.changed')}</span>{/if}
+                </span>
               </th>
               {#each RATE_KEYS as k (k)}
                 <td class="num">
                   <input
                     class="cell"
+                    class:edited={cellChanged(m, k)}
                     inputmode="decimal"
                     aria-label="{m.id}: {priceLabel[k]}"
                     value={fmtInput(m[k])}
@@ -219,96 +322,97 @@
                 </td>
               {/each}
               <td class="act">
-                {#if !baseOf(m)}
-                  <button class="btn ghost icon" aria-label="{t('common.remove')}: {m.id}" title={t('common.remove')} onclick={() => removeOwn(m.id)}><Icon name="trash" size={14} /></button>
+                {#if !base}
+                  <button type="button" class="txt" aria-label="{t('common.remove')}: {m.id}" onclick={() => removeOwn(m.id)}>{t('common.remove')}</button>
                 {:else if changed(m)}
-                  <button class="btn ghost icon" aria-label="{t('settings.pricing.revert')}: {m.id}" title={t('settings.pricing.revert')} onclick={() => revert(m)}><Icon name="refresh" size={14} /></button>
+                  <button type="button" class="txt" aria-label="{t('settings.pricing.undo')}: {m.id}" title={t('settings.pricing.revert')} onclick={() => revert(m)}>{t('settings.pricing.undo')}</button>
                 {/if}
               </td>
             </tr>
           {/each}
         </tbody>
       </table>
+      {#if !listed.length}<p class="empty">{t('settings.pricing.noMatch')}</p>{/if}
     </div>
-    {#if cataloged.some((c) => !pricing?.models.some((m) => m.id === c.id))}
-      <h3 class="sub">{t('settings.pricing.catalog')}</h3>
-      <p class="subtle small prose">{t('settings.pricing.catalogHelp')}</p>
-      <div class="list">
-        {#each cataloged.filter((c) => !pricing?.models.some((m) => m.id === c.id)) as c (c.id)}
-          <div class="list-row">
-            <code>{c.id}</code>
-            <span class="badge-unverified">{t('settings.pricing.unverified')}</span>
-            <span class="muted small num">{t('settings.pricing.catalogRates', { i: fmtInput(c.input), o: fmtInput(c.output), r: c.cache_read == null ? '—' : fmtInput(c.cache_read) })}</span>
-            <span class="spacer"></span>
-            <button
-              class="btn small"
-              onclick={() => {
-                if (!pricing) return
-                pricing.models = [...pricing.models, { ...c, notes: null, verified_at: null }]
-                pricingDirty = true
-              }}>{t('settings.pricing.catalogAdd')}</button
-            >
+    <p class="note">{t('settings.pricing.editHint')}</p>
+
+    {#if offList.length || Object.keys(pricing.user_aliases ?? {}).length}
+      <div class="part-head">
+        <h3 bind:this={offHead} tabindex="-1">{t('settings.pricing.offList')}</h3>
+        {#if noPrice}<span class="count bad">{t('settings.pricing.noPriceN', { n: fmtInt(noPrice) })}</span>{/if}
+      </div>
+      <div class="box">
+        {#each offList as { id, catalog } (id)}
+          {@const here = open?.id === id}
+          <div class="miss" class:open={here}>
+            <div class="miss-top">
+              <div class="miss-copy">
+                <code>{id}</code>
+                {#if catalog}
+                  <span class="miss-note">{catalog.cache_read == null ? t('settings.pricing.fromCatalog', { i: fmtInput(catalog.input), o: fmtInput(catalog.output) }) : t('settings.pricing.fromCatalogCache', { i: fmtInput(catalog.input), o: fmtInput(catalog.output), r: fmtInput(catalog.cache_read) })}</span>
+                {:else}
+                  <span class="miss-note bad">{t('settings.pricing.noPrice')}</span>
+                {/if}
+              </div>
+              <span class="miss-acts">
+                {#if catalog}
+                  <button type="button" class="btn small" aria-label="{t('settings.pricing.addToList')}: {id}" onclick={() => useCatalog(catalog)}>{t('settings.pricing.addToList')}</button>
+                {:else}
+                  <button type="button" class="txt" aria-label="{t('settings.pricing.enter')}: {id}" aria-expanded={here && open?.mode === 'price'} onclick={() => openRow(id, 'price')}>{t('settings.pricing.enter')}</button>
+                  <button type="button" class="txt" aria-label="{t('settings.pricing.useOther')}: {id}" aria-expanded={here && open?.mode === 'alias'} onclick={() => openRow(id, 'alias')}>{t('settings.pricing.useOther')}</button>
+                {/if}
+              </span>
+            </div>
+            {#if here && open?.mode === 'price'}
+              <div class="own">
+                {#each [['input', t('metric.input')], ['output', t('metric.output')], ['cache_read', t('settings.pricing.fieldRead')], ['cache_write_5m', t('settings.pricing.fieldWrite')]] as const as [k, label] (k)}
+                  <label class="own-field">
+                    <span>{label}</span>
+                    <input class="field" inputmode="decimal" aria-invalid={!!ownError} placeholder={k === 'input' || k === 'output' ? '$' : t('settings.pricing.sameAsInput')} bind:value={own[k]} oninput={() => (ownError = '')} />
+                  </label>
+                {/each}
+                <div class="own-acts">
+                  <button type="button" class="btn" onclick={() => ((open = null), focusOn(offHead))}>{t('common.cancel')}</button>
+                  <button type="button" class="btn primary" onclick={addOwn}>{t('settings.pricing.ownAdd')}</button>
+                </div>
+              </div>
+              <p class="note" class:bad={!!ownError} role={ownError ? 'alert' : undefined}>{ownError || t('settings.pricing.ownHint')}</p>
+            {:else if here}
+              <div class="pick">
+                <span>{t('settings.pricing.aliasAs')}</span>
+                <Select label={t('settings.pricing.aliasTo')} bind:value={aliasTo} minWidth={200} searchable placeholder="—" options={pricing.models.map((x) => ({ value: x.id, label: x.id }))} />
+                <span class="spacer"></span>
+                <button type="button" class="btn" onclick={() => ((open = null), focusOn(offHead))}>{t('common.cancel')}</button>
+                <button type="button" class="btn primary" onclick={addAlias} disabled={!aliasTo}>{t('settings.pricing.aliasDo')}</button>
+              </div>
+            {/if}
+          </div>
+        {/each}
+        {#each Object.entries(pricing.user_aliases ?? {}) as [from, to] (from)}
+          <div class="miss">
+            <div class="miss-top">
+              <div class="miss-copy">
+                <code>{from}</code>
+                <span class="miss-note">{t('settings.pricing.aliasedTo', { to })}</span>
+              </div>
+              <button type="button" class="txt" aria-label="{t('settings.pricing.aliasRemove')}: {from}" onclick={() => removeAlias(from)}>{t('settings.pricing.aliasRemove')}</button>
+            </div>
           </div>
         {/each}
       </div>
     {/if}
-    {#if usedPrices.length && usedPrices.length < pricing.models.length}
-      <div class="row">
-        <span class="subtle small">{allPrices ? t('settings.pricing.allShown', { n: pricing.models.length }) : t('settings.pricing.usedShown', { n: usedPrices.length })}</span>
-        <span class="spacer"></span>
-        <button class="btn ghost small" aria-expanded={allPrices} onclick={() => (allPrices = !allPrices)}>
-          {allPrices ? t('settings.pricing.showUsed') : t('settings.pricing.showAll', { n: pricing.models.length })}
-        </button>
-      </div>
-    {/if}
-
-    {#if unpriced.length}
-      <h3 class="sub">{t('settings.pricing.own')}</h3>
-      <div class="row wrap own">
-        <Select label={t('common.model')} bind:value={own.model} minWidth={140} searchable placeholder="—" options={unpriced.map((m) => ({ value: m, label: m }))} />
-        {#each [['input', t('metric.input')], ['output', t('metric.output')], ['cache_read', t('metric.cacheRead')], ['cache_write_5m', t('cache.write5m')]] as const as [k, label] (k)}
-          <label class="own-field">
-            <span class="subtle small">{label}</span>
-            <input class="field" inputmode="decimal" placeholder={k === 'input' || k === 'output' ? '$' : '—'} bind:value={own[k]} oninput={() => (ownError = '')} />
-          </label>
-        {/each}
-        <button class="btn" onclick={addOwn} disabled={!own.model}><Icon name="plus" size={14} />{t('settings.pricing.ownAdd')}</button>
-      </div>
-      <p class="subtle small prose">{ownError || t('settings.pricing.ownHelp')}</p>
-    {/if}
-
-    <h3 class="sub">{t('settings.pricing.alias')}</h3>
-    {#each Object.entries(pricing.user_aliases ?? {}) as [from, to] (from)}
-      <div class="list-row">
-        <code>{from}</code><span class="muted small">{t('settings.pricing.aliasAs')}</span><code>{to}</code>
-        <span class="spacer"></span>
-        <button class="btn ghost" aria-label="{t('common.remove')}: {from}" onclick={() => removeAlias(from)}><Icon name="trash" size={15} /></button>
-      </div>
-    {/each}
-    <div class="row wrap">
-      <Select label={t('settings.pricing.aliasFrom')} bind:value={aliasFrom} minWidth={190} searchable placeholder="—" options={unpriced.map((m) => ({ value: m, label: m }))} />
-      <span class="muted small">{t('settings.pricing.aliasAs')}</span>
-      <Select label={t('settings.pricing.aliasTo')} bind:value={aliasTo} minWidth={190} searchable placeholder="—" options={pricing.models.map((m) => ({ value: m.id, label: m.id }))} />
-      <button class="btn" aria-label={t('settings.pricing.aliasAdd')} title={t('settings.pricing.aliasAdd')} onclick={addAlias} disabled={!aliasFrom || !aliasTo}><Icon name="plus" size={14} /></button>
-    </div>
     {#if s.dismissed_unpriced?.length}
-      <div class="list-row">
-        <span class="muted small">{t('settings.pricing.dismissed', { models: s.dismissed_unpriced.join(', ') })}</span>
-        <span class="spacer"></span>
-        <button class="btn ghost small" onclick={() => saveSettings({ dismissed_unpriced: [] })}>{t('settings.pricing.dismissedShow')}</button>
-      </div>
+      <p class="note dismissed">
+        <span>{t('settings.pricing.dismissed', { models: s.dismissed_unpriced.join(', ') })}</span>
+        <button type="button" class="txt" onclick={() => saveSettings({ dismissed_unpriced: [] })}>{t('settings.pricing.dismissedShow')}</button>
+      </p>
     {/if}
 
-    <div class="row wrap sources">
-      <span class="muted small">{t('settings.pricing.sources')}</span>
-      {#each Object.entries(pricing.sources ?? {}) as [prov, url] (prov)}
-        <button class="btn ghost small" onclick={() => api.openUrl(url)}><Icon name="external" size={13} />{SOURCE_NAMES[prov] ?? prov}</button>
-      {/each}
-    </div>
-    <div class="row wrap actions">
+    <div class="bar">
+      {#if pricingDirty}<span class="bar-note">{t('settings.pricing.unsaved')}</span>{/if}
       <span class="spacer"></span>
-      <button class="btn" onclick={resetPricing} disabled={pricingOrigin !== 'user' && !pricingDirty}>{t('settings.pricing.reset')}</button>
-      <button class="btn primary" onclick={savePricing} disabled={!pricingDirty}>{t('settings.pricing.save')}</button>
+      <button type="button" class="txt" onclick={resetPricing} disabled={pricingOrigin !== 'user' && !pricingDirty}>{t('settings.pricing.reset')}</button>
+      <button type="button" class="btn primary" onclick={savePricing} disabled={!pricingDirty}>{t('settings.pricing.save')}</button>
     </div>
   </section>
 {:else}
@@ -316,101 +420,205 @@
 {/if}
 
 <style>
-  .head-row {
-    margin-bottom: 8px;
+  .spacer {
+    flex: 1;
   }
-  .updated-pill {
-    padding: 3px 9px;
-    border-radius: 6px;
-    background: var(--surface-2);
-    border: 0.5px solid var(--hairline);
-    color: var(--ink-2);
+  #settings-pricing {
+    padding-bottom: 0;
+    overflow: hidden;
+  }
+  .head {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+  }
+  #settings-pricing .head h2 {
+    margin: 0;
+  }
+  .unit {
     font-size: 12px;
-    white-space: nowrap;
+    color: var(--ink-3);
   }
-  .sync-row {
+  .lead {
+    margin: 6px 0 0;
+    max-width: 640px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--ink-3);
+  }
+  .sync {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 14px;
-    margin: 12px 0 14px;
-    padding: 12px 0;
-    border-top: 0.5px solid var(--hairline);
-    border-bottom: 0.5px solid var(--hairline);
     flex-wrap: wrap;
+    gap: 10px 16px;
+    margin-top: 14px;
+    padding: 14px 0;
+    border-top: 0.5px solid var(--hairline);
   }
   .sync-copy {
-    flex: 1 1 220px;
+    flex: 1 1 300px;
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 2px;
   }
-  .sync-title {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .sync-title b {
-    font-size: 13.5px;
-    font-weight: 500;
-    color: var(--ink);
-  }
-  .sync-meta {
-    color: var(--ink-3);
-  }
-  .sync-meta.ok {
-    color: var(--good-ink);
-  }
-  .sync-meta.bad {
-    color: var(--bad-ink);
-  }
-  .sync-actions {
-    flex: none;
+  .sync-acts {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 16px;
+    margin-left: auto;
   }
-  .ico {
-    display: inline-flex;
+  .sync-title {
+    font-size: 13px;
   }
-  .spinning {
-    animation: spin 0.9s linear infinite;
+  .sync-meta {
+    font-size: 12px;
+    color: var(--ink-3);
   }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
+  .sync-meta .ok {
+    color: var(--good-ink);
+  }
+  .sync-meta .bad {
+    color: var(--bad-ink);
+  }
+  .txt,
+  .src {
+    padding: 2px 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-size: 12.5px;
+    white-space: nowrap;
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 3px;
+    transition:
+      color var(--dur) var(--ease),
+      text-decoration-color var(--dur) var(--ease);
+  }
+  .txt,
+  .src {
+    font-weight: 520;
+    color: var(--ink-2);
+  }
+  .txt:hover:not(:disabled),
+  .src:hover {
+    color: var(--ink);
+    text-decoration-color: var(--hairline-strong);
+  }
+  .txt:disabled {
+    opacity: 0.45;
+  }
+  .part-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 14px 0 10px;
+    border-top: 0.5px solid var(--hairline);
+  }
+  .part-head h3 {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-2);
+  }
+  .note + .part-head {
+    margin-top: 8px;
+    border-top: 0;
+  }
+  .count {
+    font-size: 12px;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .count.bad,
+  .miss-note.bad {
+    color: color-mix(in srgb, var(--serious) 70%, var(--ink));
+  }
+  .part-head h3:focus {
+    outline: none;
+  }
+  .part-head h3:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+  .search {
+    width: 170px;
+    height: 30px;
+  }
+  .box {
+    border-radius: 12px;
+    background: var(--surface-2);
+    border: 0.5px solid var(--hairline);
+    overflow: hidden;
   }
   .table-wrap {
-    position: relative;
     overflow-x: auto;
-    margin: 8px 0;
   }
   .prices {
     width: 100%;
+    min-width: 620px;
     border-collapse: collapse;
     font-size: 12.5px;
   }
   .prices th,
   .prices td {
-    padding: 5px 6px;
+    padding: 4px 6px;
     border-bottom: 0.5px solid var(--hairline);
     text-align: left;
     white-space: nowrap;
   }
+  .prices th:first-child,
+  .prices td:first-child {
+    padding-left: 14px;
+  }
+  .prices th:last-child,
+  .prices td:last-child {
+    padding-right: 14px;
+  }
+  .prices tbody tr:last-child > * {
+    border-bottom: 0;
+  }
   .prices thead th {
-    color: var(--ink-2);
-    font-weight: 500;
-    white-space: normal;
+    padding-top: 8px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ink-3);
     line-height: 1.25;
     vertical-align: bottom;
   }
+  /* the figures sit inside inputs, so the headings step in by the input's own padding to line up with them */
+  .prices thead th.num {
+    padding-right: 12px;
+  }
+  .prices thead th.group {
+    text-align: center;
+    padding-bottom: 4px;
+  }
   .prices tbody th {
-    font-weight: 500;
+    font-weight: 450;
   }
   .num {
     text-align: right !important;
+  }
+  .model {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  code {
+    font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+    font-size: 12px;
+  }
+  .tag {
+    font-size: 11.5px;
+    color: var(--ink-3);
+  }
+  .tag.edited {
+    color: var(--accent);
   }
   .cell {
     width: 62px;
@@ -418,92 +626,164 @@
     border: 0.5px solid transparent;
     background: transparent;
     border-radius: 6px;
-    padding: 3px 5px;
+    padding: 4px 5px;
+    color: var(--ink);
+    font: inherit;
     font-variant-numeric: tabular-nums;
   }
   .cell:hover,
   .cell:focus {
     border-color: var(--hairline-strong);
-    background: var(--surface-2);
+    background: var(--surface);
   }
-  .sub {
-    margin: 22px 0 10px;
+  .cell.edited {
+    color: var(--accent);
+    font-weight: 650;
   }
-  code {
-    font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  /* a fixed width, so the columns stay put when an Undo or Remove appears */
+  .prices th:last-child,
+  .prices td:last-child {
+    width: 72px;
+    min-width: 72px;
+    text-align: right;
+  }
+  .empty {
+    margin: 0;
+    padding: 16px 14px;
+    font-size: 12.5px;
+    color: var(--ink-3);
+  }
+  .note {
+    margin: 8px 2px 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--ink-3);
+  }
+  .note.bad {
+    color: var(--bad-ink);
+  }
+  .dismissed {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 10px;
+  }
+  .dismissed .txt {
     font-size: 12px;
   }
-  .actions {
-    margin-top: 14px;
+  .miss {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px;
   }
-  .sources {
-    gap: 2px 4px;
-    margin-top: 14px;
+  .miss + .miss {
+    border-top: 0.5px solid var(--hairline);
   }
-  .mark {
-    margin-left: 6px;
-    padding: 1px 6px;
-    border-radius: 999px;
-    background: var(--surface-press);
-    color: var(--ink-2);
-    font-size: 10.5px;
-    font-weight: 500;
+  .miss.open {
+    background: var(--surface);
   }
-  .mark.mine {
-    background: color-mix(in srgb, var(--accent) 16%, transparent);
+  .miss-top {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 16px;
   }
-  .act {
-    width: 30px;
-    padding: 0 !important;
+  .miss-copy {
+    flex: 1 1 280px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
-  .icon {
-    width: 26px;
-    height: 26px;
-    padding: 0;
-    justify-content: center;
+  /* the actions move under the name together, never one by one */
+  .miss-acts {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px 16px;
+    margin-left: auto;
+  }
+  .miss-note {
+    font-size: 12px;
+    color: var(--ink-3);
   }
   .own {
-    display: grid;
-    grid-template-columns: minmax(140px, 1.4fr) repeat(4, minmax(0, 1fr)) auto;
-    align-items: end;
-    gap: 10px 8px;
-  }
-  .own > :global(*) {
-    min-width: 0;
-  }
-  .own :global(.trigger) {
-    width: 100%;
-    min-width: 0 !important;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: flex-end;
   }
   .own-field {
+    flex: 1 1 118px;
     display: flex;
     flex-direction: column;
     gap: 4px;
     min-width: 0;
   }
   .own-field span {
-    line-height: 1.25;
+    font-size: 11.5px;
+    color: var(--ink-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .own-field .field {
     width: 100%;
     min-width: 0;
   }
-  @container main (max-width: 760px) {
-    .own {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: flex-end;
-    }
-    .own-field {
-      flex: 1 1 92px;
-    }
+  .own-acts,
+  .pick {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 10px;
   }
-  .badge-unverified {
-    padding: 1px 7px;
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--warning) 18%, transparent);
+  .pick > span:first-child {
+    font-size: 12.5px;
     color: var(--ink-2);
-    font-size: 11px;
+  }
+  .own-acts {
+    margin-left: auto;
+  }
+  .src-title {
+    display: block;
+    margin-bottom: 8px;
+    font-size: 12px;
     font-weight: 600;
+    color: var(--ink-2);
+  }
+  .src-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2px 18px;
+  }
+  .src {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 0;
+    font-size: 12.5px;
+    text-align: left;
+  }
+  .src :global(svg) {
+    flex: none;
+    color: var(--ink-3);
+  }
+  .bar {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 10px 14px;
+    margin: 22px -20px 0;
+    padding: 12px 20px;
+    border-top: 0.5px solid var(--hairline);
+    background: var(--surface-2);
+  }
+  .bar-note {
+    margin-right: auto;
+    font-size: 12.5px;
+    color: var(--ink-2);
   }
 </style>

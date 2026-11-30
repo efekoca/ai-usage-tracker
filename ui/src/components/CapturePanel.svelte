@@ -150,7 +150,18 @@
             </span>
             <div class="txt">
               <div class="title-line">
-                <b>{t(`cap.${kind}.name`)}</b>
+                <span class="with-help">
+                  <b>{t(`cap.${kind}.name`)}</b>
+                  <Explain wide label={t('sources.details')}>
+                    <p>{t(`cap.${kind}.what`)}</p>
+                    <p class="pop-meta">
+                      <b>{t('cap.changes')}:</b>
+                      {#if kind === 'codex' || kind === 'claude' || kind === 'antigravity'}{t(`cap.${kind}.changes`)}
+                      {:else}{t(`cap.${kind}.changes`)} <code>{st.settings_file}</code>{/if}
+                    </p>
+                    <p class="pop-note">{t(`cap.${kind}.note`)}</p>
+                  </Explain>
+                </span>
                 {#if busy === kind}
                   <span class="status-inline small"><span class="spin" aria-hidden="true"></span> {t(missing(kind) ? `cap.${kind}.installing` : 'cap.working')}</span>
                 {:else if kind === 'claude'}
@@ -176,15 +187,6 @@
                   {:else if on || st.otel_error}<span class="badge warn"><Icon name="warning" size={12} /><span class="msg">{st.otel_error ? explain('otel', st.otel_error, false) : t('cap.otel.notListening')}</span></span>
                   {:else}<span class="badge off">{t('common.off')}</span>{/if}
                 {/if}
-                <Explain wide label={t('sources.details')}>
-                  <p>{t(`cap.${kind}.what`)}</p>
-                  <p class="pop-meta">
-                    <b>{t('cap.changes')}:</b>
-                    {#if kind === 'codex' || kind === 'claude' || kind === 'antigravity'}{t(`cap.${kind}.changes`)}
-                    {:else}{t(`cap.${kind}.changes`)} <code>{st.settings_file}</code>{/if}
-                  </p>
-                  <p class="pop-note">{t(`cap.${kind}.note`)}</p>
-                </Explain>
               </div>
               {#if busy !== kind && ((kind === 'claude' && !st.claude_candidates_found) || (kind === 'codex' && !st.codex_candidates_found) || (kind === 'antigravity' && !st.antigravity_candidates_found))}
                 {@render installRow(kind)}
@@ -405,20 +407,14 @@
       transform: rotate(360deg);
     }
   }
-  @container main (max-width: 660px) {
+  /* the switch stays beside the name; only when there is no room does it move under the text, lined up with it */
+  @container main (max-width: 460px) {
     .top {
       flex-wrap: wrap;
     }
     .right-ctrl {
       width: 100%;
-      justify-content: flex-end;
       padding-left: 50px;
-    }
-    .sub-hint,
-    .sub-box,
-    .sub-indent,
-    .note {
-      margin-left: 0;
     }
   }
 </style>

@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { app } from '../lib/store.svelte'
+  import { app, markTint } from '../lib/store.svelte'
   import { api, type HandoffAgent, type HandoffInfo } from '../lib/api'
   import { backToSwitch } from '../lib/focus'
   import { fmtClock, fmtWhen, has, hookError, t } from '../lib/i18n.svelte'
   import AutoCard from './AutoCard.svelte'
+  import BrandIcon from './BrandIcon.svelte'
   import ConsentPanel from './ConsentPanel.svelte'
   import HooksOff from './HooksOff.svelte'
   import Toggle from './Toggle.svelte'
@@ -87,13 +88,16 @@
 
   const project = (n: { project: string }) => n.project || t('projects.hidden')
   const toolName = (a: HandoffAgent) => (a === 'codex' ? 'Codex' : 'Claude')
+  const brand = (a: HandoffAgent) => (a === 'codex' ? 'openai' : 'anthropic')
   // today's times are a clock time; another day's carries its day
   const clock = (ms: number) => (new Date(ms).toDateString() === new Date().toDateString() ? fmtClock(ms) : fmtWhen(ms))
   const tag = $derived(on && info?.notes.length ? t('limits.handoff.count', { n: info.notes.length }) : '')
   const codexState = $derived(!info?.codex_here ? 'missing' : codexOn ? (info.codex_seen ? 'on' : 'waiting') : 'off')
   // the user goes on in the other tool than the one that wrote the note
   const go = (a: HandoffAgent) =>
-    a === 'codex' ? { label: t('limits.handoff.claude'), found: !!info?.claude_found, missing: 'claude_not_found' } : { label: t('limits.handoff.codex'), found: !!info?.codex_found, missing: 'codex_not_found' }
+    a === 'codex'
+      ? { label: t('limits.handoff.claude'), found: !!info?.claude_found, missing: 'claude_not_found', to: 'claude' as const }
+      : { label: t('limits.handoff.codex'), found: !!info?.codex_found, missing: 'codex_not_found', to: 'codex' as const }
 </script>
 
 {#snippet icon()}
@@ -161,14 +165,14 @@
     {#if claudeOn}<HooksOff setting={info.hooks_off} />{/if}
     {#if on}
       <div class="inset tools" role="group" aria-label={t('limits.handoff.tools')}>
+        <!-- the switch says on or off itself; a word is added only when Codex needs something -->
         <div class="row tool">
-          <b>Claude Code</b>
-          <span class="subtle small">{t(claudeOn ? 'limits.handoff.tool.on' : 'limits.handoff.tool.off')}</span>
+          <span class="tool-name"><BrandIcon provider="anthropic" size={14} color={markTint('anthropic')} />Claude Code</span>
           <Toggle small checked={claudeOn} disabled={busy} label="Claude Code" onchange={(v) => toggleTool('claude', v)} />
         </div>
         <div class="row tool">
-          <b>Codex</b>
-          <span class="subtle small">{t(`limits.handoff.tool.${codexState}`)}</span>
+          <span class="tool-name"><BrandIcon provider="openai" size={14} color={markTint('openai')} />Codex</span>
+          {#if codexState === 'waiting' || codexState === 'missing'}<span class="tool-note">{t(`limits.handoff.tool.${codexState}`)}</span>{/if}
           <Toggle small checked={codexOn} disabled={busy || !info.codex_here} label="Codex" onchange={(v) => toggleTool('codex', v)} />
         </div>
       </div>
@@ -176,15 +180,17 @@
         {#each info.notes as n (n.id)}
           {@const next = go(n.agent)}
           <div class="row note">
-            <svg class="state" role="img" aria-label={t('limits.handoff.state')} width="22" height="22" viewBox="0 0 22 22"><rect x="4" y="2.5" width="14" height="17" rx="2.5" fill="none" stroke="var(--accent)" stroke-width="2" /><path d="M7.5 8h7M7.5 11.5h7M7.5 15h4" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" /></svg>
+            <span class="mark" aria-hidden="true"><BrandIcon provider={brand(n.agent)} size={14} color={markTint(brand(n.agent))} always /></span>
             <div class="who">
-              <span class="name"><b>{project(n)}</b></span>
-              <span class="subtle small spaced"><span>{toolName(n.agent)}</span> <span>{t('limits.handoff.written', { when: clock(n.written_ms) })}</span></span>
+              <b class="name">{project(n)}</b>
+              <span class="meta"><span>{toolName(n.agent)}</span> <span>{t('limits.handoff.written', { when: clock(n.written_ms) })}</span></span>
               {#if failed?.id === n.id}<span class="error small" role="alert">{failed.why}</span>{/if}
             </div>
             <div class="buttons">
-              <button class="btn small" aria-label="{t('limits.handoff.open')}: {project(n)}" onclick={() => run(n.id, api.openHandoffNote)}>{t('limits.handoff.open')}</button>
-              <button class="btn small primary" disabled={!next.found} title={next.found ? undefined : t(`limits.handoff.failed.${next.missing}`)} aria-label="{next.label}: {project(n)}" onclick={() => run(n.id, api.continueHandoff)}>{next.label}</button>
+              <button type="button" class="txt" aria-label="{t('limits.handoff.open')}: {project(n)}" onclick={() => run(n.id, api.openHandoffNote)}>{t('limits.handoff.open')}</button>
+              <button type="button" class="btn small go" disabled={!next.found} title={next.found ? undefined : t(`limits.handoff.failed.${next.missing}`)} aria-label="{next.label}: {project(n)}" onclick={() => run(n.id, api.continueHandoff)}
+                ><BrandIcon provider={next.to === 'codex' ? 'openai' : 'anthropic'} size={13} color={markTint(next.to === 'codex' ? 'openai' : 'anthropic')} />{next.label}</button
+              >
             </div>
           </div>
         {:else}
@@ -200,27 +206,90 @@
 
 <style>
   .row.note {
-    grid-template-columns: 22px minmax(0, 1fr) auto;
+    grid-template-columns: 30px minmax(0, 1fr) auto;
   }
+  /* the name takes the room, then the Codex note when there is one, then the switch */
   .row.tool {
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+    grid-auto-columns: auto;
     padding: 10px 16px;
-    font-size: 13.5px;
   }
-  .row.tool b {
-    font-weight: 600;
+  .tool-name {
+    flex: 1;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13.5px;
+    font-weight: 560;
+  }
+  .tool-note {
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .mark {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    background: var(--surface-2);
+    border: 0.5px solid var(--hairline);
   }
   .who {
     display: grid;
-    gap: 3px;
+    gap: 2px;
     min-width: 0;
   }
   .name {
-    font-size: 14px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .meta {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .meta span + span {
+    margin-left: 4px;
   }
   .buttons {
     display: flex;
-    gap: 8px;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 16px;
+  }
+  .txt {
+    padding: 2px 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 520;
+    color: var(--ink-2);
+    white-space: nowrap;
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 3px;
+    transition:
+      color var(--dur) var(--ease),
+      text-decoration-color var(--dur) var(--ease);
+  }
+  .txt:hover {
+    color: var(--ink);
+    text-decoration-color: var(--hairline-strong);
+  }
+  /* one width for every row's button, so the links beside them line up */
+  .go {
+    min-width: 168px;
+    justify-content: center;
   }
   .empty-line {
     display: flex;
@@ -271,13 +340,15 @@
     margin: 0;
     color: var(--bad-ink);
   }
-  @media (max-width: 720px) {
+  /* only a really narrow card puts the buttons under the note, lined up with its name */
+  @container main (max-width: 600px) {
     .row.note {
-      grid-template-columns: 22px minmax(0, 1fr);
+      grid-template-columns: 30px minmax(0, 1fr);
     }
     .buttons {
       grid-column: 2 / -1;
       flex-wrap: wrap;
+      justify-content: flex-start;
     }
   }
 </style>

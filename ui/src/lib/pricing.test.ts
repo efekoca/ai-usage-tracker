@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ModelPrice } from './api'
-import { editedModels, ownPrice } from './pricing'
+import { editedModels, modelKeys, ownPrice } from './pricing'
 
 const fields = (over = {}) => ({ model: 'my-model', input: '3', output: '15', cache_read: '', cache_write_5m: '', ...over })
 
@@ -13,6 +13,15 @@ describe('ownPrice', () => {
   it('says so when a cache field holds something that is not a price', () => {
     expect(ownPrice(fields({ cache_read: 'abc' }))).toEqual({ error: 'cache' })
     expect(ownPrice(fields({ cache_write_5m: '-1' }))).toEqual({ error: 'cache' })
+  })
+})
+
+describe('modelKeys', () => {
+  it('looks a model up lowercased, then without one date suffix', () => {
+    expect(modelKeys(' Claude-Opus-5 ')).toEqual(['claude-opus-5'])
+    expect(modelKeys('deepseek-chat-20250101')).toEqual(['deepseek-chat-20250101', 'deepseek-chat'])
+    expect(modelKeys('gpt-5.6-2026-03-01')).toEqual(['gpt-5.6-2026-03-01', 'gpt-5.6'])
+    expect(modelKeys('2026-03-01')).toEqual(['2026-03-01'])
   })
 })
 

@@ -5,9 +5,11 @@
   import StatTile from './StatTile.svelte'
   import Explain from './Explain.svelte'
   import BarValue from './BarValue.svelte'
+  import Icon from './Icon.svelte'
 
   let data = $state<SubagentCache | null>(null)
   let failed = $state('')
+  let compareOpen = $state(false)
   $effect(() => {
     void app.tick
     return latest(
@@ -65,8 +67,12 @@
         </StatTile>
       </div>
 
-      <details class="more">
-        <summary>{t('subcache.compare')}</summary>
+      <details class="more" bind:open={compareOpen}>
+        <summary>
+          <span class="more-title">{t('subcache.compare')}</span>
+          <span class="more-hint">{t(compareOpen ? 'subcache.compareHide' : 'subcache.compareShow')}</span>
+          <span class="chev" class:up={compareOpen} aria-hidden="true"><Icon name="chevron" size={12} /></span>
+        </summary>
         <div class="details-body">
           <div class="scroll">
             <table class="compare">
@@ -217,11 +223,43 @@
     padding-top: 12px;
     border-top: 0.5px solid var(--hairline);
   }
+  /* a row that opens like the app's other folds, with its own arrow instead of the browser's triangle */
   .more summary {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 8px;
+    margin: 0 -8px;
+    border-radius: 8px;
+    list-style: none;
     cursor: default;
+    transition: background var(--dur) var(--ease);
+  }
+  .more summary::-webkit-details-marker {
+    display: none;
+  }
+  .more summary:hover {
+    background: var(--surface-hover);
+  }
+  .more-title {
+    flex: 1;
+    min-width: 0;
     font-size: 13px;
-    font-weight: 500;
-    color: var(--ink-2);
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .more-hint {
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .chev {
+    display: inline-flex;
+    color: var(--ink-3);
+    transform: rotate(90deg);
+    transition: transform var(--dur) var(--ease);
+  }
+  .chev.up {
+    transform: rotate(-90deg);
   }
   .details-body {
     margin-top: 12px;

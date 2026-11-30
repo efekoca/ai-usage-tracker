@@ -2,7 +2,6 @@
   import { app, latest } from '../lib/store.svelte'
   import { api, type ContextStats } from '../lib/api'
   import { fmtCompact, fmtInt, fmtMoney, fmtPct, i18n, localDate, t } from '../lib/i18n.svelte'
-  import StatTile from '../components/StatTile.svelte'
   import Histogram from '../components/charts/Histogram.svelte'
   import AreaChart from '../components/charts/AreaChart.svelte'
   import Icon from '../components/Icon.svelte'
@@ -11,6 +10,7 @@
   import Explain from '../components/Explain.svelte'
 
   let c = $state<ContextStats | null>(null)
+  let frame = $state<{ top: number; bottom: number } | undefined>()
   let failed = $state('')
   $effect(() => {
     void app.tick
@@ -65,27 +65,46 @@
 {:else if c.requests === 0}
   <EmptyState icon="context" text={t('context.none')} />
 {:else}
-  <section class="tiles card">
-    <StatTile hero label={t('context.avg')} value={fmtCompact(c.avg)}>
-      <span class="subtle">{t('context.requestCount', { n: fmtInt(c.requests) })}</span>
-    </StatTile>
-    <StatTile label={t('context.median')} value={fmtCompact(c.median)} />
-    <StatTile label={t('context.p90')} hint={t('context.p90Help')} value={fmtCompact(c.p90)} />
-    <StatTile label={t('context.max')} value={fmtCompact(c.max)} />
-    <StatTile label={t('context.long')} hint={t('context.longHelp')} value={fmtMoney(c.long_context_extra_usd)}>
-      <span class="subtle">{t('context.longCount', { n: fmtInt(c.long_context_requests) })}</span>
-    </StatTile>
+  <section class="card size" aria-label={t('context.size')}>
+    <div class="size-head">
+      <h2>{t('context.size')}</h2>
+      <span class="size-sub">{t('context.requestCount', { n: fmtInt(c.requests) })}</span>
+    </div>
+    <!-- from the smallest figure to the largest, so the row reads as the spread it is -->
+    <div class="strip">
+      <div class="cell"><span class="lab">{t('context.median')}</span><b class="val">{fmtCompact(c.median)}</b></div>
+      <div class="cell"><span class="lab">{t('context.s.avg')}</span><b class="val">{fmtCompact(c.avg)}</b></div>
+      <div class="cell"><span class="lab with-help">{t('context.s.p90')}<Explain text={t('context.p90Help')} /></span><b class="val">{fmtCompact(c.p90)}</b></div>
+      <div class="cell"><span class="lab">{t('context.max')}</span><b class="val">{fmtCompact(c.max)}</b></div>
+    </div>
+    {#if c.max > 0}
+      <div class="spread">
+        <span class="spread-bar" role="img" aria-label={t('context.p90Note', { v: fmtCompact(c.p90) })}><span style:width="{Math.min(100, (c.p90 / c.max) * 100)}%"></span></span>
+        <span class="spread-cap"><span>{t('context.p90Note', { v: fmtCompact(c.p90) })}</span><span class="spacer"></span><span class="num">{fmtCompact(c.max)}</span></span>
+      </div>
+    {/if}
+    <div class="long">
+      <span class="with-help"><span class="long-lab">{t('context.long')}</span><Explain text={t('context.longHelp')} /></span>
+      <b class="long-val num">{fmtMoney(c.long_context_extra_usd)}</b>
+      <span class="long-sub">{t('context.longCount', { n: fmtInt(c.long_context_requests) })}</span>
+    </div>
   </section>
 
+  <!-- the two charts share their heading row and plot frame, so their axes line up side by side -->
   <div class="grid2">
     <section class="card">
-      <h2>{t('context.dist')}</h2>
-      <Histogram {bars} format={fmtInt} ariaLabel="{t('context.dist')}: {bars.map((b) => `${b.label} ${b.value}`).join(', ')}" />
+      <div class="chart-head"><h2>{t('context.dist')}</h2></div>
+      <Histogram {bars} bind:frame format={fmtInt} ariaLabel="{t('context.dist')}: {bars.map((b) => `${b.label} ${b.value}`).join(', ')}" />
     </section>
     <section class="card">
-      <h2>{t('context.trend')}</h2>
+      <div class="chart-head">
+        <h2>{t('context.trend')}</h2>
+        <span class="keys" aria-hidden="true">
+          {#each series as s (s.key)}<span class="key"><i style:background={s.color}></i>{s.label}</span>{/each}
+        </span>
+      </div>
       {#if c.daily.length > 0}
-        <AreaChart dates={trend.dates} values={trend.values} {series} sum={false} format={fmtCompact} ariaLabel={t('context.trend')} />
+        <AreaChart dates={trend.dates} values={trend.values} {series} sum={false} legend={false} {frame} format={fmtCompact} ariaLabel={t('context.trend')} />
       {:else}
         <p class="muted small">{t('common.empty')}</p>
       {/if}
@@ -133,16 +152,110 @@
     margin: 0 0 14px;
     max-width: 760px;
   }
-  .tiles {
-    display: grid;
-    grid-template-columns: 1.3fr repeat(4, 1fr);
-    gap: 8px;
+  .size {
+    padding: 0;
     margin-bottom: 16px;
   }
-  @container main (max-width: 940px) {
-    .tiles {
-      grid-template-columns: 1fr 1fr;
+  .size-head {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    padding: 14px 18px 0;
+  }
+  .size-head h2 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 650;
+  }
+  .size-sub,
+  .lab,
+  .long-sub {
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .strip {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px 0;
+    padding: 12px 0 4px;
+  }
+  @container main (max-width: 640px) {
+    .strip {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
+  }
+  .cell {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    padding: 4px 18px;
+  }
+  .cell + .cell {
+    border-left: 0.5px solid var(--hairline);
+  }
+  @container main (max-width: 640px) {
+    .cell:nth-child(3) {
+      border-left: 0;
+    }
+  }
+  .val {
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+  }
+  .spread {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 18px 16px;
+  }
+  .spread-bar {
+    display: block;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--surface-hover);
+    overflow: hidden;
+  }
+  .spread-bar span {
+    display: block;
+    height: 100%;
+    border-radius: 3px;
+    background: var(--accent);
+  }
+  .spread-cap {
+    display: flex;
+    gap: 12px;
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .spacer {
+    flex: 1;
+  }
+  .long {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 16px;
+    padding: 13px 18px 14px;
+    border-top: 0.5px solid var(--hairline);
+  }
+  .long .with-help {
+    flex: 1 1 200px;
+  }
+  .long-lab {
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .long-val {
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+  }
+  .long-sub {
+    flex: 0 1 auto;
   }
   .grid2 {
     display: grid;
@@ -163,6 +276,36 @@
   }
   .table-card {
     padding: 6px 0;
+  }
+  .table-card tbody tr:last-child > * {
+    border-bottom: 0;
+  }
+  .chart-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    margin-bottom: 12px;
+  }
+  .chart-head h2 {
+    margin: 0;
+  }
+  .keys {
+    display: flex;
+    gap: 14px;
+    font-size: 12px;
+    color: var(--ink-2);
+  }
+  .key {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .key i {
+    display: inline-block;
+    width: 10px;
+    height: 3px;
+    border-radius: 2px;
   }
   .scroll {
     overflow-x: auto;

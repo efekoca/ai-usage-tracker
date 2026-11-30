@@ -203,14 +203,16 @@
 {:else}
 <section class="card value">
   <div class="card-head">
-    <h2>{t('value.title')}</h2>
+    <div class="with-help">
+      <h2>{t('value.title')}</h2>
+      <Explain>
+        <p>{t('value.notSavings')}</p>
+        <p>{t('value.lowerBound')}</p>
+        {#if plans?.prices_verified_at}<p>{t('value.source', { d: fmtDate(plans.prices_verified_at) })}</p>{/if}
+      </Explain>
+    </div>
     <span class="pill scope">{t(cycles.some(Boolean) ? 'value.scope.cycle' : 'value.scope.rolling')}</span>
     <AccuracyBadge kind="estimated" compact />
-    <Explain>
-      <p>{t('value.notSavings')}</p>
-      <p>{t('value.lowerBound')}</p>
-      {#if plans?.prices_verified_at}<p>{t('value.source', { d: fmtDate(plans.prices_verified_at) })}</p>{/if}
-    </Explain>
     <span class="spacer"></span>
     <span class="subtle small">{t(lead)}</span>
   </div>

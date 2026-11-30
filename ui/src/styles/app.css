@@ -312,6 +312,20 @@ select.field {
   align-items: center;
   gap: 10px;
 }
+/* a help button stays beside the words it explains instead of wrapping onto a line of its own */
+.with-help {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+h2:has(> .explain),
+h3:has(> .explain) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 /* a tool name led by its mark */
 .brandname {
   display: inline-flex;

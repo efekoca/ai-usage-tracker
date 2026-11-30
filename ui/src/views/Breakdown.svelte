@@ -25,39 +25,41 @@
 
   <section class="card table-card">
     <h2 class="pad">{t('breakdown.models')}</h2>
-    <table>
-      <thead>
-        <tr>
-          <th scope="col">{t('common.model')}</th>
-          <th scope="col" class="num">{t('metric.input')}</th>
-          <th scope="col" class="num">{t('metric.output')}</th>
-          <th scope="col" class="num">{t('metric.cacheRead')}</th>
-          <th scope="col" class="num">{t('metric.cacheWrite')}</th>
-          <th scope="col" class="num">{t('metric.apiEq')}</th>
-          <th scope="col" class="num">{t('breakdown.share')}</th>
-        </tr>
-      </thead>
-      <tbody>
-        {#each r.by_model as g (g.key)}
-          {@const v = metric === 'tokens' ? g.totals.total_tokens : g.totals.cost_usd}
+    <div class="scroll">
+      <table>
+        <thead>
           <tr>
-            <th scope="row">{g.label}</th>
-            <td class="num">{fmtCompact(g.totals.tokens.input)}</td>
-            <td class="num">{fmtCompact(g.totals.tokens.output)}</td>
-            <td class="num">{fmtCompact(g.totals.tokens.cache_read)}</td>
-            <td class="num">{fmtCompact(g.totals.tokens.cache_write)}</td>
-            <td class="num">
-              {#if g.totals.unpriced_events > 0}
-                <span class="unpriced" title={t('overview.unpricedAction')}><Icon name="warning" size={13} /> —</span>
-              {:else}
-                {fmtMoney(g.totals.cost_usd)}
-              {/if}
-            </td>
-            <td class="num"><BarValue pct={(v / total) * 100} text={fmtPct((v / total) * 100, 1)} /></td>
+            <th scope="col">{t('common.model')}</th>
+            <th scope="col" class="num">{t('metric.input')}</th>
+            <th scope="col" class="num">{t('metric.output')}</th>
+            <th scope="col" class="num">{t('metric.cacheRead')}</th>
+            <th scope="col" class="num">{t('metric.cacheWrite')}</th>
+            <th scope="col" class="num">{t('metric.apiEq')}</th>
+            <th scope="col" class="num">{t('breakdown.share')}</th>
           </tr>
-        {/each}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {#each r.by_model as g (g.key)}
+            {@const v = metric === 'tokens' ? g.totals.total_tokens : g.totals.cost_usd}
+            <tr>
+              <th scope="row">{g.label}</th>
+              <td class="num">{fmtCompact(g.totals.tokens.input)}</td>
+              <td class="num">{fmtCompact(g.totals.tokens.output)}</td>
+              <td class="num">{fmtCompact(g.totals.tokens.cache_read)}</td>
+              <td class="num">{fmtCompact(g.totals.tokens.cache_write)}</td>
+              <td class="num">
+                {#if g.totals.unpriced_events > 0}
+                  <span class="unpriced" title={t('overview.unpricedAction')}><Icon name="warning" size={13} /> —</span>
+                {:else}
+                  {fmtMoney(g.totals.cost_usd)}
+                {/if}
+              </td>
+              <td class="num"><BarValue pct={(v / total) * 100} text={fmtPct((v / total) * 100, 1)} /></td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
   </section>
 
   <div class="grid2">
@@ -123,6 +125,9 @@
   }
   .table-card {
     padding: 6px 0;
+  }
+  /* only the table scrolls sideways; the card's heading and its controls stay put */
+  .scroll {
     overflow-x: auto;
   }
   table {

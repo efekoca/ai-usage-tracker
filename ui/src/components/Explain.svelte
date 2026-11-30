@@ -11,6 +11,7 @@
   let right = $state(false)
   let root: HTMLSpanElement | undefined = $state()
   let button: HTMLButtonElement | undefined = $state()
+  let pop: HTMLSpanElement | undefined = $state()
   const id = `explain-${Math.random().toString(36).slice(2, 10)}`
 
   let openTimer: ReturnType<typeof setTimeout> | undefined
@@ -21,9 +22,35 @@
   }
   $effect(() => () => clearTimers())
 
+  // a note that would run past the window's edge moves back inside it
+  $effect(() => {
+    if (!open || !pop) return
+    pop.style.translate = ''
+    const r = pop.getBoundingClientRect()
+    const b = bounds()
+    const lo = b.left + 8
+    const over = r.right - (b.right - 8)
+    const shift = over > 0 ? -Math.min(over, r.left - lo) : r.left < lo ? lo - r.left : 0
+    if (shift) pop.style.translate = `${Math.round(shift)}px 0`
+  })
+
+  /** The left and right edges of the nearest area that clips the note: a scrolling pane or the window. */
+  function bounds() {
+    for (let el = root?.parentElement; el && el !== document.body; el = el.parentElement) {
+      const st = getComputedStyle(el)
+      if (st.overflowX !== 'visible' || st.overflowY !== 'visible') {
+        // its inside, without a scrollbar
+        const left = el.getBoundingClientRect().left + el.clientLeft
+        return { left: Math.max(left, 0), right: Math.min(left + el.clientWidth, window.innerWidth) }
+      }
+    }
+    return { left: 0, right: window.innerWidth }
+  }
   function place() {
-    // a button on the right half of the window opens its text toward the left
-    if (root) right = root.getBoundingClientRect().left > window.innerWidth / 2
+    // a button on the right half of its area opens its text toward the left
+    if (!root) return
+    const b = bounds()
+    right = root.getBoundingClientRect().left > (b.left + b.right) / 2
   }
   function enter() {
     clearTimeout(closeTimer)
@@ -76,7 +103,7 @@
     </button>
   {/if}
   {#if open}
-    <span class="pop" class:right class:wide {id} role="note">
+    <span bind:this={pop} class="pop" class:right class:wide {id} role="note">
       {#if children}{@render children()}{:else}{text}{/if}
     </span>
   {/if}

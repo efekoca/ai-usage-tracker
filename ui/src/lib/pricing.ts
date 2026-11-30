@@ -26,6 +26,15 @@ export function ownPrice(f: OwnFields): ModelPrice | { error: 'need' | 'cache' }
 
 const RATES = ['input', 'output', 'cache_read', 'cache_write_5m', 'cache_write_1h'] as const
 
+/** The keys a model is priced under, as tracker-core's price book looks it up: the id lowercased, then without one date suffix. */
+export function modelKeys(id: string): string[] {
+  const m = id.trim().toLowerCase()
+  const base = m.replace(/-\d{8}$/, '')
+  if (base !== m) return [m, base]
+  const dashed = m.replace(/-\d{4}-\d{2}-\d{2}$/, '')
+  return dashed !== m && dashed ? [m, dashed] : [m]
+}
+
 /**
  * The models to save: those of the user's own and those whose rates differ from the list the form
  * was opened on. A newer list fetched while the form stayed open is then not pinned at old prices.

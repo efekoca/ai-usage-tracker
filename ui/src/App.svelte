@@ -156,13 +156,13 @@
       {/if}
     </nav>
     <main class="content">
-      {#if showToolbar}
-        <Toolbar controls={toolbarControls} />
-      {/if}
       {#if back.view && back.view !== app.view}
         <div class="back">
-          <button class="btn ghost small" onclick={goBack}><Icon name="chevron" size={13} />{t('nav.back', { page: navLabel(back.view) })}</button>
+          <button onclick={goBack}><Icon name="chevron" size={12} />{t('nav.back', { page: navLabel(back.view) })}</button>
         </div>
+      {/if}
+      {#if showToolbar}
+        <Toolbar controls={toolbarControls} />
       {/if}
       <div class="page" class:titled={!showToolbar} bind:this={page} aria-busy={app.loading}>
         {#if app.error}
@@ -248,6 +248,7 @@
   }
   .find {
     display: flex;
+    flex: none;
     align-items: center;
     gap: 10px;
     height: 32px;
@@ -276,7 +277,11 @@
     color: var(--ink-3);
     padding: 12px 10px 4px;
   }
+  /* a little air between items, so a hovered one never merges into the selected one */
   ul {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     list-style: none;
     margin: 0;
     padding: 0;
@@ -404,7 +409,11 @@
     }
     .find {
       justify-content: center;
+      width: 38px;
+      height: 38px;
+      margin: 0 auto 4px;
       padding: 0;
+      border-radius: 10px;
     }
     .section {
       height: 0;
@@ -412,10 +421,16 @@
       margin: 10px 6px;
       border-top: 0.5px solid var(--hairline);
     }
+    ul {
+      gap: 4px;
+    }
     li button {
       justify-content: center;
+      width: 38px;
+      height: 38px;
+      margin: 0 auto;
       padding: 0;
-      height: 36px;
+      border-radius: 10px;
     }
     .scan .small {
       display: none;
@@ -427,21 +442,56 @@
       justify-content: center;
       padding: 9px 0;
     }
-    .page {
-      padding: 6px 20px 28px;
-    }
   }
   .banner {
     margin-bottom: 16px;
   }
+  /* a quiet link above the title, with no box, so nothing sticks out past the page's left edge */
   .back {
-    padding: 10px 20px 0;
+    padding: 14px 28px 0;
   }
   .back button {
-    color: var(--ink-2);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0;
+    margin-left: -3px;
+    border: 0;
+    background: none;
+    color: var(--ink-3);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    transition: color var(--dur) var(--ease);
+  }
+  .back button:hover {
+    color: var(--ink);
   }
   .back :global(svg) {
     transform: rotate(180deg);
+  }
+  /* the title comes up under the link, on pages with the shared toolbar and on pages with their own title */
+  .back + :global(header.bar) {
+    padding-top: 6px;
+  }
+  .back + .page.titled {
+    padding-top: 0;
+  }
+  .back + .page.titled > :global(header:first-of-type) {
+    padding-top: 6px;
+  }
+  .back + .page.titled > .banner:first-child {
+    margin-top: 6px;
+  }
+  /* the same width as the toolbar's, so its title, the back link and the page keep one left edge */
+  @container main (max-width: 1040px) {
+    .page {
+      padding: 6px 20px 28px;
+    }
+    .back {
+      padding: 12px 20px 0;
+    }
   }
   /* a page with its own title starts it 16px down; a banner above it starts there too */
   .titled > .banner:first-child {

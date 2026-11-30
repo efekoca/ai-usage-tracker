@@ -2,7 +2,6 @@
   import { api, type AgentsTools, type Tool, type ToolRow } from '../lib/api'
   import { app, latest, toolColor } from '../lib/store.svelte'
   import { agentLabel, fmtCompact, fmtInt, fmtMoney, fmtPct, has, t, toolLabel } from '../lib/i18n.svelte'
-  import Segmented from './Segmented.svelte'
   import Select from './Select.svelte'
   import Icon from './Icon.svelte'
   import Explain from './Explain.svelte'
@@ -62,54 +61,55 @@
         <h2>{t('agents.title')} <Explain text={t('agents.lead')} /></h2>
         {#if tools.length > 1}
           {@const choices = [{ value: 'all', label: t('tools.all') }, ...tools.map((x) => ({ value: x, label: toolLabel(x) }))]}
-          <span class="wide"><Segmented label={t('agents.title')} value={agentPick} onchange={(v) => (agentTool = v as typeof agentTool)} options={choices} /></span>
-          <span class="narrow"><Select label={t('agents.title')} value={agentPick} minWidth={140} onchange={(v) => (agentTool = v as typeof agentTool)} options={choices} /></span>
+          <Select label="{t('agents.title')}: {t('common.tool')}" prefix={t('common.tool')} value={agentPick} onchange={(v) => (agentTool = v as typeof agentTool)} options={choices} />
         {/if}
       </div>
       {#if !hasSubagents}
         <p class="muted pad empty">{t('agents.none')}</p>
       {/if}
       {#if agentRows.length}
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">{t('agents.col.agent')}</th>
-              {#if agentPick === 'all' && tools.length > 1}<th scope="col">{t('common.tool')}</th>{/if}
-              <th scope="col" class="num">{t('agents.col.runs')}</th>
-              <th scope="col" class="num">{t('agents.col.requests')}</th>
-              <th scope="col" class="num">{t('metric.tokens')}</th>
-              <th scope="col" class="num">{t('metric.apiEq')}</th>
-              <th scope="col" class="num" title={t('agents.shareHelp')}>{t('agents.col.share')}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each agentRows as a (`${a.tool}:${a.agent ?? ''}`)}
-              {@const share = shareOf(a.tool, a.totals.cost_usd, a.totals.total_tokens)}
+        <div class="scroll">
+          <table>
+            <thead>
               <tr>
-                <th scope="row" class:main={a.agent === null}>
-                  <span class="tname"><i class="dot" style="background:{toolColor[a.tool]}" title={toolLabel(a.tool)}></i><span>{agentLabel(a.agent)}</span></span>
-                </th>
-                {#if agentPick === 'all' && tools.length > 1}<td class="subtle small">{toolLabel(a.tool)}</td>{/if}
-                <td class="num">{a.agent === null ? '—' : fmtInt(a.runs)}</td>
-                <td class="num">{fmtInt(a.totals.events)}</td>
-                <td class="num">{fmtCompact(a.totals.total_tokens)}</td>
-                <td class="num">
-                  {#if a.totals.unpriced_events === a.totals.events}<span class="unpriced" title={t('overview.unpricedAction')}><Icon name="warning" size={13} /> —</span>{:else}{fmtMoney(a.totals.cost_usd)}{/if}
-                </td>
-                {#if a.totals.unpriced_events === a.totals.events && a.totals.events > 0 && data.agents.some((x) => x.tool === a.tool && x.totals.cost_usd > 0)}
-                  <td class="num subtle" title={t('overview.unpricedAction')}>—</td>
-                {:else}
-                  <td class="num"><BarValue pct={share * 100} text={fmtPct(share * 100, 1)} /></td>
-                {/if}
+                <th scope="col">{t('agents.col.agent')}</th>
+                {#if agentPick === 'all' && tools.length > 1}<th scope="col">{t('common.tool')}</th>{/if}
+                <th scope="col" class="num">{t('agents.col.runs')}</th>
+                <th scope="col" class="num">{t('agents.col.requests')}</th>
+                <th scope="col" class="num">{t('metric.tokens')}</th>
+                <th scope="col" class="num" title={t('metric.apiEq')}>{t('metric.cost')}</th>
+                <th scope="col" class="num" title={t('agents.shareHelp')}>{t('agents.col.share')}</th>
               </tr>
-            {/each}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {#each agentRows as a (`${a.tool}:${a.agent ?? ''}`)}
+                {@const share = shareOf(a.tool, a.totals.cost_usd, a.totals.total_tokens)}
+                <tr>
+                  <th scope="row" class:main={a.agent === null}>
+                    <span class="tname"><i class="dot" style="background:{toolColor[a.tool]}" title={toolLabel(a.tool)}></i><span>{agentLabel(a.agent)}</span></span>
+                  </th>
+                  {#if agentPick === 'all' && tools.length > 1}<td class="subtle small">{toolLabel(a.tool)}</td>{/if}
+                  <td class="num">{a.agent === null ? '—' : fmtInt(a.runs)}</td>
+                  <td class="num">{fmtInt(a.totals.events)}</td>
+                  <td class="num">{fmtCompact(a.totals.total_tokens)}</td>
+                  <td class="num">
+                    {#if a.totals.unpriced_events === a.totals.events}<span class="unpriced" title={t('overview.unpricedAction')}><Icon name="warning" size={13} /> —</span>{:else}{fmtMoney(a.totals.cost_usd)}{/if}
+                  </td>
+                  {#if a.totals.unpriced_events === a.totals.events && a.totals.events > 0 && data.agents.some((x) => x.tool === a.tool && x.totals.cost_usd > 0)}
+                    <td class="num subtle" title={t('overview.unpricedAction')}>—</td>
+                  {:else}
+                    <td class="num"><BarValue pct={share * 100} text={fmtPct(share * 100, 1)} /></td>
+                  {/if}
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
       {/if}
     </section>
 
     <section class="card table-card">
-      <div class="pad head">
+      <div class="pad head top">
         <div>
           <h2>
             {t('tools.title')}
@@ -122,41 +122,42 @@
         </div>
         {#if toolTools.length > 1}
           {@const choices = [{ value: 'all', label: t('tools.all') }, ...toolTools.map((x) => ({ value: x, label: toolLabel(x) }))]}
-          <span class="wide"><Segmented label={t('tools.title')} value={pick} onchange={(v) => (which = v as typeof which)} options={choices} /></span>
-          <span class="narrow"><Select label={t('tools.title')} value={pick} minWidth={140} onchange={(v) => (which = v as typeof which)} options={choices} /></span>
+          <Select label="{t('tools.title')}: {t('common.tool')}" prefix={t('common.tool')} value={pick} onchange={(v) => (which = v as typeof which)} options={choices} />
         {/if}
       </div>
       {#if rows.length === 0}
         <p class="muted pad empty">{t('tools.none')}</p>
       {:else}
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">{t('tools.col.tool')}</th>
-              <th scope="col" class="num">{t('tools.col.calls')}</th>
-              <th scope="col" class="num">{t('tools.col.share')}</th>
-              <th scope="col" class="num" title={t('tools.errorsHelp')}>{t('tools.col.errors')}</th>
-              <th scope="col" class="num">{t('tools.col.sub')}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each visible as r (r.tool + r.name)}
-              {@const n = toolName(r)}
+        <div class="scroll">
+          <table>
+            <thead>
               <tr>
-                <th scope="row">
-                  <span class="tname"><i class="dot" style="background:{toolColor[r.tool]}" title={toolLabel(r.tool)}></i><span>{n.main}</span></span>
-                  {#if n.sub}<span class="subtle small sub">{n.sub}</span>{/if}
-                </th>
-                <td class="num">{fmtInt(r.calls)}</td>
-                <td class="num"><BarValue pct={(r.calls / Math.max(1, totalCalls)) * 100} text={fmtPct((r.calls / Math.max(1, totalCalls)) * 100, 1)} /></td>
-                <td class="num">
-                  {#if r.known === 0}<span class="subtle small" title={t('tools.errorsHelp')}>{t('tools.noOutcome')}</span>{:else}{fmtPct((r.failed / r.known) * 100, 1)} <span class="subtle small">({fmtInt(r.failed)})</span>{/if}
-                </td>
-                <td class="num">{r.by_subagents ? fmtInt(r.by_subagents) : '—'}</td>
+                <th scope="col">{t('tools.col.tool')}</th>
+                <th scope="col" class="num">{t('tools.col.calls')}</th>
+                <th scope="col" class="num">{t('tools.col.share')}</th>
+                <th scope="col" class="num" title={t('tools.errorsHelp')}>{t('tools.col.errors')}</th>
+                <th scope="col" class="num">{t('tools.col.sub')}</th>
               </tr>
-            {/each}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {#each visible as r (r.tool + r.name)}
+                {@const n = toolName(r)}
+                <tr>
+                  <th scope="row">
+                    <span class="tname"><i class="dot" style="background:{toolColor[r.tool]}" title={toolLabel(r.tool)}></i><span>{n.main}</span></span>
+                    {#if n.sub}<span class="subtle small sub">{n.sub}</span>{/if}
+                  </th>
+                  <td class="num">{fmtInt(r.calls)}</td>
+                  <td class="num"><BarValue pct={(r.calls / Math.max(1, totalCalls)) * 100} text={fmtPct((r.calls / Math.max(1, totalCalls)) * 100, 1)} /></td>
+                  <td class="num">
+                    {#if r.known === 0}<span class="subtle small" title={t('tools.errorsHelp')}>{t('tools.noOutcome')}</span>{:else}{fmtPct((r.failed / r.known) * 100, 1)} <span class="subtle small">({fmtInt(r.failed)})</span>{/if}
+                  </td>
+                  <td class="num">{r.by_subagents ? fmtInt(r.by_subagents) : '—'}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
         <div class="pad foot">
           {#if rows.length > 15}
             <button class="btn ghost small" onclick={() => (showAll = !showAll)}>{showAll ? t('tools.showLess') : t('tools.showAll', { n: rows.length })}</button>
@@ -180,8 +181,11 @@
   }
   .table-card {
     padding: 6px 0;
-    overflow-x: auto;
     min-width: 0;
+  }
+  /* only the table scrolls sideways; the card's heading and its controls stay put */
+  .scroll {
+    overflow-x: auto;
   }
   .pad {
     padding: 10px 20px 0;
@@ -189,24 +193,20 @@
   .head {
     display: flex;
     justify-content: space-between;
-    align-items: flex-start;
-    gap: 12px;
+    align-items: center;
+    gap: 8px 12px;
     flex-wrap: wrap;
+    padding-bottom: 6px;
+  }
+  .head h2 {
+    margin: 0;
+  }
+  .head.top {
+    align-items: flex-start;
   }
   .lead {
     margin: 4px 0 8px;
     max-width: 560px;
-  }
-  .narrow {
-    display: none;
-  }
-  @container main (max-width: 620px) {
-    .wide {
-      display: none;
-    }
-    .narrow {
-      display: contents;
-    }
   }
   .empty {
     padding-bottom: 12px;
@@ -223,11 +223,11 @@
     border-bottom: 0.5px solid var(--hairline);
     white-space: nowrap;
   }
+  /* one line per heading; a narrow card scrolls sideways instead of stacking words */
   thead th {
     color: var(--ink-2);
     font-weight: 500;
     font-size: 12px;
-    white-space: normal;
     vertical-align: bottom;
   }
   /* the first and last cells line up with the card's heading */
