@@ -4,8 +4,6 @@
   import { fmtCompact, fmtDateTime, fmtDuration, fmtInt, fmtMoney, fmtPct, i18n, limitName, limitWindow, t, windowLabel } from '../lib/i18n.svelte'
   import Segmented from './Segmented.svelte'
   import Select from './Select.svelte'
-  import StatTile from './StatTile.svelte'
-  import AccuracyBadge from './AccuracyBadge.svelte'
   import Icon from './Icon.svelte'
   import Explain from './Explain.svelte'
   import BrandIcon from './BrandIcon.svelte'
@@ -113,74 +111,78 @@
   const stateOf = (w: WindowRecord) => (w.full ? 'full' : w.in_progress ? 'running' : w.complete ? 'complete' : 'partial')
   const early = (w: WindowRecord) => w.end_ms !== null && w.resets_at_ms !== null && w.end_ms < w.resets_at_ms
   const ranges = [7, 28, 56, 90, 365, 3650]
+  const lower = (s: string) => s.charAt(0).toLocaleLowerCase(i18n.lang) + s.slice(1)
 </script>
 
-<section class="card filters">
+<div class="toolbar">
   {#if enabled.length > 1}
-    <div class="f">
-      <span class="small muted">{t('history.filter.provider')}</span>
-      <Segmented label={t('history.filter.provider')} value={chosen} onchange={(v) => (provider = v)} options={[{ value: 'all', label: t('history.filter.all') }, ...enabled.map((p) => ({ value: p, label: t(`provider.${p}`) }))]} />
-    </div>
+    <Segmented label={t('history.filter.provider')} value={chosen} onchange={(v) => (provider = v)} options={[{ value: 'all', label: t('history.filter.all') }, ...enabled.map((p) => ({ value: p, label: t(`provider.${p}`) }))]} />
   {/if}
+  <Segmented label={t('history.filter.window')} bind:value={win} options={[{ value: 'five_hour', label: t('history.window.five_hour') }, { value: 'seven_day', label: t('history.window.seven_day') }]} />
   {#if accountChoices.length}
     {@const mixed = new Set(accountChoices.map((a) => a.provider)).size > 1}
-    <div class="f">
-      <span class="small muted">{t('accounts.filter')}</span>
-      <Select
-        label={t('accounts.filter')}
-        value={acct}
-        minWidth={170}
-        options={[{ value: 'all', label: t('history.filter.all') }, ...accountChoices.map((a) => ({ value: accountKey(a.provider, a.id), label: mixed ? providerAccount(a.provider, a.id) : accountName(a.id, a.provider) }))]}
-        onchange={(v) => (acct = v)}
-      />
-    </div>
-  {/if}
-  <div class="f">
-    <span class="small muted">{t('history.filter.window')}</span>
-    <Segmented label={t('history.filter.window')} bind:value={win} options={[{ value: 'five_hour', label: windowLabel('five_hour') }, { value: 'seven_day', label: windowLabel('seven_day') }]} />
-  </div>
-  <div class="f">
-    <span class="small muted">{t('history.filter.range')}</span>
-    <Select label={t('history.filter.range')} value={String(range)} minWidth={140} options={ranges.map((d) => ({ value: String(d), label: t(`history.range.${d}`) }))} onchange={(v) => (range = Number(v))} />
-  </div>
-  <div class="f">
-    <span class="small muted">{t('history.filter.status')}</span>
     <Select
-      label={t('history.filter.status')}
-      value={status}
-      minWidth={160}
-      options={[{ value: 'all', label: t('history.status.all') }, { value: 'full', label: t('history.status.full') }, { value: 'high', label: t('history.status.high', { pct: fmtPct(highAt) }) }, { value: 'complete', label: t('history.status.complete') }]}
-      onchange={(v) => (status = v as typeof status)}
+      label={t('accounts.filter')}
+      prefix={t('accounts.filter')}
+      value={acct}
+      options={[{ value: 'all', label: t('history.filter.all') }, ...accountChoices.map((a) => ({ value: accountKey(a.provider, a.id), label: mixed ? providerAccount(a.provider, a.id) : accountName(a.id, a.provider) }))]}
+      onchange={(v) => (acct = v)}
     />
-  </div>
-  <span class="more"><Explain text={t('history.lead')} label={t('history.explain')} /></span>
-</section>
+  {/if}
+  <Select label={t('history.filter.range')} value={String(range)} options={ranges.map((d) => ({ value: String(d), label: t(`history.range.${d}`) }))} onchange={(v) => (range = Number(v))} />
+  <Select
+    label={t('history.filter.status')}
+    prefix={t('history.filter.status')}
+    value={status}
+    options={[{ value: 'all', label: t('history.status.all') }, { value: 'full', label: t('history.status.full') }, { value: 'high', label: t('history.status.high', { pct: fmtPct(highAt) }) }, { value: 'complete', label: t('history.status.complete') }]}
+    onchange={(v) => (status = v as typeof status)}
+  />
+  <span class="spacer"></span>
+  <Explain text={t('history.lead')} link={t('history.explain')} />
+</div>
 
 {#if view}
-  <section class="tiles card">
-    <StatTile label={t('history.stat.windows')} value={fmtInt(stats.n)} />
-    <StatTile label={t('history.stat.full')} value={fmtInt(stats.full)}>
-      {#if stats.fullMinutes > 0}<span class="subtle">{t('history.stat.fullSub', { d: fmtDuration(stats.fullMinutes * 60000) })}</span>{/if}
-    </StatTile>
-    <StatTile label={t('history.stat.peak')} value={stats.avg === null ? '—' : fmtPct(stats.avg)}>
-      {#if stats.median !== null}<span class="subtle">{t('history.stat.peakSub', { m: fmtPct(stats.median), max: fmtPct(stats.max ?? 0) })}</span>{/if}
-    </StatTile>
-    <StatTile label={t('history.stat.toFull')} value={stats.toFull === null ? '—' : fmtDuration(stats.toFull)}>
-      <span class="subtle">{t('history.stat.toFullSub')}</span>
-    </StatTile>
-  </section>
+  <div class="card stats">
+    <div class="strip">
+      <div class="cell">
+        <span class="lab">{t('history.stat.windows')}</span>
+        <b class="val">{fmtInt(stats.n)}</b>
+        <span class="sub">{t('history.stat.scope', { range: t(`history.range.${range}`), window: lower(windowLabel(win)) })}</span>
+      </div>
+      <div class="cell">
+        <span class="lab">{t('history.stat.full')}</span>
+        <b class="val">{fmtInt(stats.full)}</b>
+        {#if stats.fullMinutes > 0}<span class="sub">{t('history.stat.fullSub', { d: fmtDuration(stats.fullMinutes * 60000) })}</span>{/if}
+      </div>
+      <div class="cell">
+        <span class="lab">{t('history.stat.peak')}</span>
+        <b class="val">{stats.avg === null ? '—' : fmtPct(stats.avg)}</b>
+        {#if stats.median !== null}<span class="sub">{t('history.stat.peakSub', { m: fmtPct(stats.median), max: fmtPct(stats.max ?? 0) })}</span>{/if}
+      </div>
+      <div class="cell">
+        <span class="lab">{t('history.stat.toFull')}</span>
+        <b class="val">{stats.toFull === null ? '—' : fmtDuration(stats.toFull)}</b>
+        <span class="sub">{t('history.stat.toFullSub')}</span>
+      </div>
+    </div>
+  </div>
 
   {#if series.some((s) => s.capacity)}
     <section class="card capacity">
+      <div class="cap-head">
+        <h2>{t('history.cap.title')}</h2>
+        <span class="sub">{t('history.cap.note')}</span>
+        <span class="spacer"></span>
+        <Explain text={t('history.stat.capacityHelp')} link={t('history.cap.how')} />
+      </div>
       {#each series.filter((s) => s.capacity) as s (s.provider + (s.account ?? '') + s.limit_id)}
         {@const c = s.capacity!}
-        <div class="cap" title={t('history.stat.capacityHelp')}>
-          <div class="small muted">{t('history.stat.capacity', { p: limitWindow(nameOf(s), s.window) })}</div>
-          <div class="capv">≈ {fmtMoney(c.median_usd)} <AccuracyBadge kind="estimated" compact /></div>
-          <div class="subtle small">{t('history.stat.capacitySub', { n: c.windows, min: fmtMoney(c.min_usd), max: fmtMoney(c.max_usd) })}</div>
+        <div class="cap-row">
+          <span class="cap-name brandname"><BrandIcon provider={s.provider} size={13} color={markTint(s.provider)} />{limitWindow(nameOf(s), s.window)}</span>
+          <b class="cap-val num">≈ {fmtMoney(c.median_usd)}</b>
+          <span class="cap-range num">{t('history.stat.capacitySub', { n: c.windows, min: fmtMoney(c.min_usd), max: fmtMoney(c.max_usd) })}</span>
         </div>
       {/each}
-      <p class="subtle small capnote"><Icon name="info" size={13} /> {t('history.stat.capacityHelp')}</p>
     </section>
   {/if}
 
@@ -279,56 +281,107 @@
   section {
     margin-bottom: 16px;
   }
-  .filters {
-    position: relative;
+  .toolbar {
     display: flex;
     flex-wrap: wrap;
-    gap: 12px 18px;
-    align-items: flex-end;
-    padding-right: 44px;
+    align-items: center;
+    gap: 10px 12px;
+    margin-bottom: 16px;
   }
-  .f {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
+  .spacer {
+    flex: 1;
   }
-  .more {
-    position: absolute;
-    top: 14px;
-    right: 16px;
+  /* four numbers as one strip: two by two, then one under another, never three over one */
+  .stats {
+    padding: 0;
+    overflow: hidden;
+    margin-bottom: 16px;
   }
-  .tiles {
+  .strip {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 24px;
+    gap: 1px;
+    background: var(--hairline);
   }
-  @container main (max-width: 940px) {
-    .tiles {
+  @container main (max-width: 760px) {
+    .strip {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
+  @container main (max-width: 420px) {
+    .strip {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .cell {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    padding: 16px 18px;
+    background: var(--surface);
+  }
+  .lab,
+  .sub {
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .val {
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+  }
+  /* no clipping here: the note opens below its link */
   .capacity {
+    padding: 0;
+  }
+  .cap-head {
     display: flex;
     flex-wrap: wrap;
-    gap: 12px 40px;
-    align-items: flex-start;
+    align-items: baseline;
+    gap: 6px 12px;
+    padding: 14px 18px 12px;
+    border-bottom: 0.5px solid var(--hairline);
   }
-  .capv {
-    font-size: 22px;
-    font-weight: 650;
-    letter-spacing: -0.02em;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin: 2px 0;
-  }
-  .capnote {
-    flex-basis: 100%;
+  .cap-head h2 {
     margin: 0;
-    display: flex;
-    gap: 6px;
-    align-items: flex-start;
-    max-width: 820px;
+    font-size: 13px;
+    font-weight: 650;
+  }
+  .cap-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 280px);
+    align-items: baseline;
+    gap: 4px 20px;
+    padding: 13px 18px;
+  }
+  @container main (max-width: 640px) {
+    .cap-row {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .cap-row .cap-range {
+      grid-column: 1 / -1;
+      text-align: left;
+    }
+  }
+  .cap-row + .cap-row {
+    border-top: 0.5px solid var(--hairline);
+  }
+  .cap-name {
+    min-width: 0;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .cap-val {
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .cap-range {
+    font-size: 12px;
+    color: var(--ink-3);
+    text-align: right;
   }
   .grid {
     display: grid;

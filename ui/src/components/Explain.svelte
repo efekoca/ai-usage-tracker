@@ -3,7 +3,7 @@
   import { t } from '../lib/i18n.svelte'
   import type { Snippet } from 'svelte'
 
-  let { text = '', label = '', wide = false, children }: { text?: string; label?: string; wide?: boolean; children?: Snippet } = $props()
+  let { text = '', label = '', link = '', wide = false, children }: { text?: string; label?: string; link?: string; wide?: boolean; children?: Snippet } = $props()
 
   let hovered = $state(false)
   let pinned = $state(false)
@@ -68,9 +68,13 @@
 <svelte:window onpointerdown={outside} onkeydown={key} />
 
 <span class="explain" role="presentation" bind:this={root} onmouseenter={enter} onmouseleave={leave}>
-  <button bind:this={button} type="button" class="q" aria-expanded={open} aria-controls={id} aria-label={label || t('explain.label')} onclick={toggle}>
-    <Icon name="help" size={14} />
-  </button>
+  {#if link}
+    <button bind:this={button} type="button" class="q link" aria-expanded={open} aria-controls={id} onclick={toggle}>{link}</button>
+  {:else}
+    <button bind:this={button} type="button" class="q" aria-expanded={open} aria-controls={id} aria-label={label || t('explain.label')} onclick={toggle}>
+      <Icon name="help" size={14} />
+    </button>
+  {/if}
   {#if open}
     <span class="pop" class:right class:wide {id} role="note">
       {#if children}{@render children()}{:else}{text}{/if}
@@ -103,6 +107,27 @@
   .q[aria-expanded='true'] {
     background: var(--surface-hover);
     color: var(--ink);
+  }
+  .q.link {
+    width: auto;
+    height: auto;
+    margin: 0;
+    padding: 2px 0;
+    border-radius: 4px;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 520;
+    white-space: nowrap;
+    color: var(--ink-2);
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 3px;
+  }
+  .q.link:hover,
+  .q.link[aria-expanded='true'] {
+    background: transparent;
+    color: var(--ink);
+    text-decoration-color: var(--hairline-strong);
   }
   .pop {
     position: absolute;
