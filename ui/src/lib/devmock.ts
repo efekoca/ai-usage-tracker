@@ -1,7 +1,7 @@
 // Dev-only IPC mock for running the UI in a plain browser; never in production builds (see main.ts).
 import { mockIPC } from '@tauri-apps/api/mocks'
 import plansJson from '../../../config/plans.json'
-import type { DayPoint, Group, HourPoint, LimitView, Period, Provider, Report, Settings, Totals, PanelModule, TimelineRequest, TrayItem, TraySettings } from './api'
+import type { DayPoint, Filter, Group, HourPoint, LimitView, Period, Provider, Report, Settings, Tip, Totals, PanelModule, TimelineRequest, TrayItem, TraySettings } from './api'
 
 const scenario = new URLSearchParams(location.search)
 let claudeMode = scenario.get('claude')
@@ -569,18 +569,72 @@ function mockSubagentCache() {
   }
 }
 
-function mockTips() {
-  return {
-    tips: [
-      { kind: 'cache_rebuild', requests: 9, sessions: 6, tokens: 1_480_000, extra_usd: 11.42, cost_share_pct: 4.0 },
-      { kind: 'long_context', requests: 22, extra_usd: 6.84, cost_share_pct: 2.4, models: ['gpt-5.6-terra'] },
-      { kind: 'large_contexts', requests: 840, requests_pct: 71.2, cost_usd: 241.3, cost_share_pct: 83.8, threshold: 100_000 },
-      { kind: 'tool_errors', tool: 'codex', name: 'shell', calls: 310, failed: 84, rate_pct: 27.1 },
-    ],
-    requests: 1180,
-    cost_usd: 288.1,
-    tool_calls: 2747,
+function periodDays(p?: Period): number {
+  if (!p) return 7
+  if (p.kind !== 'custom') return rangeDays(p)
+  const from = new Date(p.from + 'T00:00:00').getTime()
+  const to = new Date(p.to + 'T00:00:00').getTime()
+  return Number.isFinite(from) && Number.isFinite(to) ? Math.max(1, Math.round((to - from) / day) + 1) : 14
+}
+
+function mockTips(p?: Period, f?: Filter) {
+  const days = periodDays(p)
+  const tools = f?.tools?.length ? f.tools : null
+  const hasTool = (t: 'claude_code' | 'codex' | 'antigravity' | 'opencode') => !tools || tools.includes(t)
+  const toolScale = tools ? Math.min(1, tools.length / 3) : 1
+  const scale = (days / 7) * toolScale
+  const round2 = (n: number) => Math.round(n * 100) / 100
+  const costUsd = round2(288.1 * scale)
+  const requests = Math.max(1, Math.round(1180 * scale))
+  const toolCalls = Math.max(1, Math.round(2747 * scale))
+  const tips: Tip[] = []
+
+  if (hasTool('claude_code') && scale >= 0.12) {
+    const extra = round2(11.42 * scale)
+    tips.push({
+      kind: 'cache_rebuild',
+      requests: Math.max(1, Math.round(9 * scale)),
+      sessions: Math.max(1, Math.round(6 * scale)),
+      tokens: Math.max(40_000, Math.round(1_480_000 * scale)),
+      extra_usd: extra,
+      cost_share_pct: costUsd > 0 ? round2((extra / costUsd) * 100) : 0,
+    })
   }
+  if ((hasTool('codex') || hasTool('claude_code')) && days >= 3) {
+    const extra = round2(6.84 * scale)
+    tips.push({
+      kind: 'long_context',
+      requests: Math.max(1, Math.round(22 * scale)),
+      extra_usd: extra,
+      cost_share_pct: costUsd > 0 ? round2((extra / costUsd) * 100) : 0,
+      models: ['gpt-5.6-terra'],
+    })
+  }
+  if (hasTool('claude_code') || hasTool('codex')) {
+    const largeCost = round2(241.3 * scale)
+    tips.push({
+      kind: 'large_contexts',
+      requests: Math.max(1, Math.round(840 * scale)),
+      requests_pct: days <= 1 ? 64.5 : 71.2,
+      cost_usd: largeCost,
+      cost_share_pct: days <= 1 ? 78.4 : 83.8,
+      threshold: 100_000,
+    })
+  }
+  if (hasTool('codex') && days >= 3) {
+    const calls = Math.max(20, Math.round(310 * scale))
+    const failed = Math.max(5, Math.round(84 * scale))
+    tips.push({
+      kind: 'tool_errors',
+      tool: 'codex',
+      name: 'shell',
+      calls,
+      failed,
+      rate_pct: round2((failed / calls) * 100),
+    })
+  }
+
+  return { tips, requests, cost_usd: costUsd, tool_calls: toolCalls }
 }
 
 function mockHistory() {
@@ -1243,7 +1297,7 @@ export function installMock() {
             ? { reported: false, sessions: 0, misses: 0, rebuilds: 0, recached_tokens: 0, extra_usd: 0, extra_unknown: null, cost_usd: 0, causes: [], undetermined: 0, days: [], projects: [] }
             : mockMisses()
         case 'get_tips':
-          return mockTips()
+          return mockTips(a.period as Period | undefined, a.filter as Filter | undefined)
         case 'get_limit_history':
           return mockHistory()
         case 'early_restart':
@@ -1267,6 +1321,11 @@ export function installMock() {
               done(null)
             }, 1500),
           )
+        case 'open_url': {
+          const url = String(a.url ?? '')
+          if (url.startsWith('https://')) window.open(url, '_blank', 'noopener,noreferrer')
+          return null
+        }
         case 'check_update':
           update.last_check_ms = Date.now()
           update.available = new URLSearchParams(location.search).get('update') === '1' ? { version: '0.3.1', notes: 'Bug fixes', date: null } : null
