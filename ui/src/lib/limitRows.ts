@@ -32,6 +32,16 @@ export interface LimitGroup {
 const minutes = (l: LimitView) => l.window_minutes ?? Number.MAX_SAFE_INTEGER
 
 /**
+ * How far a window has run, 0 to 100, or null when that is not known. Only a reset still ahead tells:
+ * without one, `window_start_ms` is just the earliest the window could have begun.
+ */
+export function elapsedPct(l: Pick<LimitView, 'window_minutes' | 'resets_at'>, now: number): number | null {
+  const span = (l.window_minutes ?? 0) * 60_000
+  if (span <= 0 || l.resets_at === null || l.resets_at * 1000 <= now) return null
+  return Math.max(0, Math.min(100, ((now - (l.resets_at * 1000 - span)) / span) * 100))
+}
+
+/**
  * One card per provider, account and pool, its windows from the shortest; the user's own estimates join the provider's first card.
  * The accounts in use come first, one provider after another, so every provider shows before a second account does.
  */

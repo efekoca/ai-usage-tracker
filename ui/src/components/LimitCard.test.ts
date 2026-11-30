@@ -41,24 +41,26 @@ function render(g: LimitGroup, capture: Partial<CaptureStatus> | null = null, on
 }
 const text = (t: HTMLElement, sel: string) => [...t.querySelectorAll(sel)].map((e) => e.textContent?.replace(/\s+/g, ' ').trim())
 const button = (t: HTMLElement, label: string) => [...t.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!
+const pct = (el: Element | null, prop: 'left' | 'width') => Number.parseFloat((el as HTMLElement | null)?.style[prop] ?? 'NaN')
 
 describe('a limit card', () => {
   it('marks the user own estimate and leads to where it is set', () => {
     const t = render(group([view({ window: 'seven_day', window_minutes: 10080, source: 'user_threshold', accuracy: 'estimated', used_pct: 140, observed_ms: null })]))
-    expect(text(t, '.wrow .top')).toEqual(['Weekly limit ≈ 100% used Estimated from your own limit'])
+    expect(text(t, '.wrow .side')).toEqual(['≈ 100%'])
+    expect(text(t, '.wrow .caption')).toEqual(['Estimated from your own limit Edit the estimate'])
     button(t, 'Edit the estimate').click()
     expect([app.view, app.limitsTab]).toEqual(['limits', 'plans'])
   })
 
   it('says a pool nobody used yet is unused, with no bar that reads as 0 %', () => {
     const t = render(group([view({ provider: 'google', limit_id: '3p', used_pct: 0, resets_at: null })]))
-    expect(text(t, '.wrow .top')).toEqual(['5-hour limit Not used yet'])
-    expect(t.querySelector('.track')).toBeNull()
+    expect(text(t, '.wrow .caption')).toEqual(['Not used yet'])
+    expect(t.querySelector('.runway')).toBeNull()
   })
 
   it('waits for the first reading of a provider that has none, and shows where it comes from', () => {
     const t = render(group([], 'openai'))
-    expect(text(t, '.wrow .top')).toEqual(['Waiting for the first reading'])
+    expect(text(t, '.wrow .caption')).toEqual(['Waiting for the first reading See the source'])
     button(t, 'See the source').click()
     expect(app.view).toBe('sources')
   })
@@ -66,9 +68,11 @@ describe('a limit card', () => {
   it('offers to turn on the limit reading beside an old reading, and goes to its switch when that fails', async () => {
     const changed = vi.fn()
     mocks.setCapture.mockResolvedValue('ok')
-    const t = render(group([view({ state: 'behind', used_pct: 46 })]), { claude_poll: false }, changed)
-    expect(text(t, '.wrow .top')[0]).toMatch(/^5-hour limit 3 h ago 46% used$/)
+    const t = render(group([view({ state: 'behind', used_pct: 46, usage_since: { total_tokens: 190e6 } as LimitView['usage_since'] })]), { claude_poll: false }, changed)
+    expect(text(t, '.wrow .side')).toEqual(['46% Old reading'])
+    expect(text(t, '.wrow .caption')[0]).toMatch(/^Read 3 h ago\. 190M tokens used since\. Turn on limit reading$/)
     expect(t.querySelector('.fill.old')).not.toBeNull()
+    expect(t.querySelector('.mark')).toBeNull()
     button(t, 'Turn on limit reading').click()
     await settle()
     expect(mocks.setCapture).toHaveBeenCalledWith('claude', true)
@@ -82,5 +86,93 @@ describe('a limit card', () => {
 
     const on = render(group([view({ state: 'behind', used_pct: 46 })]), { claude_poll: true })
     expect(button(on, 'Turn on limit reading')).toBeUndefined()
+  })
+
+  it('runs a window that fills before its reset out to the end, with the time it has run marked', () => {
+    const now = Date.now()
+    const t = render(
+      group([
+        view({
+          window: 'seven_day',
+          window_minutes: 10080,
+          used_pct: 73,
+          observed_ms: now - 4 * 60e3,
+          window_start_ms: now - 4 * 86400e3,
+          resets_at: Math.round(now / 1000 + 3 * 86400),
+          forecast: { kind: 'fills', rate_per_hour: 0.8, fills_at_ms: now + 35 * 3600e3, at_reset_pct: null, basis_minutes: 5760 },
+        }),
+      ]),
+    )
+    expect(text(t, '.wrow .side')).toEqual(['73%'])
+    expect(t.querySelector('.val.bad')).not.toBeNull()
+    expect(pct(t.querySelector('.fill'), 'width')).toBe(73)
+    expect([pct(t.querySelector('.proj'), 'left'), pct(t.querySelector('.proj'), 'width')]).toEqual([73, 27])
+    expect(t.querySelector('.cap')).not.toBeNull()
+    expect(Math.round(pct(t.querySelector('.mark'), 'left'))).toBe(57)
+    expect(text(t, '.caption .ahead')[0]).toMatch(/^At this pace it fills around .+, 37 h before the reset$/)
+  })
+
+  it('waits for a new reading in one sentence, with no bar or value', () => {
+    const t = render(group([view({ window: 'seven_day', window_minutes: 10080, state: 'reset', used_pct: 31, observed_ms: Date.now() - 9 * 86400e3 })]))
+    expect(text(t, '.wrow .caption')).toEqual(['Waiting for a new reading, last read 9 d ago.'])
+    expect(t.querySelector('.runway')).toBeNull()
+    expect(text(t, '.wrow .side')).toEqual([''])
+  })
+
+  it('marks no time and says when it was read for a window whose reset is not known', () => {
+    const t = render(group([view({ used_pct: 31, resets_at: null, window_start_ms: Date.now() - 300 * 60e3 })]))
+    expect(t.querySelector('.mark')).toBeNull()
+    expect(text(t, '.wrow .wname')).toEqual(['5-hour limit Read 3 h ago'])
+    expect(text(t, '.wrow .caption')).toEqual([''])
+  })
+
+  it('turns the runway around when the page shows what is left', () => {
+    app.settings = { limit_display: 'remaining', widget: { warn_at: 70, high_at: 90 } } as never
+    const now = Date.now()
+    try {
+      const t = render(
+        group([
+          view({
+            used_pct: 20,
+            window_start_ms: now - 75 * 60e3,
+            resets_at: Math.round(now / 1000 + 225 * 60),
+            forecast: { kind: 'safe', rate_per_hour: 16, fills_at_ms: null, at_reset_pct: 80, basis_minutes: 75 },
+          }),
+        ]),
+      )
+      expect(text(t, '.wrow .side')).toEqual(['80%'])
+      expect(t.querySelector('.val.bad')).toBeNull()
+      expect(pct(t.querySelector('.fill'), 'width')).toBe(80)
+      expect([pct(t.querySelector('.proj'), 'left'), pct(t.querySelector('.proj'), 'width')]).toEqual([20, 60])
+      expect(t.querySelector('.proj.eat')).not.toBeNull()
+      expect(Math.round(pct(t.querySelector('.mark'), 'left'))).toBe(75)
+      expect(text(t, '.caption .num')[0]).toBe('Time left 75%, left 80%')
+    } finally {
+      app.settings = null
+    }
+  })
+
+  it('opens the details of each window side by side', () => {
+    const share = (name: string, s: number) => ({ project_id: 1, name, hidden: false, totals: { events: 1 }, share: s, estimated_pct: s * 40, unknown_account: false })
+    const t = render(
+      group([
+        view({ local_usage: true, window_usage: { events: 5, total_tokens: 41e6, cost_usd: 31.2 } as LimitView['window_usage'], projects: [share('demo-app', 0.6)] as LimitView['projects'] }),
+        view({ window: 'seven_day', window_minutes: 10080, projects: [share('website', 0.3)] as LimitView['projects'] }),
+      ]),
+    )
+    const details = button(t, 'Details')
+    expect(details.getAttribute('aria-expanded')).toBe('false')
+    expect(t.querySelector('.details')).toBeNull()
+    details.click()
+    flushSync()
+    expect(details.getAttribute('aria-expanded')).toBe('true')
+    expect(t.querySelectorAll('.details .part')).toHaveLength(2)
+    expect(t.querySelector('.details')?.textContent).toContain('demo-app')
+    expect(t.querySelector('.details')?.textContent).toContain('website')
+  })
+
+  it('offers no details where there are none', () => {
+    const t = render(group([view({ provider: 'google', limit_id: '3p', used_pct: 0, resets_at: null })]))
+    expect(button(t, 'Details')).toBeUndefined()
   })
 })
