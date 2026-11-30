@@ -15,6 +15,7 @@
     swatches,
     onchange,
   }: { value: string; label: string; defaultLabel: string; customLabel: string; swatches: Swatch[]; onchange: (v: string) => void } = $props()
+  const isCustom = $derived(!!value && !swatches.some(([c]) => c.toLowerCase() === value.toLowerCase()))
 </script>
 
 <div class="row pick" role="group" aria-label={label}>
@@ -24,7 +25,9 @@
       {#if !c}<span aria-hidden="true">A</span>{/if}
     </button>
   {/each}
-  <input type="color" class="picker" value={value || '#2f6feb'} aria-label={listText([label, customLabel])} onchange={(e) => onchange(e.currentTarget.value)} />
+  <label class="swatchbtn custom" class:sel={isCustom} style={isCustom ? `--c:${value}` : undefined} title={customLabel}>
+    <input type="color" class="picker" value={value || '#2f6feb'} aria-label={listText([label, customLabel])} onchange={(e) => onchange(e.currentTarget.value)} />
+  </label>
 </div>
 
 <style>
@@ -33,6 +36,7 @@
     flex: none;
   }
   .swatchbtn {
+    position: relative;
     width: 24px;
     height: 24px;
     border-radius: 50%;
@@ -46,14 +50,24 @@
     font-weight: 700;
     padding: 0;
   }
-  .swatchbtn.sel {
+  .swatchbtn.custom {
+    background: var(
+      --c,
+      conic-gradient(from 0deg, #eb6834, #f0b429, #1baf7a, #2f6feb, #8b5cf6, #e87ba4, #eb6834)
+    );
+  }
+  .swatchbtn.sel,
+  .swatchbtn.custom:focus-within {
     outline: 2px solid var(--ink);
   }
   .picker {
-    width: 30px;
-    height: 26px;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
     border: 0;
-    background: transparent;
     padding: 0;
+    cursor: default;
   }
 </style>

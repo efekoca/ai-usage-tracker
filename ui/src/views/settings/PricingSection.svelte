@@ -265,7 +265,7 @@
     {#if unpriced.length}
       <h3 class="sub">{t('settings.pricing.own')}</h3>
       <div class="row wrap own">
-        <Select label={t('common.model')} bind:value={own.model} minWidth={190} searchable placeholder="—" options={unpriced.map((m) => ({ value: m, label: m }))} />
+        <Select label={t('common.model')} bind:value={own.model} minWidth={140} searchable placeholder="—" options={unpriced.map((m) => ({ value: m, label: m }))} />
         {#each [['input', t('metric.input')], ['output', t('metric.output')], ['cache_read', t('metric.cacheRead')], ['cache_write_5m', t('cache.write5m')]] as const as [k, label] (k)}
           <label class="own-field">
             <span class="subtle small">{label}</span>
@@ -394,7 +394,7 @@
   }
   .prices th,
   .prices td {
-    padding: 4px 8px;
+    padding: 5px 6px;
     border-bottom: 0.5px solid var(--hairline);
     text-align: left;
     white-space: nowrap;
@@ -402,6 +402,9 @@
   .prices thead th {
     color: var(--ink-2);
     font-weight: 500;
+    white-space: normal;
+    line-height: 1.25;
+    vertical-align: bottom;
   }
   .prices tbody th {
     font-weight: 500;
@@ -410,12 +413,12 @@
     text-align: right !important;
   }
   .cell {
-    width: 72px;
+    width: 62px;
     text-align: right;
     border: 0.5px solid transparent;
     background: transparent;
     border-radius: 6px;
-    padding: 3px 6px;
+    padding: 3px 5px;
     font-variant-numeric: tabular-nums;
   }
   .cell:hover,
@@ -460,16 +463,40 @@
     justify-content: center;
   }
   .own {
-    align-items: flex-end;
-    gap: 8px;
+    display: grid;
+    grid-template-columns: minmax(140px, 1.4fr) repeat(4, minmax(0, 1fr)) auto;
+    align-items: end;
+    gap: 10px 8px;
+  }
+  .own > :global(*) {
+    min-width: 0;
+  }
+  .own :global(.trigger) {
+    width: 100%;
+    min-width: 0 !important;
   }
   .own-field {
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 4px;
+    min-width: 0;
+  }
+  .own-field span {
+    line-height: 1.25;
   }
   .own-field .field {
-    width: 84px;
+    width: 100%;
+    min-width: 0;
+  }
+  @container main (max-width: 760px) {
+    .own {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+    }
+    .own-field {
+      flex: 1 1 92px;
+    }
   }
   .badge-unverified {
     padding: 1px 7px;

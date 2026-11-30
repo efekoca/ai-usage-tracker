@@ -109,7 +109,7 @@
     place-items: center;
     background: var(--surface-2);
     border: 0.5px solid var(--hairline);
-    color: var(--ink);
+    color: var(--ink-2);
   }
   .off .tile {
     color: var(--ink-3);

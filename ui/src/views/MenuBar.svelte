@@ -1011,16 +1011,16 @@
   .cats {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 5px;
   }
   .cat {
     height: 26px;
-    padding: 0 11px;
+    padding: 0 9px;
     border: 0.5px solid var(--hairline-strong);
     border-radius: 999px;
     background: var(--surface);
     color: var(--ink-2);
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 500;
     transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
   }

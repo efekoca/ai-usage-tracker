@@ -1,7 +1,7 @@
 <script lang="ts">
   import { app, latest } from '../lib/store.svelte'
   import { api, type ContextStats } from '../lib/api'
-  import { fmtCompact, fmtInt, fmtMoney, fmtPct, localDate, t } from '../lib/i18n.svelte'
+  import { fmtCompact, fmtInt, fmtMoney, fmtPct, i18n, localDate, t } from '../lib/i18n.svelte'
   import StatTile from '../components/StatTile.svelte'
   import Histogram from '../components/charts/Histogram.svelte'
   import AreaChart from '../components/charts/AreaChart.svelte'
@@ -24,7 +24,10 @@
     )
   })
 
-  const k = (n: number) => (n >= 1_000_000 ? `${n / 1_000_000}M` : `${n / 1000}K`)
+  const k = (n: number) => {
+    const tr = i18n.lang === 'tr'
+    return n >= 1_000_000 ? `${n / 1_000_000}${tr ? 'Mn' : 'M'}` : `${n / 1000}${tr ? 'B' : 'K'}`
+  }
   // short labels so neighbouring bars never collide
   const bucketLabel = (from: number, to: number | null) =>
     to === null ? `≥${k(from)}` : from === 0 ? `<${k(to)}` : to >= 1_000_000 ? `${k(from)}–${k(to)}` : `${from / 1000}–${k(to)}`

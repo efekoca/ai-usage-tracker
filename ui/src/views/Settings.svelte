@@ -103,7 +103,7 @@
   }
   .layout {
     display: grid;
-    grid-template-columns: 210px minmax(0, 1fr);
+    grid-template-columns: 232px minmax(0, 1fr);
     gap: 18px;
     align-items: start;
   }
@@ -127,6 +127,7 @@
     font: inherit;
     font-size: 13.5px;
     text-align: left;
+    white-space: nowrap;
   }
   .sec-nav button:hover {
     background: var(--surface-hover);

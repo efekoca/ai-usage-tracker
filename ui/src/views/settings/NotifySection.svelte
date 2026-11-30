@@ -57,7 +57,7 @@
 </section>
 
 <section class="card group" id="settings-notify">
-  <h2>{t('settings.notify.title')}</h2>
+  <h2>{t('settings.notify.section')}</h2>
   <div class="item">
     <div><span>{t('settings.notify')}</span><div class="subtle small">{t('settings.notify.help')}</div></div>
     <Toggle checked={s.notify.enabled} label={t('settings.notify')} onchange={(v) => saveNotify({ enabled: v })} />
