@@ -141,14 +141,14 @@
   </div>
   <div class="f">
     <span class="small muted">{t('history.filter.range')}</span>
-    <Select label={t('history.filter.range')} value={String(range)} minWidth={150} options={ranges.map((d) => ({ value: String(d), label: t(`history.range.${d}`) }))} onchange={(v) => (range = Number(v))} />
+    <Select label={t('history.filter.range')} value={String(range)} minWidth={140} options={ranges.map((d) => ({ value: String(d), label: t(`history.range.${d}`) }))} onchange={(v) => (range = Number(v))} />
   </div>
   <div class="f">
     <span class="small muted">{t('history.filter.status')}</span>
     <Select
       label={t('history.filter.status')}
       value={status}
-      minWidth={190}
+      minWidth={160}
       options={[{ value: 'all', label: t('history.status.all') }, { value: 'full', label: t('history.status.full') }, { value: 'high', label: t('history.status.high', { pct: fmtPct(highAt) }) }, { value: 'complete', label: t('history.status.complete') }]}
       onchange={(v) => (status = v as typeof status)}
     />
@@ -280,10 +280,12 @@
     margin-bottom: 16px;
   }
   .filters {
+    position: relative;
     display: flex;
     flex-wrap: wrap;
-    gap: 14px 24px;
+    gap: 12px 18px;
     align-items: flex-end;
+    padding-right: 44px;
   }
   .f {
     display: flex;
@@ -291,8 +293,9 @@
     gap: 6px;
   }
   .more {
-    margin-left: auto;
-    padding-bottom: 6px;
+    position: absolute;
+    top: 14px;
+    right: 16px;
   }
   .tiles {
     display: grid;

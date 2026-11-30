@@ -230,11 +230,6 @@
     <span class="spacer"></span>
     <button class="btn" onclick={reset}><Icon name="refresh" size={14} />{t('ws.reset')}</button>
   </header>
-{:else}
-  <div class="subbar">
-    <span class="spacer"></span>
-    <button class="btn small" onclick={reset}><Icon name="refresh" size={14} />{t('ws.reset')}</button>
-  </div>
 {/if}
 
 <div class="studio">
@@ -256,7 +251,12 @@
 
   <div class="panels">
     <section class="card group">
-      <h2>{t('ws.content')}</h2>
+      <div class="group-head">
+        <h2>{t('ws.content')}</h2>
+        {#if embedded}
+          <button class="btn ghost small" onclick={reset}><Icon name="refresh" size={13} />{t('ws.reset')}</button>
+        {/if}
+      </div>
       <ul class="items" aria-label={t('ws.content')}>
         {#each ws.items as it, i (it.kind)}
           <li class:off={!it.enabled}>
@@ -478,10 +478,15 @@
     gap: 12px;
     padding: 16px 0 14px;
   }
-  .subbar {
+  .group-head {
     display: flex;
     align-items: center;
-    margin: -6px 0 12px;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+  .group-head h2 {
+    margin: 0;
   }
   .advanced summary {
     font-size: 14px;

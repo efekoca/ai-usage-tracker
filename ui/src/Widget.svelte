@@ -40,7 +40,11 @@
     const key = `${w}x${h}`
     if (w > 10 && h > 10 && key !== lastSize) {
       lastSize = key
-      await getCurrentWindow().setSize(new LogicalSize(w, h)).catch(() => {})
+      try {
+        await getCurrentWindow().setSize(new LogicalSize(w, h))
+      } catch {
+        /* no window to size (the browser preview) */
+      }
       // a widget anchored to a corner stays flush with it as its size changes
       if (settings?.widget.anchor) await api.placeWidget(settings.widget.anchor, false).catch(() => {})
     }
@@ -95,7 +99,13 @@
   function pointermove(e: PointerEvent) {
     if (down && Math.hypot(e.screenX - down.x, e.screenY - down.y) > 4) {
       down = null
-      if (!settings?.widget.lock_position) getCurrentWindow().startDragging()
+      if (!settings?.widget.lock_position) {
+        try {
+          void getCurrentWindow().startDragging()
+        } catch {
+          /* browser preview */
+        }
+      }
     }
   }
   function pointerup() {

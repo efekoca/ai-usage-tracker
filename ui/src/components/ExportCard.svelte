@@ -193,7 +193,6 @@
   </div>
 
   <div class="item foot">
-    <span class="subtle small">{t('settings.data.backup.help')}</span>
     <button class="btn primary" disabled={busy} onclick={doExport}><Icon name="download" size={15} />{t('settings.data.export')}</button>
   </div>
 
@@ -228,6 +227,10 @@
   }
   .item:last-of-type {
     border-bottom: 0;
+  }
+  .foot {
+    justify-content: flex-end;
+    padding-bottom: 2px;
   }
   .row {
     display: flex;

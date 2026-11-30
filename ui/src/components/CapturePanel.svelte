@@ -151,31 +151,20 @@
             <div class="txt">
               <div class="title-line">
                 <b>{t(`cap.${kind}.name`)}</b>
-                <Explain wide label={t('sources.details')}>
-                  <p>{t(`cap.${kind}.what`)}</p>
-                  <p class="pop-meta">
-                    <b>{t('cap.changes')}:</b>
-                    {#if kind === 'codex' || kind === 'claude' || kind === 'antigravity'}{t(`cap.${kind}.changes`)}
-                    {:else}{t(`cap.${kind}.changes`)} <code>{st.settings_file}</code>{/if}
-                  </p>
-                  <p class="pop-note">{t(`cap.${kind}.note`)}</p>
-                </Explain>
-              </div>
-              <span class="status small">
                 {#if busy === kind}
-                  <span class="spin" aria-hidden="true"></span> {t(missing(kind) ? `cap.${kind}.installing` : 'cap.working')}
+                  <span class="status-inline small"><span class="spin" aria-hidden="true"></span> {t(missing(kind) ? `cap.${kind}.installing` : 'cap.working')}</span>
                 {:else if kind === 'claude'}
-                  {#if !st.claude_candidates_found}<span class="badge off">{t('cap.claude.notInstalled')}</span>{@render installRow('claude')}
+                  {#if !st.claude_candidates_found}<span class="badge off">{t('cap.claude.notInstalled')}</span>
                   {:else if on && st.claude.last_error}<span class="badge warn"><Icon name="warning" size={12} /><span class="msg">{explain('claude', st.claude.last_error, false)}</span></span>
                   {:else if on}<span class="badge ok">{t('cap.codex.ok', { t: ago(st.claude.last_ok_ms) })}</span>
                   {:else}<span class="badge off">{t('common.off')}</span>{/if}
                 {:else if kind === 'codex'}
-                  {#if !st.codex_candidates_found}<span class="badge off">{t('cap.codex.notInstalled')}</span>{@render installRow('codex')}
+                  {#if !st.codex_candidates_found}<span class="badge off">{t('cap.codex.notInstalled')}</span>
                   {:else if on && st.codex.last_error}<span class="badge warn"><Icon name="warning" size={12} /><span class="msg">{explain('codex', st.codex.last_error, false)}</span></span>
                   {:else if on}<span class="badge ok">{t('cap.codex.ok', { t: ago(st.codex.last_ok_ms) })}</span>
                   {:else}<span class="badge off">{t('common.off')}</span>{/if}
                 {:else if kind === 'antigravity'}
-                  {#if !st.antigravity_candidates_found}<span class="badge off">{t('cap.antigravity.notInstalled')}</span>{@render installRow('antigravity')}
+                  {#if !st.antigravity_candidates_found}<span class="badge off">{t('cap.antigravity.notInstalled')}</span>
                   {:else if on && st.antigravity.last_error}<span class="badge warn"><Icon name="warning" size={12} /><span class="msg">{explain('antigravity', st.antigravity.last_error, false)}</span></span>
                   {:else if on}<span class="badge ok">{t('cap.codex.ok', { t: ago(st.antigravity.last_ok_ms) })}</span>
                   {:else}<span class="badge off">{t('common.off')}</span>{/if}
@@ -187,7 +176,19 @@
                   {:else if on || st.otel_error}<span class="badge warn"><Icon name="warning" size={12} /><span class="msg">{st.otel_error ? explain('otel', st.otel_error, false) : t('cap.otel.notListening')}</span></span>
                   {:else}<span class="badge off">{t('common.off')}</span>{/if}
                 {/if}
-              </span>
+                <Explain wide label={t('sources.details')}>
+                  <p>{t(`cap.${kind}.what`)}</p>
+                  <p class="pop-meta">
+                    <b>{t('cap.changes')}:</b>
+                    {#if kind === 'codex' || kind === 'claude' || kind === 'antigravity'}{t(`cap.${kind}.changes`)}
+                    {:else}{t(`cap.${kind}.changes`)} <code>{st.settings_file}</code>{/if}
+                  </p>
+                  <p class="pop-note">{t(`cap.${kind}.note`)}</p>
+                </Explain>
+              </div>
+              {#if busy !== kind && ((kind === 'claude' && !st.claude_candidates_found) || (kind === 'codex' && !st.codex_candidates_found) || (kind === 'antigravity' && !st.antigravity_candidates_found))}
+                {@render installRow(kind)}
+              {/if}
             </div>
             <div class="right-ctrl">
               {#if on && (kind === 'claude' || kind === 'codex' || kind === 'antigravity')}
@@ -307,11 +308,11 @@
     align-items: center;
     gap: 10px;
   }
-  .status {
-    display: flex;
+  .status-inline {
+    display: inline-flex;
     align-items: center;
     gap: 6px;
-    flex-wrap: wrap;
+    color: var(--ink-2);
   }
   .badge {
     display: inline-flex;

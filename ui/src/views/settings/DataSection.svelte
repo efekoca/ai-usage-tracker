@@ -53,7 +53,6 @@
   <p class="subtle small prose">{t('settings.privacy.text', { dir: app.info?.data_dir ?? '' })}</p>
   <div class="item">
     <div><span>{t('settings.network')}</span><div class="subtle small">{t('settings.network.text')}</div></div>
-    <Icon name="lock" size={16} />
   </div>
 </section>
 
