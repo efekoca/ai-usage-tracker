@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { accountName, app, latest, navigate, saveSettings, markTint } from '../lib/store.svelte'
-  import { api, providersOf, type CaptureStatus, type LimitHistoryView, type PlanDef, type PlansFile, type Provider, type Route, type Threshold } from '../lib/api'
+  import { accountName, accountOf, app, latest, navigate, saveSettings, markTint } from '../lib/store.svelte'
+  import { api, providersOf, type CaptureStatus, type LimitHistoryView, type LimitView, type PlanDef, type PlansFile, type Provider, type Route, type Threshold } from '../lib/api'
   import { accountPlan, autoPlan, priceKey } from '../lib/plans'
-  import { groupLimits, sortGroups, type LimitGroup } from '../lib/limitRows'
-  import { fmtCompact, fmtDate, fmtInput, fmtMoney, fmtPct, i18n, limitWindow, listText, parseNumber, t, windowLabel } from '../lib/i18n.svelte'
+  import { groupLimits, rowKind, sortGroups, type LimitGroup } from '../lib/limitRows'
+  import { fmtCompact, fmtDate, fmtDuration, fmtInput, fmtMoney, fmtPct, fmtWhen, i18n, limitName, limitWindow, listText, parseNumber, t, windowLabel } from '../lib/i18n.svelte'
   import LimitCard from '../components/LimitCard.svelte'
   import Icon from '../components/Icon.svelte'
   import BrandIcon from '../components/BrandIcon.svelte'
@@ -41,6 +41,29 @@
           .map((p) => ({ key: `${p}:none`, provider: p, account: null, limit_id: '', active: true, plan: null, rows: [] }))
     return sortGroups([...groups, ...waiting])
   })
+  // the glance counts only the accounts in use: another account's limits are not the ones running out
+  let now = $state(Date.now())
+  $effect(() => {
+    const id = setInterval(() => (now = Date.now()), 30_000)
+    return () => clearInterval(id)
+  })
+  const left = $derived(app.settings?.limit_display === 'remaining')
+  const inUse = $derived(cards.filter((g) => g.active))
+  const shown = $derived(inUse.flatMap((g) => g.rows))
+  // a full window first, then the ones this pace fills, soonest first
+  const current = $derived(shown.filter((l) => rowKind(l) === 'current'))
+  const full = $derived(current.filter((l) => (l.used_pct ?? 0) >= 99.5))
+  const filling = $derived(
+    current.filter((l) => (l.used_pct ?? 0) < 99.5 && l.forecast?.kind === 'fills' && l.forecast.fills_at_ms !== null).sort((a, b) => (a.forecast?.fills_at_ms ?? 0) - (b.forecast?.fills_at_ms ?? 0)),
+  )
+  const short = $derived(full.length + filling.length)
+  // an old reading still knows when its window resets
+  const nextReset = $derived(
+    shown.filter((l) => ['current', 'outdated', 'locked'].includes(rowKind(l)) && l.resets_at !== null && l.resets_at * 1000 > now).sort((a, b) => (a.resets_at ?? 0) - (b.resets_at ?? 0))[0] ?? null,
+  )
+  const unknown = $derived(shown.filter((l) => ['outdated', 'waiting'].includes(rowKind(l))).length + inUse.filter((g) => !g.rows.length).length)
+  const rowName = (l: LimitView) => limitWindow(limitName(l.provider, l.limit_id, accountOf(l)), l.window)
+
   function refresh() {
     api.limits().then((l) => (app.limits = l)).catch(() => {})
     api.captureStatus().then((s) => (capture = s)).catch(() => {})
@@ -365,18 +388,41 @@
     </div>
   </section>
 {:else}
-  {#each routes as r (r.provider)}
-    <div class="banner route" role="status">
-      <span class="icon-text"><Icon name="sync" size={16} /><span><b>{t('route.title')}</b> {routeText(r)}</span></span>
-      <button class="btn ghost small" onclick={() => saveSettings({ router_page: false })}>{t('route.off')}</button>
-    </div>
-  {/each}
   {#if plans}
     <div class="summary">
       <span class="small">{chosen.length ? t('limits.plans.summary', { list: new Intl.ListFormat(i18n.lang, { type: 'conjunction' }).format(chosen) }) : t('limits.plans.none')}</span>
-      <button class="btn ghost small" onclick={() => navigate('limits:plans')}>{chosen.length ? t('limits.plans.edit') : t('limits.plans.choose')}</button>
+      <button type="button" class="txt" onclick={() => navigate('limits:plans')}>{chosen.length ? t('limits.plans.edit') : t('limits.plans.choose')}</button>
     </div>
   {/if}
+
+  {#if cards.length}
+    <section class="glance" aria-label={t('limits.pace.title')}>
+      <div class="tiles">
+        <div class="card tile">
+          <span class="tile-label">{t('limits.sum.fills')}</span>
+          <b class="tile-val" class:bad={short > 0}>{short ? t('limits.sum.count', { n: short }) : t('limits.sum.none')}</b>
+          <span class="tile-sub">{full.length ? t('limits.sum.full', { name: rowName(full[0]) }) : filling.length ? t('limits.sum.fillsAt', { name: rowName(filling[0]), t: fmtWhen(filling[0].forecast?.fills_at_ms ?? 0) }) : t('limits.sum.fillsNone')}</span>
+        </div>
+        <div class="card tile">
+          <span class="tile-label">{t('limits.sum.next')}</span>
+          <b class="tile-val num">{nextReset ? fmtDuration((nextReset.resets_at ?? 0) * 1000 - now) : t('limits.sum.none')}</b>
+          <span class="tile-sub">{nextReset ? rowName(nextReset) : t('limits.sum.nextNone')}</span>
+        </div>
+        <div class="card tile">
+          <span class="tile-label">{t('limits.sum.unknown')}</span>
+          <b class="tile-val">{unknown ? t('limits.sum.count', { n: unknown }) : t('limits.sum.none')}</b>
+          <span class="tile-sub">{unknown ? t('limits.sum.unknownSub') : t('limits.sum.unknownNone')}</span>
+        </div>
+      </div>
+    </section>
+  {/if}
+
+  {#each routes as r (r.provider)}
+    <div class="route" role="status">
+      <span class="route-text"><b>{t('route.title')}</b> {routeText(r)}</span>
+      <button type="button" class="txt" onclick={() => saveSettings({ router_page: false })}>{t('route.off')}</button>
+    </div>
+  {/each}
 
   <LimitNotices bind:covered bind:st={capture} />
   {#if providers.includes('anthropic') && app.settings?.plans.anthropic !== 'api'}<EarlyRestartNotice />{/if}
@@ -385,22 +431,36 @@
     <div class="banner"><Icon name="info" size={16} />{t('limits.none')}</div>
   {/if}
 
+  {#if cards.length}
+    <div class="legend">
+      <h2>{t('limits.pace.title')}</h2>
+      <span class="keys">
+        <span class="key"><span class="swatch"></span>{t(left ? 'limits.pace.keyLeft' : 'limits.pace.keyUsed')}</span>
+        <span class="key"><span class="swatch ahead"></span>{t('limits.pace.keyAhead')}</span>
+        <span class="key"><span class="tick"></span>{t(left ? 'limits.pace.keyNowLeft' : 'limits.pace.keyNow')}</span>
+      </span>
+    </div>
+  {/if}
+
   <div class="cards">
     {#each cards as g (g.key)}
       <LimitCard group={g} {capture} onchanged={refresh} />
     {/each}
   </div>
 
+  {#if cards.some((g) => g.rows.some((l) => l.forecast !== null))}
+    <p class="foot">{t('limits.pace.note')}</p>
+  {/if}
+
   {#if app.settings?.enabled_sources.includes('opencode') && app.limits.some((l) => l.provider === 'anthropic' || l.provider === 'openai')}
-    <p class="subtle small oc-note"><Icon name="info" size={13} />{t('limits.opencode')}</p>
+    <p class="foot">{t('limits.opencode')}</p>
   {/if}
 
   {#if app.settings?.enabled_sources.includes('claude_code') || app.settings?.enabled_sources.includes('codex')}
     <div class="card auto-link">
-      <Icon name="automations" size={16} />
       <span class="small">{autoActive ? t('limits.auto.active', { n: autoActive }) : t('limits.auto.off')}</span>
       <span class="spacer"></span>
-      <button class="btn ghost small" onclick={() => navigate('automations', { from: true })}>{t('limits.auto.open')}</button>
+      <button type="button" class="txt" onclick={() => navigate('automations', { from: true })}>{t('limits.auto.open')}</button>
     </div>
   {/if}
 {/if}
@@ -408,18 +468,168 @@
 <style>
   .auto-link {
     display: flex;
-    align-items: center;
-    gap: 10px;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 10px 16px;
     padding: 12px 16px;
     margin-bottom: 16px;
+    color: var(--ink-2);
   }
   .route {
-    align-items: center;
-    margin-bottom: 16px;
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    padding: 12px 16px;
+    margin-bottom: 14px;
+    border-radius: 12px;
+    background: var(--surface);
+    border: 0.5px solid var(--hairline);
+    font-size: 12.5px;
+    color: var(--ink-2);
   }
-  .route :global(svg) {
-    flex: none;
-    color: var(--accent);
+  .route-text {
+    flex: 1 1 420px;
+    min-width: 0;
+  }
+  .route b {
+    font-weight: 620;
+    color: var(--ink);
+  }
+  .txt {
+    padding: 2px 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 520;
+    color: var(--ink-2);
+    white-space: nowrap;
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 3px;
+    transition:
+      color var(--dur) var(--ease),
+      text-decoration-color var(--dur) var(--ease);
+  }
+  .txt:hover {
+    color: var(--ink);
+    text-decoration-color: var(--hairline-strong);
+  }
+  /* three side by side, or three compact rows when they would not fit: never two over one */
+  .glance {
+    container-type: inline-size;
+    margin-bottom: 14px;
+  }
+  .tiles {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .tile {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 14px 16px 15px;
+    min-width: 0;
+  }
+  .tile-label,
+  .tile-sub {
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .tile-sub {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
+  .tile-val {
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+  }
+  @container (max-width: 540px) {
+    .tiles {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 8px;
+    }
+    .tile {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas:
+        'label value'
+        'sub value';
+      align-items: center;
+      gap: 2px 16px;
+      padding: 11px 14px;
+    }
+    .tile-label {
+      grid-area: label;
+    }
+    .tile-sub {
+      grid-area: sub;
+    }
+    .tile-val {
+      grid-area: value;
+      font-size: 18px;
+    }
+  }
+  .tile-val.bad {
+    color: color-mix(in srgb, var(--serious) 70%, var(--ink));
+  }
+  /* the keys move under the title as one group when they do not fit beside it */
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px 24px;
+    margin: 6px 2px 12px;
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .keys {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 16px;
+  }
+  .legend h2 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 650;
+    color: var(--ink);
+  }
+  .key {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    white-space: nowrap;
+  }
+  .swatch {
+    width: 18px;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--accent);
+  }
+  .swatch.ahead {
+    background: repeating-linear-gradient(135deg, var(--accent) 0 3px, transparent 3px 6px);
+    opacity: 0.75;
+  }
+  .tick {
+    width: 2px;
+    height: 14px;
+    border-radius: 1px;
+    background: var(--ink);
+  }
+  .foot {
+    margin: 0 2px 12px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--ink-3);
   }
   .price {
     display: inline-flex;
@@ -498,21 +708,10 @@
     }
   }
   .cards {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr));
-    gap: 16px;
-    margin-bottom: 16px;
-  }
-  .oc-note {
     display: flex;
-    align-items: flex-start;
-    gap: 6px;
-    margin: -4px 0 16px;
-    line-height: 1.5;
-  }
-  .oc-note :global(svg) {
-    flex: none;
-    margin-top: 2px;
+    flex-direction: column;
+    gap: 12px;
+    margin-bottom: 14px;
   }
   .pill {
     font-size: 11px;
@@ -603,11 +802,11 @@
   }
   .summary {
     display: flex;
-    align-items: center;
+    align-items: baseline;
     flex-wrap: wrap;
     gap: 6px 12px;
-    margin: 0 0 16px;
-    color: var(--ink-2);
+    margin: 0 0 14px;
+    color: var(--ink-3);
   }
   .value {
     margin-bottom: 16px;

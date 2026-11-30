@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { LimitView } from './api'
-import { groupLimits, pickHeadline, rowKind } from './limitRows'
+import { elapsedPct, groupLimits, pickHeadline, rowKind } from './limitRows'
 
 const view = (over: Partial<LimitView>): LimitView =>
   ({ provider: 'anthropic', account: null, active: true, limit_id: '', window: 'five_hour', window_minutes: 300, used_pct: 40, resets_at: 1, observed_ms: 0, source: 'claude_usage', status: null, plan: null, accuracy: 'exact', state: 'fresh', blocked: false, ...over }) as LimitView
@@ -19,6 +19,21 @@ describe('a limit row', () => {
     ['the user own limit', { source: 'user_threshold', accuracy: 'estimated', resets_at: null }, 'estimate'],
   ] as const)('reads %s as %s', (_, over, kind) => {
     expect(rowKind(view(over as Partial<LimitView>))).toBe(kind)
+  })
+})
+
+describe('how far a window has run', () => {
+  const now = 1_000_000_000_000
+  it('counts back from the reset by the window length and stays within 0 and 100', () => {
+    expect(elapsedPct({ window_minutes: 300, resets_at: (now + 225 * 60_000) / 1000 }, now)).toBe(25)
+    expect(elapsedPct({ window_minutes: 10080, resets_at: (now + 3.5 * 86_400_000) / 1000 }, now)).toBe(50)
+    expect(elapsedPct({ window_minutes: 300, resets_at: (now + 400 * 60_000) / 1000 }, now)).toBe(0)
+  })
+
+  it('is unknown without a length or a reset still ahead', () => {
+    expect(elapsedPct({ window_minutes: null, resets_at: (now + 60_000) / 1000 }, now)).toBeNull()
+    expect(elapsedPct({ window_minutes: 300, resets_at: null }, now)).toBeNull()
+    expect(elapsedPct({ window_minutes: 300, resets_at: (now - 60_000) / 1000 }, now)).toBeNull()
   })
 })
 
