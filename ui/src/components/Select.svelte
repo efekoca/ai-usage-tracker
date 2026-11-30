@@ -24,6 +24,7 @@
     placeholder = '',
     minWidth = 0,
     id = undefined,
+    prefix = '',
   }: {
     value?: string
     options: SelectOption[]
@@ -35,6 +36,8 @@
     placeholder?: string
     minWidth?: number
     id?: string
+    /** A short visible word before the value, such as the filter's name. */
+    prefix?: string
   } = $props()
 
   const uid = `sel-${Math.random().toString(36).slice(2, 9)}`
@@ -206,6 +209,7 @@
   onclick={() => (open ? hide() : show())}
   onkeydown={onTriggerKey}
 >
+  {#if prefix}<span class="prefix">{prefix}</span>{/if}
   <span class="value" class:placeholder={!current}>{current ? current.label : placeholder || '—'}</span>
   <span class="chev" aria-hidden="true"><Icon name="chevron" size={14} /></span>
 </button>
@@ -273,6 +277,10 @@
 {/if}
 
 <style>
+  .prefix {
+    flex: none;
+    color: var(--ink-3);
+  }
   .trigger {
     display: inline-flex;
     align-items: center;

@@ -10,9 +10,9 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function render(text = 'How this number is counted.') {
+function render(text = 'How this number is counted.', link = '') {
   const target = document.body.appendChild(document.createElement('div'))
-  const c = mount(Explain, { target, props: { text } })
+  const c = mount(Explain, { target, props: { text, link } })
   flushSync()
   done.push(() => {
     unmount(c)
@@ -72,5 +72,15 @@ describe('Explain', () => {
     flushSync()
     expect(target.querySelector('.pop')).toBeNull()
     expect(document.activeElement).toBe(btn)
+  })
+
+  it('can be opened from a few words instead of the question mark', () => {
+    const target = render('How this number is counted.', 'How it is counted')
+    const btn = target.querySelector<HTMLButtonElement>('.q')!
+    expect(btn.textContent?.trim()).toBe('How it is counted')
+    expect(btn.hasAttribute('aria-label')).toBe(false)
+    btn.click()
+    flushSync()
+    expect(target.querySelector('.pop')?.textContent?.trim()).toBe('How this number is counted.')
   })
 })
