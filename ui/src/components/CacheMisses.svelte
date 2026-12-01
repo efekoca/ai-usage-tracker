@@ -9,6 +9,7 @@
   import BarValue from './BarValue.svelte'
   import Icon from './Icon.svelte'
   import Columns from './charts/Columns.svelte'
+  import { unfold } from '../lib/motion'
 
   let data = $state<CacheMisses | null>(null)
   let failed = $state('')
@@ -151,10 +152,10 @@
                 <tr>
                   <th scope="col" class="toggle-col"><span class="sr-only">{t('sessions.detail')}</span></th>
                   <th scope="col">{t('cachemiss.col.project')}</th>
-                  <th scope="col">{t('cachemiss.misses')}</th>
+                  <th scope="col" class="count">{t('cachemiss.misses')}</th>
                   <th scope="col">{t('cachemiss.col.mainCause')}</th>
-                  <th scope="col" class="num">{t('cachemiss.col.recached')}</th>
-                  <th scope="col" class="num">{t('cachemiss.col.last')}</th>
+                  <th scope="col" class="num opt2">{t('cachemiss.col.recached')}</th>
+                  <th scope="col" class="num opt">{t('cachemiss.col.last')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -171,31 +172,33 @@
                     <td class="conv"><span class="pname" class:dim={g.hidden || !g.project}>{name(g)}</span></td>
                     <td class="count">{#if g.misses}<BarValue pct={(g.misses / most) * 100} text={fmtInt(g.misses)} />{:else}<span class="subtle">—</span>{/if}</td>
                     <td class="why" class:soft={!cause}>
-                      {#if cause}<i class="dot" style:background={colorOf(cause)}></i>{label(cause)}{:else}{t('cachemiss.rebuild')}{/if}
+                      {#if cause}<span class="cause"><i class="dot" style:background={colorOf(cause)}></i><span>{label(cause)}</span></span>{:else}{t('cachemiss.rebuild')}{/if}
                     </td>
-                    <td class="num">{g.recached_tokens ? fmtCompact(g.recached_tokens) : '—'}</td>
-                    <td class="num when">{fmtDateTime(g.last_ms)}</td>
+                    <td class="num opt2">{g.recached_tokens ? fmtCompact(g.recached_tokens) : '—'}</td>
+                    <td class="num when opt">{fmtDateTime(g.last_ms)}</td>
                   </tr>
                   {#if isOpen}
                     <tr class="detail">
-                      <td></td>
+                      <td class="toggle-col"></td>
                       <td colspan="5">
-                        <ul class="events">
-                          {#each g.events as e}
-                            <li class:rebuild={!e.misses}>
-                              <i class="dot" class:hollow={!e.misses} style:background={e.misses ? colorOf(e.causes[0] ?? UNKNOWN) : undefined}></i>
-                              <span class="at">{fmtDateTime(e.ts_ms)}</span>
-                              <span class="where">
-                                {#if e.model}<span class="model">{shortModel(e.model)}</span>{/if}
-                                {#if e.branch}<span class="chip" title={e.branch}><Icon name="branch" size={11} /><span class="branch">{e.branch}</span></span>{/if}
-                              </span>
-                              <span class="what" title={e.misses ? undefined : t('cachemiss.rebuilds.help')}>{what(e)}</span>
-                              <span class="tok">{e.recached_tokens ? fmtCompact(e.recached_tokens) : '—'}</span>
-                              <button class="btn ghost icon" aria-label="{t('cachemiss.open')}: {name(g)}, {fmtDateTime(e.ts_ms)}" title={t('cachemiss.open')} onclick={() => openSession(e)}><Icon name="external" size={13} /></button>
-                            </li>
-                          {/each}
-                          {#if g.more}<li class="older">{t('cachemiss.older', { n: fmtInt(g.more) })}</li>{/if}
-                        </ul>
+                        <div class="unfold" transition:unfold>
+                          <ul class="events">
+                            {#each g.events as e}
+                              <li class:rebuild={!e.misses}>
+                                <i class="dot" class:hollow={!e.misses} style:background={e.misses ? colorOf(e.causes[0] ?? UNKNOWN) : undefined}></i>
+                                <span class="at">{fmtDateTime(e.ts_ms)}</span>
+                                <span class="where">
+                                  {#if e.model}<span class="model">{shortModel(e.model)}</span>{/if}
+                                  {#if e.branch}<span class="chip" title={e.branch}><Icon name="branch" size={11} /><span class="branch">{e.branch}</span></span>{/if}
+                                </span>
+                                <span class="what" title={e.misses ? undefined : t('cachemiss.rebuilds.help')}>{what(e)}</span>
+                                <span class="tok">{e.recached_tokens ? fmtCompact(e.recached_tokens) : '—'}</span>
+                                <button class="btn ghost icon" aria-label="{t('cachemiss.open')}: {name(g)}, {fmtDateTime(e.ts_ms)}" title={t('cachemiss.open')} onclick={() => openSession(e)}><Icon name="external" size={13} /></button>
+                              </li>
+                            {/each}
+                            {#if g.more}<li class="older">{t('cachemiss.older', { n: fmtInt(g.more) })}</li>{/if}
+                          </ul>
+                        </div>
                       </td>
                     </tr>
                   {/if}
@@ -337,15 +340,29 @@
     border-spacing: 0;
     font-size: 13px;
   }
+  /* narrower than the smallest window, as in a side panel: the last time and then the re-written tokens go, both in a row's details */
+  @container main (max-width: 780px) {
+    .projects {
+      min-width: 0;
+    }
+    .projects .opt {
+      display: none;
+    }
+  }
+  @container main (max-width: 620px) {
+    .projects .opt2 {
+      display: none;
+    }
+  }
   .projects th,
   .projects td {
     padding: 9px 10px;
-    border-bottom: 0.5px solid var(--hairline);
     text-align: left;
     vertical-align: middle;
   }
   .projects th {
     padding-top: 0;
+    border-bottom: 0.5px solid var(--hairline);
     font-weight: 500;
     color: var(--ink-2);
     font-size: 12px;
@@ -371,6 +388,11 @@
     justify-content: center;
     color: var(--ink-3);
   }
+  /* the arrow lives inside the row's band, not in a box of its own */
+  .group .icon:hover,
+  .group .icon:active {
+    background: transparent;
+  }
   .chev {
     display: inline-flex;
     transition: transform var(--dur) var(--ease);
@@ -378,44 +400,110 @@
   .chev.down {
     transform: rotate(90deg);
   }
-  /* one rounded band across the row, the arrow inside it and not a box of its own */
+  /* a band, open or under the pointer, sits 3px inside the row's top and bottom edges so its content stays
+     centered and its rounded corners never meet a straight hairline or another band */
   .group td {
-    transition: background var(--dur) var(--ease);
+    position: relative;
+    border-top: 3px solid transparent;
+    border-bottom: 3px solid transparent;
+    padding-top: 7px;
+    padding-bottom: 7px;
+    background-clip: padding-box;
+    transition: background-color 150ms var(--ease);
   }
-  .group:not(.open):hover td {
-    background: var(--surface-hover);
+  .group td::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -3px;
+    border-bottom: 0.5px solid var(--hairline);
+    pointer-events: none;
+    transition: opacity 150ms var(--ease);
   }
-  .group:not(.open):hover td:first-child {
-    border-radius: 8px 0 0 8px;
+  .projects tbody tr.group:last-child > td::after {
+    content: none;
   }
-  .group:not(.open):hover td:last-child {
-    border-radius: 0 8px 8px 0;
+  /* corners stay rounded while the hover tint fades out, instead of snapping square mid-transition */
+  .group > td:first-child {
+    border-radius: 10px 0 0 10px / 13px 0 0 13px;
   }
-  /* an open project and its events share one band, rounded only at its outer corners */
-  tr.open td,
+  .group > td:last-child {
+    border-radius: 0 10px 10px 0 / 0 13px 13px 0;
+  }
+  /* as with the findings on the Tips page, a row that opens shows it when the pointer is over it */
+  @media (hover: hover) and (pointer: fine) {
+    .group:not(.open):hover > td {
+      background: color-mix(in srgb, var(--ink) 3.5%, transparent);
+    }
+    .group:not(.open):hover > td::after,
+    .projects tbody tr.group:has(+ tr.group:not(.open):hover) > td::after {
+      opacity: 0;
+    }
+    .group:hover .icon {
+      color: var(--ink);
+    }
+  }
+  /* an open project and its events share one band, with no seam between them (including while folding shut) */
+  .projects .group.open > td,
+  .projects .group:has(+ tr.detail) > td,
   .detail > td {
     background: var(--surface-hover);
+    background-clip: padding-box;
   }
-  tr.open td:first-child {
-    border-radius: 10px 0 0 0;
+  .projects .group.open > td,
+  .projects .group:has(+ tr.detail) > td {
+    border-bottom-width: 0;
   }
-  tr.open td:last-child {
-    border-radius: 0 10px 0 0;
+  .projects .group.open > td::after,
+  .projects .group:has(+ tr.detail) > td::after,
+  .projects tbody tr.group:has(+ tr.group.open) > td::after {
+    opacity: 0;
+  }
+  .projects .group.open > td:first-child,
+  .projects .group:has(+ tr.detail) > td:first-child {
+    border-radius: 10px 0 0 0 / 13px 0 0 0;
+  }
+  .projects .group.open > td:last-child,
+  .projects .group:has(+ tr.detail) > td:last-child {
+    border-radius: 0 10px 0 0 / 0 13px 0 0;
+  }
+  .detail > td {
+    border-bottom: 2px solid transparent;
+    padding-top: 0;
+    padding-bottom: 0;
   }
   .detail > td:first-child {
-    border-radius: 0 0 0 10px;
+    border-bottom-left-radius: 10px 12px;
   }
   .detail > td:last-child {
-    border-radius: 0 0 10px 0;
+    border-bottom-right-radius: 10px 12px;
   }
-  .group .icon:hover {
-    background: transparent;
+  /* once the last columns have gone, the round corners and the edge's inset move to the cell now at the end */
+  @container main (max-width: 780px) {
+    .projects th.opt2,
+    .projects td.opt2 {
+      padding-right: 12px;
+    }
+    .group > td.opt2 {
+      border-radius: 0 10px 10px 0 / 0 13px 13px 0;
+    }
+    .projects .group.open > td.opt2,
+    .projects .group:has(+ tr.detail) > td.opt2 {
+      border-radius: 0 10px 0 0 / 0 13px 0 0;
+    }
   }
-  .group:hover .icon {
-    color: var(--ink);
-  }
-  tr.open td {
-    border-bottom-color: transparent;
+  @container main (max-width: 620px) {
+    .projects td.why {
+      padding-right: 12px;
+    }
+    .group > td.why {
+      border-radius: 0 10px 10px 0 / 0 13px 13px 0;
+    }
+    .projects .group.open > td.why,
+    .projects .group:has(+ tr.detail) > td.why {
+      border-radius: 0 10px 0 0 / 0 13px 0 0;
+    }
   }
   /* the project takes the room the rest leaves, and a long name shortens */
   .conv {
@@ -433,8 +521,14 @@
     color: var(--ink-2);
     font-weight: 500;
   }
-  .count {
-    width: 150px;
+  /* counts are small integers, not percentages: keep them beside their bar and well clear of the cause column */
+  .projects .count {
+    width: 124px;
+    padding-right: 22px;
+    white-space: nowrap;
+  }
+  .count :global(.val) {
+    min-width: 22px;
   }
   .why {
     white-space: nowrap;
@@ -451,6 +545,11 @@
   .why.soft {
     color: var(--ink-3);
   }
+  .cause {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: 8px;
+  }
   .dot {
     display: inline-block;
     flex: none;
@@ -460,6 +559,9 @@
     border-radius: 50%;
     vertical-align: 1px;
   }
+  .cause .dot {
+    margin: 5.5px 0 0;
+  }
   .dot.hollow {
     box-sizing: border-box;
     border: 1.5px solid var(--ink-3);
@@ -468,14 +570,16 @@
   .when {
     color: var(--ink-2);
   }
-  .detail > td {
-    padding-top: 0;
+  /* the room below the events opens with them */
+  .unfold {
     padding-bottom: 8px;
   }
+  /* an open row takes the width the columns give it and never reshapes them */
   .events {
     list-style: none;
     margin: 0;
     padding: 0;
+    contain: inline-size;
   }
   .events li:first-child {
     border-top: 0.5px solid var(--hairline);
@@ -483,10 +587,21 @@
   .events li {
     display: grid;
     grid-template-columns: 8px 112px minmax(0, 1.1fr) minmax(0, 1.3fr) 64px 26px;
+    grid-template-areas: 'dot at where what tok open';
     align-items: center;
     gap: 12px;
     padding: 7px 0;
     font-size: 12.5px;
+  }
+  .events li > .dot {
+    grid-area: dot;
+  }
+  .events li > .btn {
+    grid-area: open;
+  }
+  .events .icon:hover {
+    background: var(--surface-press);
+    color: var(--ink);
   }
   .events li + li {
     border-top: 0.5px solid var(--hairline);
@@ -495,11 +610,13 @@
     margin: 0;
   }
   .at {
+    grid-area: at;
     color: var(--ink-2);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
   .where {
+    grid-area: where;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -522,7 +639,7 @@
     height: 20px;
     padding: 0 7px;
     border-radius: 6px;
-    background: var(--surface-2);
+    background: var(--surface-press);
     font-size: 11.5px;
     color: var(--ink-2);
   }
@@ -536,14 +653,33 @@
     white-space: nowrap;
   }
   .what {
+    grid-area: what;
     min-width: 0;
   }
   .rebuild .what {
     color: var(--ink-3);
   }
   .tok {
+    grid-area: tok;
     text-align: right;
     font-variant-numeric: tabular-nums;
+  }
+  /* narrower than the smallest window, as in a side panel: the name keeps more room and an event's reason takes a line of its own */
+  @container main (max-width: 700px) {
+    .conv {
+      width: 30%;
+    }
+    .projects .count {
+      width: auto;
+      padding-right: 18px;
+    }
+    .events li {
+      grid-template-columns: 8px auto minmax(0, 1fr) auto 26px;
+      grid-template-areas:
+        'dot at where tok open'
+        '. what what what .';
+      row-gap: 2px;
+    }
   }
   .events li.older {
     display: block;

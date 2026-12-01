@@ -6,6 +6,7 @@
   import AreaChart from '../components/charts/AreaChart.svelte'
   import Icon from '../components/Icon.svelte'
   import StartingLoads from '../components/StartingLoads.svelte'
+  import RowMore from '../components/RowMore.svelte'
   import EmptyState from '../components/EmptyState.svelte'
   import Explain from '../components/Explain.svelte'
 
@@ -118,26 +119,28 @@
         <thead>
           <tr>
             <th scope="col">{t('common.model')}</th>
-            <th scope="col" class="num">{t('context.requests')}</th>
+            <th scope="col" class="num opt" data-col="requests">{t('context.requests')}</th>
             <th scope="col" class="num">{t('context.avg')}</th>
             <th scope="col" class="num">p90</th>
             <th scope="col" class="num">{t('context.max')}</th>
             <th scope="col" class="num">{t('context.threshold')}</th>
             <th scope="col" class="num">{t('context.over')}</th>
             <th scope="col" class="num">{t('context.extra')}</th>
+            <th scope="col" class="row-more"><span class="sr-only">{t('table.more')}</span></th>
           </tr>
         </thead>
         <tbody>
           {#each c.by_model as m (m.model)}
             <tr>
               <th scope="row">{m.model}</th>
-              <td class="num">{fmtInt(m.requests)}</td>
+              <td class="num opt">{fmtInt(m.requests)}</td>
               <td class="num">{fmtCompact(m.avg)}</td>
               <td class="num">{fmtCompact(m.p90)}</td>
               <td class="num">{fmtCompact(m.max)}</td>
               <td class="num">{m.threshold ? fmtCompact(m.threshold) : t('context.noThreshold')}</td>
               <td class="num">{m.threshold ? fmtInt(m.over_threshold) : '—'}</td>
               <td class="num">{m.threshold ? fmtMoney(m.long_context_extra_usd) : '—'}</td>
+              <td class="row-more"><RowMore title={m.model} items={[{ col: 'requests', label: t('context.requests'), value: fmtInt(m.requests) }]} /></td>
             </tr>
           {/each}
         </tbody>
@@ -348,9 +351,36 @@
   .num {
     text-align: right;
     font-variant-numeric: tabular-nums;
+  }
+  td.num {
     white-space: nowrap;
   }
   .pad {
     padding: 12px 20px 6px;
+  }
+  /* narrower than the smallest window, as in a side panel, the request count goes and the columns tighten instead of scrolling sideways */
+  @container main (max-width: 680px) {
+    .opt {
+      display: none;
+    }
+    th,
+    td {
+      padding-left: 8px;
+      padding-right: 8px;
+    }
+  }
+  /* the button that shows what a row has dropped */
+  .table-card th.row-more,
+  .table-card td.row-more {
+    display: none;
+    width: 26px;
+    padding-left: 0;
+    padding-right: 14px;
+  }
+  @container main (max-width: 680px) {
+    .table-card th.row-more,
+    .table-card td.row-more {
+      display: table-cell;
+    }
   }
 </style>

@@ -10,6 +10,7 @@
   import Segmented from '../components/Segmented.svelte'
   import SessionTimeline from '../components/SessionTimeline.svelte'
   import Turns from '../components/Turns.svelte'
+  import { unfold } from '../lib/motion'
 
   let data = $state<Sessions | null>(null)
   let failed = $state('')
@@ -123,16 +124,25 @@
       /* clipboard unavailable */
     }
   }
-  const cols: [Key | null, string, boolean][] = [
+  type Drop = 'opt' | 'opt2' | 'opt3' | 'opt4' | 'opt5'
+  // a narrow page drops the models, the cache hit rate, the request count, the largest context and the length in turn,
+  // which a row's details still show; a sorted column stays, and in the smallest window the length makes way for it
+  const dropOf = (k: Key | null, drop?: Drop) => {
+    if (drop === 'opt') return drop
+    if (drop && sortKey === k) return ''
+    if (k === 'duration' && (sortKey === 'hit' || sortKey === 'requests')) return 'opt3'
+    return drop ?? ''
+  }
+  const cols: [Key | null, string, boolean, Drop?][] = [
     ['started', 'sessions.started', false],
     [null, 'sessions.project', false],
-    [null, 'sessions.models', false],
-    ['duration', 'sessions.duration', true],
-    ['requests', 'sessions.requests', true],
+    [null, 'sessions.models', false, 'opt'],
+    ['duration', 'sessions.duration', true, 'opt5'],
+    ['requests', 'sessions.requests', true, 'opt3'],
     ['tokens', 'metric.tokens', true],
     ['cost', 'metric.apiEq', true],
-    ['hit', 'sessions.hit', true],
-    ['context', 'sessions.maxContext', true],
+    ['hit', 'sessions.hit', true, 'opt2'],
+    ['context', 'sessions.maxContext', true, 'opt4'],
   ]
 </script>
 
@@ -185,8 +195,8 @@
           <thead>
             <tr>
               <th scope="col" class="toggle-col"><span class="sr-only">{t('sessions.detail')}</span></th>
-              {#each cols as [k, label, num] (label)}
-                <th scope="col" class:num aria-sort={k && sortKey === k ? (desc ? 'descending' : 'ascending') : undefined}>
+              {#each cols as [k, label, num, drop] (label)}
+                <th scope="col" class={dropOf(k, drop)} class:num class:edge={k === 'cost' && sortKey !== 'hit' && sortKey !== 'context'} aria-sort={k && sortKey === k ? (desc ? 'descending' : 'ascending') : undefined}>
                   {#if k}
                     <button class="sort" class:active={sortKey === k} onclick={() => sortBy(k)}>
                       {t(label)}{#if sortKey === k}<span aria-hidden="true">{desc ? '↓' : '↑'}</span>{/if}
@@ -209,66 +219,70 @@
                   <i class="dot" style="background:{toolColor[s.tool]}" title={toolLabel(s.tool)}></i>{fmtDateTime(s.started_ms)}
                 </td>
                 <td class="proj" title={projectName(s)}>{projectName(s)}</td>
-                <td class="models">
+                <td class="models opt">
                   {#each s.models.slice(0, 2) as m (m.model)}<span class="chip">{m.model}</span>{/each}
                   {#if s.models.length > 2}<span class="subtle small">+{s.models.length - 2}</span>{/if}
                 </td>
-                <td class="num">{fmtSpan(dur(s))}</td>
-                <td class="num">{fmtInt(s.totals.events)}</td>
+                <td class="num {dropOf('duration', 'opt5')}">{fmtSpan(dur(s))}</td>
+                <td class="num {dropOf('requests', 'opt3')}">{fmtInt(s.totals.events)}</td>
                 <td class="num">{fmtCompact(s.totals.total_tokens)}</td>
-                <td class="num">{s.totals.unpriced_events === s.totals.events ? '—' : fmtMoney(s.totals.cost_usd)}</td>
-                <td class="num">{prompt(s) > 0 ? fmtPct(hit(s) * 100, 1) : '—'}</td>
-                <td class="num">{s.max_context ? fmtCompact(s.max_context) : '—'}</td>
+                <td class="num" class:edge={sortKey !== 'hit' && sortKey !== 'context'}>{s.totals.unpriced_events === s.totals.events ? '—' : fmtMoney(s.totals.cost_usd)}</td>
+                <td class="num {dropOf('hit', 'opt2')}">{prompt(s) > 0 ? fmtPct(hit(s) * 100, 1) : '—'}</td>
+                <td class="num {dropOf('context', 'opt4')}">{s.max_context ? fmtCompact(s.max_context) : '—'}</td>
               </tr>
               {#if isOpen}
                 <tr class="detail">
                   <td></td>
                   <td colspan={cols.length}>
-                    <div class="grid">
-                      <div class="panel">
-                        <div class="stats">
-                          {#each [
-                            [t('metric.input'), fmtCompact(s.totals.tokens.input), 'var(--ink-3)'],
-                            [t('metric.cacheRead'), fmtCompact(s.totals.tokens.cache_read), 'var(--s1)'],
-                            [t('metric.cacheWrite'), fmtCompact(s.totals.tokens.cache_write), 'var(--warning)'],
-                            [t('metric.output'), fmtCompact(s.totals.tokens.output), 'var(--s7)'],
-                            [t('sessions.avgContext'), s.avg_context ? fmtCompact(s.avg_context) : '—', null],
-                            [t('sessions.hit'), prompt(s) > 0 ? fmtPct(hit(s) * 100, 1) : '—', null],
-                          ] as [label, v, color] (label)}
-                            <div class="stat">
-                              <span class="label">{label}</span>
-                              <span class="value num">{v}</span>
-                              {#if color}<i class="tick" style:background={color}></i>{/if}
-                            </div>
-                          {/each}
-                        </div>
-                        <div class="by-model">
-                          <span class="label">{t('sessions.models')}</span>
-                          <div class="used">
-                            {#each s.models as m (m.model)}
-                              <span class="model">
-                                <span class="chip" title={m.model}>{m.model}</span>
-                                <span class="subtle">{t('sessions.requestCount', { n: fmtInt(m.events) })}</span>
-                                <span class="num">{fmtCompact(m.total_tokens)}</span>
-                                <b class="num">{m.unpriced ? '—' : fmtMoney(m.cost_usd)}</b>
-                              </span>
+                    <div class="unfold" transition:unfold>
+                      <div class="grid">
+                        <div class="panel">
+                          <div class="stats">
+                            {#each [
+                              [t('metric.input'), fmtCompact(s.totals.tokens.input), 'var(--ink-3)'],
+                              [t('metric.cacheRead'), fmtCompact(s.totals.tokens.cache_read), 'var(--s1)'],
+                              [t('metric.cacheWrite'), fmtCompact(s.totals.tokens.cache_write), 'var(--warning)'],
+                              [t('metric.output'), fmtCompact(s.totals.tokens.output), 'var(--s7)'],
+                              [t('sessions.avgContext'), s.avg_context ? fmtCompact(s.avg_context) : '—', null],
+                              [t('sessions.hit'), prompt(s) > 0 ? fmtPct(hit(s) * 100, 1) : '—', null],
+                            ] as [label, v, color] (label)}
+                              <div class="stat">
+                                <span class="label">{label}</span>
+                                <span class="value num">{v}</span>
+                                {#if color}<i class="tick" style:background={color}></i>{/if}
+                              </div>
                             {/each}
                           </div>
+                          <div class="by-model">
+                            <span class="label">{t('sessions.models')}</span>
+                            <div class="used">
+                              {#each s.models as m (m.model)}
+                                <span class="model">
+                                  <span class="chip" title={m.model}>{m.model}</span>
+                                  <span class="subtle">{t('sessions.requestCount', { n: fmtInt(m.events) })}</span>
+                                  <span class="num">{fmtCompact(m.total_tokens)}</span>
+                                  <b class="num">{m.unpriced ? '—' : fmtMoney(m.cost_usd)}</b>
+                                </span>
+                              {/each}
+                            </div>
+                          </div>
+                          <div class="meta">
+                            <span class="tool" title={t('sessions.tool')}>
+                              <i class="dot" style:background={toolColor[s.tool]}></i><span class="ink">{toolLabel(s.tool)}</span>
+                              {#if s.client}<span>{clientLabel(`${s.tool}:${s.client}`, s.client)}</span>{/if}
+                              <span class="when-opt3">{t('sessions.requests')} <span class="ink">{fmtInt(s.totals.events)}</span></span>
+                              <span class="when-opt5">{t('sessions.duration')} <span class="ink">{fmtSpan(dur(s))}</span></span>
+                            </span>
+                            <span class="id">
+                              <code title={t('sessions.id')}>{s.session_id}</code>
+                              <button class="btn ghost icon" aria-label={copied === s.session_id ? t('sessions.copied') : t('sessions.copy')} title={copied === s.session_id ? t('sessions.copied') : t('sessions.copy')} onclick={() => copy(s.session_id)}>
+                                <Icon name={copied === s.session_id ? 'check' : 'copy'} size={14} />
+                              </button>
+                            </span>
+                          </div>
                         </div>
-                        <div class="meta">
-                          <span class="tool" title={t('sessions.tool')}>
-                            <i class="dot" style:background={toolColor[s.tool]}></i><span class="ink">{toolLabel(s.tool)}</span>
-                            {#if s.client}<span>{clientLabel(`${s.tool}:${s.client}`, s.client)}</span>{/if}
-                          </span>
-                          <span class="id">
-                            <code title={t('sessions.id')}>{s.session_id}</code>
-                            <button class="btn ghost icon" aria-label={copied === s.session_id ? t('sessions.copied') : t('sessions.copy')} title={copied === s.session_id ? t('sessions.copied') : t('sessions.copy')} onclick={() => copy(s.session_id)}>
-                              <Icon name={copied === s.session_id ? 'check' : 'copy'} size={14} />
-                            </button>
-                          </span>
-                        </div>
+                        <SessionTimeline session={s} />
                       </div>
-                      <SessionTimeline session={s} />
                     </div>
                   </td>
                 </tr>
@@ -327,6 +341,10 @@
     color: var(--ink-2);
     font-size: 12px;
     white-space: nowrap;
+  }
+  /* the card's edge closes the table, so the last row needs no line of its own */
+  tbody tr:last-child > td {
+    border-bottom: 0;
   }
   /* the last cells and the expand arrow line up with the card's heading */
   th:last-child,
@@ -388,6 +406,62 @@
   .models {
     white-space: nowrap;
   }
+  @container main (max-width: 1160px) {
+    .proj {
+      max-width: 140px;
+    }
+  }
+  @container main (max-width: 1120px) {
+    .opt {
+      display: none;
+    }
+  }
+  @container main (max-width: 970px) {
+    .opt2 {
+      display: none;
+    }
+  }
+  /* the request count and the length move into a row's details once their columns have gone */
+  .when-opt3,
+  .when-opt5 {
+    display: none;
+  }
+  @container main (max-width: 880px) {
+    .opt3 {
+      display: none;
+    }
+    .when-opt3 {
+      display: inline;
+      margin-left: 8px;
+    }
+  }
+  /* narrower than the smallest window, as in a side panel */
+  @container main (max-width: 770px) {
+    .opt4 {
+      display: none;
+    }
+    .edge {
+      padding-right: 20px;
+    }
+  }
+  @container main (max-width: 690px) {
+    .opt5 {
+      display: none;
+    }
+    .when-opt5 {
+      display: inline;
+      margin-left: 8px;
+    }
+  }
+  @container main (max-width: 640px) {
+    th,
+    th.num {
+      white-space: normal;
+    }
+    .proj {
+      max-width: 110px;
+    }
+  }
   .chip {
     display: inline-block;
     font-size: 11.5px;
@@ -400,16 +474,35 @@
   tr.open td {
     border-bottom-color: transparent;
   }
+  /* as with the findings on the Tips page, a row that opens shows it when the pointer is over it */
+  .toggles > td {
+    transition: background-color 150ms var(--ease);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    tr.toggles:not(.open):hover > td {
+      background: color-mix(in srgb, var(--ink) 2.5%, transparent);
+    }
+    tr.toggles:hover .toggle-col .btn {
+      background: var(--surface-hover);
+      color: var(--ink);
+    }
+  }
+  /* the room above and below the details opens with them */
   .detail td {
     background: var(--surface-hover, transparent);
-    padding-top: 14px;
-    padding-bottom: 16px;
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+  .unfold {
+    padding: 14px 0 16px;
   }
   /* a wide table scrolls sideways; the details keep to what is in view, less the arrow column (39px) and the cell's padding */
   .grid {
     position: sticky;
     left: 0;
     max-width: calc(var(--visible, 100%) - 39px - 30px);
+    /* an open row takes the width the columns give it and never reshapes them */
+    contain: inline-size;
     display: flex;
     flex-direction: column;
     gap: 8px;

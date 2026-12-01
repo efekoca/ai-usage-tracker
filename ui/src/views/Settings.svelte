@@ -154,7 +154,7 @@
   .pane {
     min-width: 0;
   }
-  /* below this the price table (620px) would no longer fit beside the section list */
+  /* below this the price table (600px) would no longer fit beside the section list */
   @container main (max-width: 960px) {
     .layout {
       grid-template-columns: 1fr;

@@ -6,6 +6,7 @@
   import Explain from './Explain.svelte'
   import Icon from './Icon.svelte'
   import Segmented from './Segmented.svelte'
+  import { unfold } from '../lib/motion'
 
   let { always = false }: { always?: boolean } = $props()
 
@@ -103,8 +104,8 @@
               <th scope="col" class="toggle-col"><span class="sr-only">{t('sessions.detail')}</span></th>
               <th scope="col">{t('turns.turn')}</th>
               <th scope="col" class="num">{t('sessions.requests')}</th>
-              <th scope="col" class="num">{t('turns.agents')}</th>
-              <th scope="col" class="num">{t('turns.calls')}</th>
+              <th scope="col" class="num opt">{t('turns.agents')}</th>
+              <th scope="col" class="num opt">{t('turns.calls')}</th>
               <th scope="col" class="num wide">{t('sessions.duration')}</th>
               <th scope="col" class="num">{t('metric.apiEq')}</th>
             </tr>
@@ -127,8 +128,8 @@
                   </span>
                 </th>
                 <td class="num">{fmtInt(x.requests)}</td>
-                <td class="num">{x.agents ? fmtInt(x.agents) : '—'}</td>
-                <td class="num" title={x.calls_hidden ? t('turns.callsHidden') : undefined}>
+                <td class="num opt">{x.agents ? fmtInt(x.agents) : '—'}</td>
+                <td class="num opt" title={x.calls_hidden ? t('turns.callsHidden') : undefined}>
                   {x.tool_calls && !x.calls_hidden ? fmtInt(x.tool_calls) : '—'}
                   {#if x.tool_failed && !x.calls_hidden}<span class="failed small">{t('turns.failed', { n: fmtInt(x.tool_failed) })}</span>{/if}
                 </td>
@@ -147,31 +148,35 @@
                 <tr class="detail">
                   <td></td>
                   <td colspan="6">
-                    <div class="panel">
-                      <ul class="parts">
-                        {#each x.parts as p (p.agent)}
-                          <li>
-                            <span class="part" class:agent={p.agent !== null}><i></i>{partName(p)}</span>
-                            <span class="subtle num">{t('sessions.requestCount', { n: fmtInt(p.requests) })}</span>
-                            <b class="num">{priced(x) ? fmtMoney(p.cost_usd) : '—'}</b>
-                          </li>
-                        {/each}
-                      </ul>
-                      <div class="meta">
-                        <span class="models">
-                          {#each x.models.slice(0, 3) as m (m)}<span class="chip" title={m}>{m}</span>{/each}
-                          {#if x.models.length > 3}<span class="subtle small">+{x.models.length - 3}</span>{/if}
-                        </span>
-                        <span>{t('turns.tokens', { tokens: fmtCompact(x.total_tokens) })}</span>
-                        <span>{named(toolLabel(x.tool), x.client && clientLabel(`${x.tool}:${x.client}`, x.client))}</span>
-                        <span class="spacer"></span>
-                        {#if x.session_id !== null}
-                          <button class="btn ghost small" onclick={() => openSession(x)}>{t('turns.openSession')}</button>
+                    <div class="unfold" transition:unfold>
+                      <div class="panel">
+                        <ul class="parts">
+                          {#each x.parts as p (p.agent)}
+                            <li>
+                              <span class="part" class:agent={p.agent !== null}><i></i>{partName(p)}</span>
+                              <span class="subtle num">{t('sessions.requestCount', { n: fmtInt(p.requests) })}</span>
+                              <b class="num">{priced(x) ? fmtMoney(p.cost_usd) : '—'}</b>
+                            </li>
+                          {/each}
+                        </ul>
+                        <div class="meta">
+                          <span class="models">
+                            {#each x.models.slice(0, 3) as m (m)}<span class="chip" title={m}>{m}</span>{/each}
+                            {#if x.models.length > 3}<span class="subtle small">+{x.models.length - 3}</span>{/if}
+                          </span>
+                          <span>{t('turns.tokens', { tokens: fmtCompact(x.total_tokens) })}</span>
+                          <span class="when-wide">{t('sessions.duration')} {fmtSpan(x.ended_ms - x.started_ms)}</span>
+                          <span class="when-opt">{t('turns.calls')} {x.tool_calls && !x.calls_hidden ? fmtInt(x.tool_calls) : '—'}</span>
+                          <span>{named(toolLabel(x.tool), x.client && clientLabel(`${x.tool}:${x.client}`, x.client))}</span>
+                          <span class="spacer"></span>
+                          {#if x.session_id !== null}
+                            <button class="btn ghost small" onclick={() => openSession(x)}>{t('turns.openSession')}</button>
+                          {/if}
+                        </div>
+                        {#if x.unpriced_requests > 0}
+                          <p class="subtle small unpriced">{t('turns.unpriced', { n: fmtInt(x.unpriced_requests) })}</p>
                         {/if}
                       </div>
-                      {#if x.unpriced_requests > 0}
-                        <p class="subtle small unpriced">{t('turns.unpriced', { n: fmtInt(x.unpriced_requests) })}</p>
-                      {/if}
                     </div>
                   </td>
                 </tr>
@@ -252,6 +257,10 @@
     text-align: left;
     vertical-align: middle;
   }
+  /* the card's edge closes the table, so the last row needs no line of its own */
+  tbody tr:last-child > td {
+    border-bottom: 0;
+  }
   thead th {
     font-weight: 500;
     color: var(--ink-2);
@@ -301,16 +310,41 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
-  /* on a narrow window the cost stays in view without scrolling sideways */
-  @container main (max-width: 760px) {
-    .wide {
-      display: none;
-    }
+  /* on a narrow page the project is cut shorter and then the length goes, so the cost stays in view without scrolling sideways */
+  @container main (max-width: 940px) {
     tbody th {
       min-width: 150px;
     }
     .project {
       max-width: 110px;
+    }
+  }
+  /* the length and the tool calls move into a turn's details once their columns have gone */
+  .when-wide,
+  .when-opt {
+    display: none;
+  }
+  @container main (max-width: 840px) {
+    .wide {
+      display: none;
+    }
+    .when-wide {
+      display: inline;
+    }
+  }
+  /* narrower than the smallest window, as in a side panel */
+  @container main (max-width: 740px) {
+    .opt {
+      display: none;
+    }
+    .when-opt {
+      display: inline;
+    }
+  }
+  @container main (max-width: 640px) {
+    thead th,
+    thead th.num {
+      white-space: normal;
     }
   }
   .failed {
@@ -358,16 +392,35 @@
   tr.open th {
     border-bottom-color: transparent;
   }
+  /* as with the findings on the Tips page, a row that opens shows it when the pointer is over it */
+  .toggles > * {
+    transition: background-color 150ms var(--ease);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    tr.toggles:not(.open):hover > * {
+      background: color-mix(in srgb, var(--ink) 2.5%, transparent);
+    }
+    tr.toggles:hover .toggle-col .btn {
+      background: var(--surface-hover);
+      color: var(--ink);
+    }
+  }
+  /* the room above and below the details opens with them */
   .detail td {
     background: var(--surface-hover, transparent);
-    padding-top: 14px;
-    padding-bottom: 14px;
+    padding-top: 0;
+    padding-bottom: 0;
   }
+  .unfold {
+    padding: 14px 0;
+  }
+  /* an open turn takes the width the columns give it and never reshapes them */
   .panel {
     border: 0.5px solid var(--hairline-strong);
     border-radius: 12px;
     overflow: hidden;
     max-width: 720px;
+    contain: inline-size;
   }
   .parts {
     list-style: none;

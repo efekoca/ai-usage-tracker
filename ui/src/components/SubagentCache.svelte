@@ -5,6 +5,7 @@
   import StatTile from './StatTile.svelte'
   import Explain from './Explain.svelte'
   import BarValue from './BarValue.svelte'
+  import RowMore from './RowMore.svelte'
   import Icon from './Icon.svelte'
 
   let data = $state<SubagentCache | null>(null)
@@ -139,12 +140,13 @@
               <thead>
                 <tr>
                   <th scope="col">{t('agents.col.agent')}</th>
-                  <th scope="col" class="num" title={t('subcache.perRunHelp')}>{t('agents.col.runs')}</th>
-                  <th scope="col" class="num">{t('cache.promptTokens')}</th>
+                  <th scope="col" class="num opt3" data-col="runs" title={t('subcache.perRunHelp')}>{t('agents.col.runs')}</th>
+                  <th scope="col" class="num opt" data-col="prompt">{t('cache.promptTokens')}</th>
                   <th scope="col" class="num">{t('subcache.hit')}</th>
-                  <th scope="col" class="num" title={t('subcache.col.first.help')}>{t('subcache.col.first')}</th>
-                  <th scope="col" class="num" title={t('cache.reuse.help')}>{t('cache.reuse')}</th>
+                  <th scope="col" class="num opt2" data-col="first" title={t('subcache.col.first.help')}>{t('subcache.col.first')}</th>
+                  <th scope="col" class="num opt" data-col="reuse" title={t('cache.reuse.help')}>{t('cache.reuse')}</th>
                   <th scope="col" class="num" title={t('subcache.perRunHelp')}>{t('subcache.row.writeCost')}</th>
+                  <th scope="col" class="row-more"><span class="sr">{t('table.more')}</span></th>
                 </tr>
               </thead>
               <tbody>
@@ -153,22 +155,34 @@
                   {@const sub = r.agent !== null && r.runs > 0}
                   <tr>
                     <th scope="row" class:main={r.agent === null}>
-                      <span class="tname"><i class="dot" style="background:{toolColor[r.tool]}" title={toolLabel(r.tool)}></i><span>{agentLabel(r.agent)}</span></span>
+                      <span class="tname"><i class="dot" style="background:{toolColor[r.tool]}" title={toolLabel(r.tool)}></i><span class="clip" title={agentLabel(r.agent)}>{agentLabel(r.agent)}</span></span>
                       {#if multiTool}<span class="sub tool">{toolLabel(r.tool)}</span>{/if}
                     </th>
-                    <td class="num">
+                    <td class="num opt3">
                       {#if sub}
                         <span class="v">{fmtInt(r.runs)}</span>
                         <span class="sub">{t('subcache.reqPerRun', { n: fmtDec(r.totals.events / r.runs, 1) })}</span>
                       {:else}<span class="subtle">—</span>{/if}
                     </td>
-                    <td class="num">{fmtCompact(prompt(r.totals.tokens))}</td>
+                    <td class="num opt">{fmtCompact(prompt(r.totals.tokens))}</td>
                     <td class="num"><BarValue pct={h ?? 0} tone="teal" text={pct(h)} /></td>
-                    <td class="num">{#if sub}{pct(shareHit(r.first))}{:else}<span class="subtle">—</span>{/if}</td>
-                    <td class="num">{times(reuse(r.totals))}</td>
+                    <td class="num opt2">{#if sub}{pct(shareHit(r.first))}{:else}<span class="subtle">—</span>{/if}</td>
+                    <td class="num opt">{times(reuse(r.totals))}</td>
                     <td class="num">
                       <span class="v">{priced(r.totals) ? fmtMoney(r.totals.cost.cache_write) : '—'}</span>
                       {#if sub}<span class="sub">{t('subcache.writePerRun', { n: fmtCompact(r.totals.tokens.cache_write / r.runs) })}</span>{/if}
+                    </td>
+                    <td class="row-more">
+                      <RowMore
+                        title={agentLabel(r.agent)}
+                        sub={multiTool ? toolLabel(r.tool) : ''}
+                        items={[
+                          { col: 'runs', label: t('agents.col.runs'), value: sub ? fmtInt(r.runs) : '—', extra: sub ? t('subcache.reqPerRun', { n: fmtDec(r.totals.events / r.runs, 1) }) : '' },
+                          { col: 'prompt', label: t('cache.promptTokens'), value: fmtCompact(prompt(r.totals.tokens)) },
+                          { col: 'first', label: t('subcache.col.first'), value: sub ? pct(shareHit(r.first)) : '—' },
+                          { col: 'reuse', label: t('cache.reuse'), value: times(reuse(r.totals)) },
+                        ]}
+                      />
                     </td>
                   </tr>
                 {/each}
@@ -309,6 +323,39 @@
     border-radius: 50%;
     flex: none;
   }
+  .clip {
+    max-width: 200px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* a narrow page drops each agent's prompt total and reuse, both in the comparison above, instead of scrolling sideways */
+  @container main (max-width: 1060px) {
+    .agents .opt {
+      display: none;
+    }
+    .clip {
+      max-width: 170px;
+    }
+  }
+  @container main (max-width: 860px) {
+    .clip {
+      max-width: 150px;
+    }
+  }
+  /* narrower than the smallest window, as in a side panel: the first request's hit rate, then the runs */
+  @container main (max-width: 820px) {
+    .agents .opt2 {
+      display: none;
+    }
+  }
+  @container main (max-width: 690px) {
+    .agents .opt3 {
+      display: none;
+    }
+    .clip {
+      max-width: 120px;
+    }
+  }
   .v {
     display: block;
   }
@@ -331,5 +378,19 @@
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
+  }
+  /* the button that shows what a row has dropped, from the first step on */
+  .agents th.row-more,
+  .agents td.row-more {
+    display: none;
+    width: 26px;
+    padding-left: 0;
+    padding-right: 4px;
+  }
+  @container main (max-width: 1060px) {
+    .agents th.row-more,
+    .agents td.row-more {
+      display: table-cell;
+    }
   }
 </style>

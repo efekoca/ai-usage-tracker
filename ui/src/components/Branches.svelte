@@ -4,6 +4,7 @@
   import { fmtCompact, fmtDateTime, fmtInt, fmtMoney, fmtPct, t, toolLabel } from '../lib/i18n.svelte'
   import Icon from './Icon.svelte'
   import BarValue from './BarValue.svelte'
+  import RowMore from './RowMore.svelte'
 
   let data = $state<Branches | null>(null)
   let failed = $state('')
@@ -47,13 +48,14 @@
             <tr>
               <th scope="col">{t('branches.col.project')}</th>
               <th scope="col">{t('branches.col.branch')}</th>
-              <th scope="col" class="opt">{t('branches.col.tools')}</th>
-              <th scope="col" class="num">{t('branches.col.sessions')}</th>
-              <th scope="col" class="num">{t('branches.col.requests')}</th>
+              <th scope="col" class="opt" data-col="tools">{t('branches.col.tools')}</th>
+              <th scope="col" class="num opt4" data-col="sessions">{t('branches.col.sessions')}</th>
+              <th scope="col" class="num opt" data-col="requests">{t('branches.col.requests')}</th>
               <th scope="col" class="num">{t('metric.tokens')}</th>
               <th scope="col" class="num">{t('metric.cost')}</th>
-              <th scope="col" class="num">{t('breakdown.share')}</th>
-              <th scope="col" class="num">{t('branches.col.last')}</th>
+              <th scope="col" class="num opt2" data-col="share">{t('breakdown.share')}</th>
+              <th scope="col" class="num opt3" data-col="last">{t('branches.col.last')}</th>
+              <th scope="col" class="row-more"><span class="sr-only">{t('table.more')}</span></th>
             </tr>
           </thead>
           <tbody>
@@ -72,18 +74,31 @@
                 <td class="opt">
                   <span class="tools" aria-label={r.tools.map(toolLabel).join(', ')}>{#each r.tools as tool (tool)}<i class="dot" style="background:{toolColor[tool]}" title={toolLabel(tool)}></i>{/each}</span>
                 </td>
-                <td class="num">{fmtInt(r.sessions)}</td>
-                <td class="num">{fmtInt(r.totals.events)}</td>
+                <td class="num opt4">{fmtInt(r.sessions)}</td>
+                <td class="num opt">{fmtInt(r.totals.events)}</td>
                 <td class="num">{fmtCompact(r.totals.total_tokens)}</td>
                 <td class="num">
                   {#if r.totals.unpriced_events === r.totals.events}<span class="subtle" title={t('settings.pricing.noPrice')}>—</span>{:else}{fmtMoney(r.totals.cost_usd)}{/if}
                 </td>
                 {#if r.totals.unpriced_events === r.totals.events}
-                  <td class="num subtle">—</td>
+                  <td class="num subtle opt2">—</td>
                 {:else}
-                  <td class="num"><BarValue pct={(r.totals.cost_usd / total) * 100} text={fmtPct((r.totals.cost_usd / total) * 100, 1)} /></td>
+                  <td class="num opt2"><BarValue pct={(r.totals.cost_usd / total) * 100} text={fmtPct((r.totals.cost_usd / total) * 100, 1)} /></td>
                 {/if}
-                <td class="num subtle">{fmtDateTime(r.last_ms)}</td>
+                <td class="num subtle opt3">{fmtDateTime(r.last_ms)}</td>
+                <td class="row-more">
+                  <RowMore
+                    title={project(r)}
+                    sub={r.branch ?? (r.branch_hidden ? t('branches.hidden') : t('branches.none'))}
+                    items={[
+                      { col: 'tools', label: t('branches.col.tools'), value: r.tools.map(toolLabel).join(', ') },
+                      { col: 'sessions', label: t('branches.col.sessions'), value: fmtInt(r.sessions) },
+                      { col: 'requests', label: t('branches.col.requests'), value: fmtInt(r.totals.events) },
+                      { col: 'share', label: t('breakdown.share'), value: r.totals.unpriced_events === r.totals.events ? '—' : fmtPct((r.totals.cost_usd / total) * 100, 1) },
+                      { col: 'last', label: t('branches.col.last'), value: fmtDateTime(r.last_ms) },
+                    ]}
+                  />
+                </td>
               </tr>
             {/each}
           </tbody>
@@ -147,7 +162,7 @@
   /* a long project or branch name is cut short, so the numbers keep their room and the headings one line */
   .clip {
     display: inline-block;
-    max-width: 200px;
+    max-width: 180px;
     overflow: hidden;
     text-overflow: ellipsis;
     vertical-align: bottom;
@@ -198,17 +213,62 @@
     text-align: right;
     font-variant-numeric: tabular-nums;
   }
+  /* a narrow page drops the tools and the requests, then the share the cost already tells, instead of scrolling sideways */
+  @container main (max-width: 1160px) {
+    .clip {
+      max-width: 150px;
+    }
+  }
+  @container main (max-width: 1060px) {
+    .opt {
+      display: none;
+    }
+  }
   @container main (max-width: 1040px) {
     th,
     td {
       padding-left: 8px;
       padding-right: 8px;
     }
-    .opt {
+  }
+  @container main (max-width: 990px) {
+    .clip {
+      max-width: 140px;
+    }
+  }
+  @container main (max-width: 930px) {
+    .opt2 {
       display: none;
     }
+  }
+  /* narrower than the smallest window, as in a side panel: the last activity, then the conversation count */
+  @container main (max-width: 760px) {
+    .opt3 {
+      display: none;
+    }
+  }
+  @container main (max-width: 640px) {
+    .opt4 {
+      display: none;
+    }
+  }
+  @container main (max-width: 600px) {
     .clip {
-      max-width: 170px;
+      max-width: 110px;
+    }
+  }
+  /* the button that shows what a row has dropped, from the first step on */
+  .table-card th.row-more,
+  .table-card td.row-more {
+    display: none;
+    width: 26px;
+    padding-left: 0;
+    padding-right: 14px;
+  }
+  @container main (max-width: 1060px) {
+    .table-card th.row-more,
+    .table-card td.row-more {
+      display: table-cell;
     }
   }
 </style>

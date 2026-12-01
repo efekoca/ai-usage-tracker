@@ -407,6 +407,8 @@
   .page {
     flex: 1;
     overflow-y: auto;
+    /* the scrollbar's room is kept, so opening a row that makes the page scroll doesn't narrow everything by its width */
+    scrollbar-gutter: stable;
     padding: 6px 28px 32px;
   }
   /* icon-only sidebar; names remain as tooltips and, visually hidden, for screen readers */

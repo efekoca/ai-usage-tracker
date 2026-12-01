@@ -8,6 +8,7 @@
   import AreaChart from '../components/charts/AreaChart.svelte'
   import Segmented from '../components/Segmented.svelte'
   import BarValue from '../components/BarValue.svelte'
+  import RowMore from '../components/RowMore.svelte'
   import SubagentCache from '../components/SubagentCache.svelte'
   import CacheMisses from '../components/CacheMisses.svelte'
   import LiveCaches from '../components/LiveCaches.svelte'
@@ -122,12 +123,13 @@
         <thead>
           <tr>
             <th scope="col">{breakdown === 'model' ? t('common.model') : breakdown === 'client' ? t('common.tool') : t('common.project')}</th>
-            <th scope="col" class="num">{t('cache.promptTokens')}</th>
-            <th scope="col" class="num">{t('metric.cacheRead')}</th>
-            <th scope="col" class="num">{t('metric.cacheWrite')}</th>
+            <th scope="col" class="num opt" data-col="prompt">{t('cache.promptTokens')}</th>
+            <th scope="col" class="num opt3" data-col="read">{t('metric.cacheRead')}</th>
+            <th scope="col" class="num opt3" data-col="write">{t('metric.cacheWrite')}</th>
             <th scope="col" class="num">{t('cache.hitRate')}</th>
-            <th scope="col" class="num">{t('cache.reuse')}</th>
+            <th scope="col" class="num opt2" data-col="reuse">{t('cache.reuse')}</th>
             <th scope="col" class="num">{t('cache.savings')}</th>
+            <th scope="col" class="row-more"><span class="sr-only">{t('table.more')}</span></th>
           </tr>
         </thead>
         <tbody>
@@ -135,16 +137,27 @@
             {@const k = g.totals.tokens}
             {@const h = hit(k) ?? 0}
             <tr>
-              <th scope="row">
+              <th scope="row" title={label(g)}>
                 {#if breakdown === 'client'}<i class="swatch" style="background:{toolColor[g.key.split(':')[0]]}"></i>{/if}
                 {label(g)}
               </th>
-              <td class="num">{fmtCompact(prompt(k))}</td>
-              <td class="num">{fmtCompact(k.cache_read)}</td>
-              <td class="num">{fmtCompact(k.cache_write)}</td>
+              <td class="num opt">{fmtCompact(prompt(k))}</td>
+              <td class="num opt3">{fmtCompact(k.cache_read)}</td>
+              <td class="num opt3">{fmtCompact(k.cache_write)}</td>
               <td class="num"><BarValue pct={h} tone="teal" text={fmtPct(h, 1)} /></td>
-              <td class="num">{reuse(g.totals) !== null ? `${fmtDec(reuse(g.totals) ?? 0, 1)}×` : '—'}</td>
+              <td class="num opt2">{reuse(g.totals) !== null ? `${fmtDec(reuse(g.totals) ?? 0, 1)}×` : '—'}</td>
               <td class="num" class:neg={g.totals.cache_savings_usd < 0}>{g.totals.unpriced_events === g.totals.events ? '—' : fmtMoney(g.totals.cache_savings_usd)}</td>
+              <td class="row-more">
+                <RowMore
+                  title={label(g)}
+                  items={[
+                    { col: 'prompt', label: t('cache.promptTokens'), value: fmtCompact(prompt(k)) },
+                    { col: 'read', label: t('metric.cacheRead'), value: fmtCompact(k.cache_read) },
+                    { col: 'write', label: t('metric.cacheWrite'), value: fmtCompact(k.cache_write) },
+                    { col: 'reuse', label: t('cache.reuse'), value: reuse(g.totals) !== null ? `${fmtDec(reuse(g.totals) ?? 0, 1)}×` : '—' },
+                  ]}
+                />
+              </td>
             </tr>
           {/each}
         </tbody>
@@ -315,6 +328,9 @@
   }
   tbody th {
     font-weight: 500;
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   tbody th .swatch {
     margin-right: 6px;
@@ -327,6 +343,40 @@
     .table-card td {
       padding-left: 10px;
       padding-right: 10px;
+    }
+    tbody th {
+      max-width: 180px;
+    }
+  }
+  /* a narrow page drops the prompt total, the sum of the parts beside it, then the reuse */
+  @container main (max-width: 960px) {
+    .opt {
+      display: none;
+    }
+  }
+  @container main (max-width: 860px) {
+    .opt2 {
+      display: none;
+    }
+  }
+  /* narrower than the smallest window, as in a side panel, the read and written tokens go; the summary above has them */
+  @container main (max-width: 720px) {
+    .opt3 {
+      display: none;
+    }
+  }
+  /* the button that shows what a row has dropped, from the first step on */
+  .table-card th.row-more,
+  .table-card td.row-more {
+    display: none;
+    width: 26px;
+    padding-left: 0;
+    padding-right: 14px;
+  }
+  @container main (max-width: 960px) {
+    .table-card th.row-more,
+    .table-card td.row-more {
+      display: table-cell;
     }
   }
 </style>

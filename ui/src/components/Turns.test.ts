@@ -3,6 +3,9 @@ import { flushSync, mount, unmount } from 'svelte'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TurnCost, Turns as Report } from '../lib/api'
 
+// the test DOM can't run a row's opening animation, so these tests ask for less motion, as some people do
+vi.stubGlobal('matchMedia', (media: string) => ({ matches: media.includes('reduce'), media, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false }))
+
 const mocks = vi.hoisted(() => ({ turnCosts: vi.fn() }))
 vi.mock('../lib/api', () => ({ api: mocks, on: () => Promise.resolve(() => {}) }))
 

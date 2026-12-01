@@ -8,6 +8,7 @@
   import Icon from '../components/Icon.svelte'
   import CompareModels from '../components/CompareModels.svelte'
   import BarValue from '../components/BarValue.svelte'
+  import RowMore from '../components/RowMore.svelte'
   import AgentsTools from '../components/AgentsTools.svelte'
   import EmptyState from '../components/EmptyState.svelte'
 
@@ -35,23 +36,24 @@
         <thead>
           <tr>
             <th scope="col">{t('common.model')}</th>
-            <th scope="col" class="num">{t('metric.input')}</th>
-            <th scope="col" class="num">{t('metric.output')}</th>
-            <th scope="col" class="num">{t('metric.cacheRead')}</th>
-            <th scope="col" class="num">{t('metric.cacheWrite')}</th>
+            <th scope="col" class="num opt2" data-col="input">{t('metric.input')}</th>
+            <th scope="col" class="num opt2" data-col="output">{t('metric.output')}</th>
+            <th scope="col" class="num opt" data-col="read">{t('metric.cacheRead')}</th>
+            <th scope="col" class="num opt" data-col="write">{t('metric.cacheWrite')}</th>
             <th scope="col" class="num">{t('metric.apiEq')}</th>
             <th scope="col" class="num">{t('breakdown.share')}</th>
+            <th scope="col" class="row-more"><span class="sr-only">{t('table.more')}</span></th>
           </tr>
         </thead>
         <tbody>
           {#each models as g (g.key)}
             {@const v = metric === 'tokens' ? g.totals.total_tokens : g.totals.cost_usd}
             <tr>
-              <th scope="row">{g.label}</th>
-              <td class="num">{fmtCompact(g.totals.tokens.input)}</td>
-              <td class="num">{fmtCompact(g.totals.tokens.output)}</td>
-              <td class="num">{fmtCompact(g.totals.tokens.cache_read)}</td>
-              <td class="num">{fmtCompact(g.totals.tokens.cache_write)}</td>
+              <th scope="row" title={g.label}>{g.label}</th>
+              <td class="num opt2">{fmtCompact(g.totals.tokens.input)}</td>
+              <td class="num opt2">{fmtCompact(g.totals.tokens.output)}</td>
+              <td class="num opt">{fmtCompact(g.totals.tokens.cache_read)}</td>
+              <td class="num opt">{fmtCompact(g.totals.tokens.cache_write)}</td>
               <td class="num">
                 {#if g.totals.unpriced_events > 0}
                   <span class="unpriced" title={t('settings.pricing.noPrice')}><Icon name="warning" size={13} /> —</span>
@@ -64,6 +66,17 @@
               {:else}
                 <td class="num"><BarValue pct={(v / total) * 100} text={fmtPct((v / total) * 100, 1)} /></td>
               {/if}
+              <td class="row-more">
+                <RowMore
+                  title={g.label}
+                  items={[
+                    { col: 'input', label: t('metric.input'), value: fmtCompact(g.totals.tokens.input) },
+                    { col: 'output', label: t('metric.output'), value: fmtCompact(g.totals.tokens.output) },
+                    { col: 'read', label: t('metric.cacheRead'), value: fmtCompact(g.totals.tokens.cache_read) },
+                    { col: 'write', label: t('metric.cacheWrite'), value: fmtCompact(g.totals.tokens.cache_write) },
+                  ]}
+                />
+              </td>
             </tr>
           {/each}
         </tbody>
@@ -167,8 +180,12 @@
   .table-card td:last-child {
     padding-right: 20px;
   }
+  /* a long model id is cut short, so the figures keep their room */
   tbody th {
     font-weight: 500;
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   tbody tr:last-child td,
   tbody tr:last-child th {
@@ -202,10 +219,29 @@
       padding-right: 8px;
     }
   }
-  /* the table scrolls sideways here: a heading on one line beats one squeezed into several */
-  @container main (max-width: 700px) {
-    thead th {
-      white-space: nowrap;
+  /* narrower than the smallest window, as in a side panel, the cache columns go instead of scrolling sideways */
+  @container main (max-width: 720px) {
+    .opt {
+      display: none;
+    }
+  }
+  @container main (max-width: 600px) {
+    .opt2 {
+      display: none;
+    }
+  }
+  /* the button that shows what a row has dropped, from the first step on */
+  .table-card th.row-more,
+  .table-card td.row-more {
+    display: none;
+    width: 26px;
+    padding-left: 0;
+    padding-right: 14px;
+  }
+  @container main (max-width: 720px) {
+    .table-card th.row-more,
+    .table-card td.row-more {
+      display: table-cell;
     }
   }
 </style>
