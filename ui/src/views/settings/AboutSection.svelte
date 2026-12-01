@@ -6,7 +6,7 @@
   import Toggle from '../../components/Toggle.svelte'
   import Icon from '../../components/Icon.svelte'
 
-  let { flash }: { flash: (msg: string) => void } = $props()
+  let { flash }: { flash: (msg: string, error?: boolean) => void } = $props()
 
   const s = $derived(app.settings!)
   const upd = $derived(app.update)
@@ -27,7 +27,7 @@
     try {
       await api.installUpdate()
     } catch (e) {
-      flash(String(e) === 'update_install_manual' ? t('settings.updates.manual') : t('common.error', { e: String(e) }))
+      flash(String(e) === 'update_install_manual' ? t('settings.updates.manual') : t('common.error', { e: String(e) }), true)
     }
   }
 </script>
@@ -74,7 +74,8 @@
 <section class="card group" id="settings-about">
   <h2>{t('settings.about.section')}</h2>
   <div class="item">
-    <span>{t('settings.version', { v: app.info?.version ?? '' })}</span>
+    <!-- the version once: the update card above names it when it can read it -->
+    <span>{upd ? t('app.name') : t('settings.version', { v: app.info?.version ?? '' })}</span>
     <button class="btn" onclick={() => api.quit()}><Icon name="power" size={15} />{t('settings.quit')}</button>
   </div>
 </section>

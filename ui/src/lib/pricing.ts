@@ -10,16 +10,23 @@ export interface OwnFields {
   cache_write_5m: string
 }
 
-const rate = (v: string) => {
+/** The highest rate the price book takes, per million tokens, as tracker-core checks it. */
+export const MAX_RATE = 1_000_000
+
+/** A typed rate, or null when it is not a number the price book takes. */
+export function priceRate(v: string): number | null {
   const n = parseNumber(v)
-  return n !== null && n >= 0 ? n : null
+  return n !== null && n >= 0 && n <= MAX_RATE ? n : null
 }
 
+const tooBig = (v: string) => (parseNumber(v) ?? 0) > MAX_RATE
+
 /** The model price the fields make, or which of them is not a price. */
-export function ownPrice(f: OwnFields): ModelPrice | { error: 'need' | 'cache' } {
-  const [input, output] = [rate(f.input), rate(f.output)]
+export function ownPrice(f: OwnFields): ModelPrice | { error: 'need' | 'cache' | 'range' } {
+  if ([f.input, f.output, f.cache_read, f.cache_write_5m].some(tooBig)) return { error: 'range' }
+  const [input, output] = [priceRate(f.input), priceRate(f.output)]
   if (input === null || output === null) return { error: 'need' }
-  const [cache_read, cache_write_5m] = [f.cache_read, f.cache_write_5m].map((v) => (v.trim() === '' ? null : rate(v)))
+  const [cache_read, cache_write_5m] = [f.cache_read, f.cache_write_5m].map((v) => (v.trim() === '' ? null : priceRate(v)))
   if ((cache_read === null && f.cache_read.trim()) || (cache_write_5m === null && f.cache_write_5m.trim())) return { error: 'cache' }
   return { id: f.model, provider: 'custom', aliases: [], input, output, cache_read, cache_write_5m, cache_write_1h: null, verified_at: null, notes: null }
 }

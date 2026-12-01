@@ -45,7 +45,7 @@
 </script>
 
 {#if failed}
-  <section class="card"><p class="muted">{failed}</p></section>
+  <div class="banner error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: failed })}</div>
 {:else if data}
   <section class="card intro">
     <header>
@@ -139,7 +139,6 @@
               <thead>
                 <tr>
                   <th scope="col">{t('agents.col.agent')}</th>
-                  {#if multiTool}<th scope="col">{t('common.tool')}</th>{/if}
                   <th scope="col" class="num" title={t('subcache.perRunHelp')}>{t('agents.col.runs')}</th>
                   <th scope="col" class="num">{t('cache.promptTokens')}</th>
                   <th scope="col" class="num">{t('subcache.hit')}</th>
@@ -155,8 +154,8 @@
                   <tr>
                     <th scope="row" class:main={r.agent === null}>
                       <span class="tname"><i class="dot" style="background:{toolColor[r.tool]}" title={toolLabel(r.tool)}></i><span>{agentLabel(r.agent)}</span></span>
+                      {#if multiTool}<span class="sub tool">{toolLabel(r.tool)}</span>{/if}
                     </th>
-                    {#if multiTool}<td class="subtle small">{toolLabel(r.tool)}</td>{/if}
                     <td class="num">
                       {#if sub}
                         <span class="v">{fmtInt(r.runs)}</span>
@@ -183,6 +182,9 @@
 {/if}
 
 <style>
+  .banner {
+    margin-bottom: 16px;
+  }
   section {
     margin-bottom: 16px;
   }
@@ -282,7 +284,7 @@
   }
   thead th {
     border-top: 0;
-    color: var(--ink-3);
+    color: var(--ink-2);
     font-weight: 500;
     font-size: 12px;
   }
@@ -314,6 +316,11 @@
     display: block;
     font-size: 11.5px;
     color: var(--ink-3);
+  }
+  /* the tool sits under the agent's name, in line with it, so the eight figures fit a normal window */
+  .sub.tool {
+    padding-left: 15px;
+    font-weight: 400;
   }
   .neg {
     color: var(--bad-ink);

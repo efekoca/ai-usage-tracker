@@ -144,7 +144,7 @@
     </dl>
   </div>
   <svg class="spark" viewBox="0 0 {W} {H}" preserveAspectRatio="none" role="img"
-    aria-label="{t('value.chart.api')}: {fmtMoney(cost)}; {t('value.chart.plan')}: {fmtMoney(share)}">
+    aria-label={listText([`${t('value.chart.api')}: ${fmtMoney(cost)}`, `${t('value.chart.plan')}: ${fmtMoney(share)}`])}>
     <path d={g.area} class="area" style="--c:{tint(p) ?? providerColor[p]}" />
     <path d={g.line} class="line" style="--c:{tint(p) ?? providerColor[p]}" />
     <line x1="0" x2={W} y1={planY} y2={planY} class="plan" />
@@ -160,7 +160,7 @@
       <span>{fmtDate(shift(last, 1 - Math.max(1, cumulative.length)), 'short')} – {fmtDate(last, 'short')}</span>
     {/if}
   </div>
-  <p class="verdict small icon-text">
+  <p class="verdict small icon-text" class:good={(ratio ?? 0) >= 1}>
     {#if (ratio ?? 0) >= 1}
       <Icon name="check" size={13} />
       {t('value.saved', { v: fmtMoney(cost - share) })} {day >= 0 ? t(cyc ? 'value.breakevenCycle' : 'value.breakeven', { d: day + 1 }) : t('value.notYet')}
@@ -194,7 +194,7 @@
           <p>{t('value.notSavings')}</p>
           <p>{t('value.lowerBound')}</p>
         </Explain>
-        <button class="btn ghost small" onclick={() => navigate('limits:plans', { from: true })}>
+        <button class="btn ghost small" onclick={() => navigate(summary.missing && !summary.lines.length ? 'limits:plans' : 'limits:plans-value', { from: true })}>
           {t(summary.missing && !summary.lines.length ? 'value.pickPlan' : 'limits.details')}<Icon name="chevron" size={13} />
         </button>
       </div>
@@ -211,7 +211,7 @@
         {#if plans?.prices_verified_at}<p>{t('value.source', { d: fmtDate(plans.prices_verified_at) })}</p>{/if}
       </Explain>
     </div>
-    <span class="pill scope">{t(cycles.some(Boolean) ? 'value.scope.cycle' : 'value.scope.rolling')}</span>
+    <span class="tag">{t(cycles.some(Boolean) ? 'value.scope.cycle' : 'value.scope.rolling')}</span>
     <AccuracyBadge kind="estimated" compact />
     <span class="spacer"></span>
     <span class="subtle small">{t(lead)}</span>
@@ -231,7 +231,7 @@
           <div class="prow">
             <div class="who">
               <b class="brandname"><BrandIcon provider={p} color={markTint(p)} />{t(`provider.${p}`)}</b>
-              {#each [...new Set(m.parts.map((x) => x.plan?.name).filter(Boolean))] as name (name)}<span class="pill">{name}</span>{/each}
+              {#each [...new Set(m.parts.map((x) => x.plan?.name).filter(Boolean))] as name (name)}<span class="tag">{name}</span>{/each}
             </div>
             {#if miss}
               {@render usage(p, m.pv)}
@@ -289,7 +289,7 @@
         <div class="prow">
           <div class="who">
             <b class="brandname"><BrandIcon provider={p} color={markTint(p)} />{t(`provider.${p}`)}</b>
-            {#if r.plan}<span class="pill">{r.plan.name}</span>{/if}
+            {#if r.plan}<span class="tag">{r.plan.name}</span>{/if}
           </div>
 
           {#if !r.plan}
@@ -392,12 +392,10 @@
     align-items: center;
     gap: 8px;
   }
-  .pill {
-    font-size: 11px;
-    padding: 1px 7px;
-    border-radius: 999px;
-    background: var(--surface-press);
-    color: var(--ink-2);
+  /* the plan and the period in grey text, as the limit cards write the plan */
+  .tag {
+    font-size: 12px;
+    color: var(--ink-3);
   }
   .figure {
     display: flex;
@@ -477,7 +475,11 @@
     align-items: flex-start;
     margin: 0;
   }
+  /* green only for a plan that paid off; a note that it has not yet stays neutral */
   .verdict :global(svg) {
+    color: var(--ink-3);
+  }
+  .verdict.good :global(svg) {
     color: var(--good-ink);
   }
   .price {

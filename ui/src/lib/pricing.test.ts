@@ -12,6 +12,9 @@ describe('ownPrice', () => {
 
   it('says so when a cache field holds something that is not a price', () => {
     expect(ownPrice(fields({ cache_read: 'abc' }))).toEqual({ error: 'cache' })
+    // above what the price book takes, said as such rather than as a missing price
+    expect(ownPrice(fields({ input: '2000000' }))).toEqual({ error: 'range' })
+    expect(ownPrice(fields({ input: '1000000' }))).toMatchObject({ input: 1_000_000 })
     expect(ownPrice(fields({ cache_write_5m: '-1' }))).toEqual({ error: 'cache' })
   })
 })

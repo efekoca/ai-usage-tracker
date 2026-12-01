@@ -3,7 +3,7 @@
   import { saveAs } from '../lib/dialogs'
   import { accountKey, app, providerAccount } from '../lib/store.svelte'
   import { api, type Filter, type Period, type ProjectRow, type Tool } from '../lib/api'
-  import { fmtDate, fmtInt, listText, localDate, t, toolLabel } from '../lib/i18n.svelte'
+  import { fmtDate, fmtInt, i18n, listText, localDate, t, toolLabel } from '../lib/i18n.svelte'
   import { lastMonthRange, lastWeekRange, periodChoice, type PeriodChoice } from '../lib/periods'
   import Segmented from './Segmented.svelte'
   import Select from './Select.svelte'
@@ -100,7 +100,7 @@
     return listText(parts)
   })
   const formatText = $derived(exportFormat === 'json' ? 'JSON' : exportFormat === 'csv_semicolon' ? t('settings.data.csvSemicolon') : 'CSV')
-  const granText = $derived(t(exportGran === 'daily' ? 'settings.data.exportDaily' : 'settings.data.exportEvents').toLowerCase())
+  const granText = $derived(t(exportGran === 'daily' ? 'settings.data.exportDaily' : 'settings.data.exportEvents').toLocaleLowerCase(i18n.lang))
   const exportScope = $derived(
     filterText
       ? t('settings.data.exportScope', { period: periodText, filter: filterText, gran: granText, format: formatText })

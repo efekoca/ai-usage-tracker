@@ -52,16 +52,18 @@
   const shown = $derived(inUse.flatMap((g) => g.rows))
   // a full window first, then the ones this pace fills, soonest first
   const current = $derived(shown.filter((l) => rowKind(l) === 'current'))
-  const full = $derived(current.filter((l) => (l.used_pct ?? 0) >= 99.5))
+  // a full window stays full until its reset, even when its last reading is old; one with no reset known may have reset long ago
+  const fullOld = (l: LimitView) => rowKind(l) === 'outdated' && l.state === 'behind' && l.resets_at !== null && l.resets_at * 1000 > now && (l.used_pct ?? 0) >= 99.5
+  const full = $derived(shown.filter((l) => (rowKind(l) === 'current' && (l.used_pct ?? 0) >= 99.5) || fullOld(l)))
   const filling = $derived(
     current.filter((l) => (l.used_pct ?? 0) < 99.5 && l.forecast?.kind === 'fills' && l.forecast.fills_at_ms !== null).sort((a, b) => (a.forecast?.fills_at_ms ?? 0) - (b.forecast?.fills_at_ms ?? 0)),
   )
   const short = $derived(full.length + filling.length)
-  // an old reading still knows when its window resets
+  // an old reading still knows when its window resets; a window a full week holds back frees nothing when it resets
   const nextReset = $derived(
-    shown.filter((l) => ['current', 'outdated', 'locked'].includes(rowKind(l)) && l.resets_at !== null && l.resets_at * 1000 > now).sort((a, b) => (a.resets_at ?? 0) - (b.resets_at ?? 0))[0] ?? null,
+    shown.filter((l) => ['current', 'outdated'].includes(rowKind(l)) && l.resets_at !== null && l.resets_at * 1000 > now).sort((a, b) => (a.resets_at ?? 0) - (b.resets_at ?? 0))[0] ?? null,
   )
-  const unknown = $derived(shown.filter((l) => ['outdated', 'waiting'].includes(rowKind(l))).length + inUse.filter((g) => !g.rows.length).length)
+  const unknown = $derived(shown.filter((l) => ['outdated', 'waiting'].includes(rowKind(l)) && !fullOld(l)).length + inUse.filter((g) => !g.rows.length).length)
   const rowName = (l: LimitView) => limitWindow(limitName(l.provider, l.limit_id, accountOf(l)), l.window)
 
   function refresh() {
@@ -216,10 +218,13 @@
     })
     return true
   }
+  // counted the way the Automations page shows them: Claude's limit automations need a Claude plan
   const autoActive = $derived.by(() => {
     const s = app.settings
     if (!s) return 0
-    return [s.limit_resume, s.limit_handoff || s.codex_handoff, s.window_opener.enabled, s.account_router].filter(Boolean).length
+    const claudePlan = s.enabled_sources.includes('claude_code') && s.plans.anthropic !== 'api'
+    const codex = s.enabled_sources.includes('codex')
+    return [claudePlan && s.limit_resume, (claudePlan && s.limit_handoff) || (codex && s.codex_handoff), claudePlan && s.window_opener.enabled, s.account_router].filter(Boolean).length
   })
 </script>
 
@@ -244,7 +249,7 @@
     <div class="banner failed error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: plansFailed })}</div>
   {/if}
 
-  <div class="value"><PlanValue /></div>
+  <div class="value" id="limits-plans-value"><PlanValue /></div>
 
   {#if history?.advice.length}
     <h2 class="section">{t('advice.title')}{' '}<span class="subtle small basis">{t('limits.advice.basis', { n: ADVICE_DAYS })}</span></h2>
@@ -320,7 +325,7 @@
           {:else}
             <span class="unknown" title={t('accounts.unknown.help')}>{accountName(null, p)}</span>
           {/if}
-          <span>{#if a.active}<span class="pill in-use">{t('accounts.inUse')}</span>{/if}</span>
+          <span>{#if a.active}<span class="in-use">{t('accounts.inUse')}</span>{/if}</span>
           {#if a.id !== null && plans}
             {@const id = a.id}
             {@const plan = accountPlan(plans, app.settings, a)}
@@ -391,7 +396,7 @@
   {#if plans}
     <div class="summary">
       <span class="small">{chosen.length ? t('limits.plans.summary', { list: new Intl.ListFormat(i18n.lang, { type: 'conjunction' }).format(chosen) }) : t('limits.plans.none')}</span>
-      <button type="button" class="txt" onclick={() => navigate('limits:plans')}>{chosen.length ? t('limits.plans.edit') : t('limits.plans.choose')}</button>
+      <button type="button" class="txt" onclick={() => navigate('limits:plans', { from: true })}>{chosen.length ? t('limits.plans.edit') : t('limits.plans.choose')}</button>
     </div>
   {/if}
 
@@ -713,18 +718,11 @@
     gap: 12px;
     margin-bottom: 14px;
   }
-  .pill {
-    font-size: 11px;
-    padding: 1px 7px;
-    border-radius: 6px;
-    background: var(--surface-hover);
-    color: var(--ink-2);
-    text-transform: capitalize;
-  }
-  .pill.in-use {
-    background: color-mix(in srgb, var(--accent) 16%, transparent);
-    color: var(--ink);
-    text-transform: none;
+  /* written the way the limit cards write it, without a pill */
+  .in-use {
+    font-size: 12px;
+    font-weight: 560;
+    color: var(--accent);
   }
   .accounts h2 {
     display: flex;

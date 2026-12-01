@@ -7,6 +7,7 @@
   import Branches from '../components/Branches.svelte'
 
   let rows: ProjectRow[] = $state([])
+  let loaded = $state(false)
   let loadFailed = $state('')
   let saveFailed = $state('')
   let menu = $state<number | null>(null)
@@ -18,6 +19,7 @@
       () => api.projectsForSettings(),
       (r) => {
         rows = r
+        loaded = true
         loadFailed = ''
       },
       (e) => (loadFailed = String(e)),
@@ -89,8 +91,10 @@
       <span class="num share">{t('breakdown.share')}</span>
       <span class="more-col"></span>
     </div>
-  {:else}
+  {:else if loaded}
     <p class="muted">{t('common.empty')}</p>
+  {:else if !loadFailed}
+    <p class="muted">{t('common.loading')}</p>
   {/if}
   {#each sorted as p (p.id)}
     {@const g = byId.get(String(p.id))}

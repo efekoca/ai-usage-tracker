@@ -2,6 +2,7 @@ import { tick } from 'svelte'
 import { api, on, type Account, type AppInfo, type Filter, type LimitView, type Period, type Provider, type Report, type ScanStatus, type Settings, type UpdateStatus } from './api'
 import { i18n, localDate, named, resolveLang, t } from './i18n.svelte'
 import { scrollPageBack, scrollPageTo } from './scroll'
+import { lastMonthRange, lastWeekRange, periodChoice } from './periods'
 
 const VIEWS = ['overview', 'limits', 'usage', 'sessions', 'efficiency', 'share', 'automations', 'sources', 'widget', 'settings'] as const
 export type View = (typeof VIEWS)[number]
@@ -97,11 +98,14 @@ export function navigate(target: string, { from = false } = {}) {
     back.view = app.view
     back.top = pageEl()?.scrollTop ?? 0
   }
+  const same = view === app.view
   app.view = view as View
   const done = () => {
+    // a link to another tab of the page that is open starts that tab at its top, as a new page would
+    if (same && part) pageEl()?.scrollTo({ top: 0 })
     if (from) focusHeading()
   }
-  // the Limits page opens on its limits; a part lives on one of its tabs ("plans-budget" on "plans", and "plans" is that tab's first card)
+  // the Limits page opens on its limits; a part lives on one of its tabs ("plans-budget" on "plans", and "plans" is that tab's plan picker)
   if (view === 'limits') {
     const tab = part?.split('-')[0] ?? 'current'
     app.limitsTab = tab === 'history' || tab === 'plans' ? tab : 'current'
@@ -166,6 +170,8 @@ export function goBack() {
   back.view = null
   app.view = view
   tick().then(() => requestAnimationFrame(() => scrollPageBack(top)))
+  // the back link goes with the trip, so the focus goes to the page's heading, as on the way there
+  focusHeading()
 }
 
 // a part that waits for its data is looked for again for a while
@@ -375,7 +381,11 @@ export async function init() {
   const checkDay = () => {
     const d = localDate()
     if (d === app.today) return
+    // "last week" and "last month" are kept as dates, so they move on with the day
+    const was = periodChoice(app.period, app.today)
     app.today = d
+    if (was === 'lastWeek') app.period = { kind: 'custom', ...lastWeekRange(d) }
+    else if (was === 'lastMonth') app.period = { kind: 'custom', ...lastMonthRange(d) }
     refresh()
   }
   // nor does a running day's hourly chart when a new hour starts

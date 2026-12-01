@@ -78,6 +78,10 @@ describe('warningText', () => {
     expect(warningText('opencode_damaged_records:2:ses_1')).toBe('ses_1 konuşmasında bozuk 2 kayıt atlandı.')
     expect(warningText('invalid JSON at byte 12')).toBe('12. baytta okunamayan JSON kaydı atlandı.')
     expect(warningText('session 4: a part with unexpected fields was skipped')).toBe('4 konuşmasında beklenmeyen alanlı bir parça atlandı.')
+    // the text 1.7.4 saved stays in the read checkpoints until the file changes
+    expect(warningText('3 sessions from OpenCode before 1.3.16 are not counted')).toBe("OpenCode 1.3.16'dan eski 3 konuşma sayıma girmiyor.")
+    expect(warningText('unknown plan-usage-history version Some(7); parsing best-effort')).toBe('Plan geçmişi dosya biçimi tanınmıyor (7), okunabilen kısım alındı.')
+    expect(warningText('unknown plan-usage-history version None; parsing best-effort')).toBe('Plan geçmişi dosya biçimi tanınmıyor (none), okunabilen kısım alındı.')
     i18n.lang = 'en'
     expect(warningText('opencode_old_sessions:1')).toBe('1 session made with OpenCode before 1.3.16 is left out.')
     expect(warningText('undated_lines:1')).toBe('1 line skipped because the timestamp could not be read.')

@@ -101,6 +101,7 @@
   })
   const bucketTop = $derived(Math.max(1, ...buckets.map((b) => b.n)))
 
+  const ariaSort = (k: typeof sortKey) => (sortKey === k ? (sortDesc ? 'descending' : 'ascending') : undefined)
   function sortBy(k: typeof sortKey) {
     if (sortKey === k) sortDesc = !sortDesc
     else {
@@ -235,13 +236,13 @@
           <thead>
             <tr>
               {#if series.length > 1 || accountsShown}<th scope="col">{t('history.col.provider')}</th>{/if}
-              <th scope="col"><button class="sort" onclick={() => sortBy('start')}>{t('history.col.start')}{sortKey === 'start' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
+              <th scope="col" aria-sort={ariaSort('start')}><button class="sort" onclick={() => sortBy('start')}>{t('history.col.start')}{sortKey === 'start' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
               <th scope="col">{t('history.col.end')}</th>
-              <th scope="col" class="num"><button class="sort" onclick={() => sortBy('peak')}>{t('history.col.peak')}{sortKey === 'peak' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
+              <th scope="col" class="num" aria-sort={ariaSort('peak')}><button class="sort" onclick={() => sortBy('peak')}>{t('history.col.peak')}{sortKey === 'peak' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
               <th scope="col">{t('history.col.status')}</th>
-              <th scope="col" class="num"><button class="sort" onclick={() => sortBy('toFull')}>{t('history.col.toFull')}{sortKey === 'toFull' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
+              <th scope="col" class="num" aria-sort={ariaSort('toFull')}><button class="sort" onclick={() => sortBy('toFull')}>{t('history.col.toFull')}{sortKey === 'toFull' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
               <th scope="col" class="num">{t('history.col.fullFor')}</th>
-              <th scope="col" class="num" title={t('history.localHelp')}><button class="sort" onclick={() => sortBy('local')}>{t('history.col.local')}{sortKey === 'local' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
+              <th scope="col" class="num" title={t('history.localHelp')} aria-sort={ariaSort('local')}><button class="sort" onclick={() => sortBy('local')}>{t('history.col.local')}{sortKey === 'local' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
               <th scope="col" class="num opt">{t('history.col.readings')}</th>
             </tr>
           </thead>
@@ -277,6 +278,8 @@
   </section>
 {:else if failed}
   <div class="banner error"><Icon name="warning" size={16} />{t('common.error', { e: failed })}</div>
+{:else}
+  <p class="muted small">{t('common.loading')}</p>
 {/if}
 
 <style>
@@ -552,18 +555,21 @@
   .state.running i {
     opacity: 0.55;
   }
-  @container main (max-width: 1040px) {
-    th,
-    td {
-      padding-left: 8px;
-      padding-right: 8px;
-    }
+  /* the readings column goes first, so the rest still fits a normal window without sideways scrolling */
+  @container main (max-width: 1140px) {
     .opt {
       display: none;
     }
     .table-card th:nth-last-child(2),
     .table-card td:nth-last-child(2) {
       padding-right: 20px;
+    }
+  }
+  @container main (max-width: 1040px) {
+    th,
+    td {
+      padding-left: 8px;
+      padding-right: 8px;
     }
   }
 </style>

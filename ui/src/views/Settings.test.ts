@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   cliCommand: vi.fn(),
   projects: vi.fn(),
   pricing: vi.fn(),
+  savePricing: vi.fn(),
   models: vi.fn(),
   catalogPrices: vi.fn(),
   cacheProjectChoices: vi.fn(),
@@ -119,6 +120,32 @@ describe('the Settings page', () => {
     await settle()
     expect(t.querySelector('#settings-notify-thresholds')).not.toBeNull()
     expect(t.querySelector('#settings-notify')).not.toBeNull()
+  })
+
+  it('clears the unsaved note when an edit is typed back, and drops a match to a price that is removed', async () => {
+    const listed = { id: 'claude-x', provider: 'anthropic', aliases: [], input: 3, output: 15, cache_read: 0.3, cache_write_5m: 3.75, cache_write_1h: 6, verified_at: null, notes: null }
+    const own = { ...listed, id: 'my-model', provider: 'custom' }
+    mocks.pricing.mockResolvedValue({ file: { updated_at: '2026-11-01', models: [listed, own], sources: {}, user_aliases: { 'other-model': 'my-model' } }, origin: 'user', base: [listed], status: null, can_update: false })
+    mocks.savePricing.mockResolvedValue(undefined)
+    navigate('settings:pricing')
+    const t = await render()
+    const note = () => t.querySelector('.bar-note')?.textContent ?? ''
+    const cell = t.querySelector<HTMLInputElement>('input[aria-label="claude-x: Input"]')!
+
+    cell.value = '4'
+    cell.dispatchEvent(new Event('change', { bubbles: true }))
+    flushSync()
+    expect(note()).toBe('You have unsaved changes.')
+    cell.value = '3'
+    cell.dispatchEvent(new Event('change', { bubbles: true }))
+    flushSync()
+    expect(note()).toBe('')
+
+    t.querySelector<HTMLButtonElement>('button[aria-label="Remove: my-model"]')!.click()
+    flushSync()
+    ;[...t.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Save prices')!.click()
+    await settle()
+    expect(mocks.savePricing.mock.calls[0][0].user_aliases).toEqual({})
   })
 
   it('shows the full-archive backup note in Privacy and data', async () => {

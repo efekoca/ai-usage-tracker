@@ -299,7 +299,7 @@
               </span>
             </button>
 
-            <div class="collapse" class:open aria-hidden={!open}>
+            <div class="collapse" class:open aria-hidden={!open} inert={!open}>
               <div class="collapse-inner">
                 <div class="ledger-body">
                   <dl class="facts-ribbon">
@@ -346,7 +346,7 @@
                         <Icon name="chevron" size={12} />
                       </span>
                     </button>
-                    <div class="collapse fast" class:open={howOpen} aria-hidden={!howOpen}>
+                    <div class="collapse fast" class:open={howOpen} aria-hidden={!howOpen} inert={!howOpen}>
                       <div class="collapse-inner">
                         <p class="how-prose subtle small">{item.how}</p>
                       </div>
@@ -445,7 +445,7 @@
               </span>
             </button>
 
-            <div class="collapse" class:open aria-hidden={!open}>
+            <div class="collapse" class:open aria-hidden={!open} inert={!open}>
               <div class="collapse-inner">
                 <div class="plan-detail">
                   {#if p.fiveLine || p.weekLine}

@@ -245,7 +245,7 @@
     margin: 0;
     color: var(--bad-ink);
   }
-  @media (max-width: 720px) {
+  @container main (max-width: 720px) {
     .row.waiting {
       grid-template-columns: 22px minmax(0, 1fr) auto;
     }

@@ -97,12 +97,22 @@
       asking = true
     } else {
       asking = false
-      save({ enabled: v })
+      error = ''
+      save({ enabled: v }).catch((e) => (error = String(e)))
     }
   }
+  // the panel stays open until the switch is really on, and shows why when it is not
   async function confirmEnable() {
-    asking = false
-    await save({ enabled: true })
+    busy = true
+    error = ''
+    try {
+      await save({ enabled: true })
+      asking = false
+    } catch (e) {
+      error = String(e)
+    } finally {
+      busy = false
+    }
   }
 </script>
 
@@ -126,7 +136,8 @@
         off={t('opener.ask.off')}
         okLabel={t('refresh.consent.ok')}
         {busy}
-        oncancel={(e) => backToSwitch(e, () => (asking = false), () => !asking)}
+        error={error ? t('common.error', { e: why(error) }) : ''}
+        oncancel={(e) => backToSwitch(e, () => ((asking = false), (error = '')), () => !asking)}
         onconfirm={(e) => backToSwitch(e, confirmEnable, () => !asking)}
       />
     {/if}
@@ -392,7 +403,7 @@
   .plain {
     margin: 0;
   }
-  @media (max-width: 720px) {
+  @container main (max-width: 720px) {
     .row.run {
       grid-template-columns: 8px minmax(0, 1fr);
       row-gap: 2px;

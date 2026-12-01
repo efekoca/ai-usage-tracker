@@ -476,9 +476,6 @@
     max-width: 520px;
   }
   @container main (max-width: 860px) {
-    .legend {
-      display: none;
-    }
     .row {
       grid-template-columns: minmax(0, 1fr) auto auto;
       row-gap: 7px;

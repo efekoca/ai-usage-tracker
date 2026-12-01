@@ -80,7 +80,7 @@
 
 {#if shown}
   {#if failed}
-    <section class="card"><p class="muted">{failed}</p></section>
+    <div class="banner error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: failed })}</div>
   {:else if data}
     <section class="card" aria-labelledby="cache-misses">
       <header>
@@ -212,6 +212,9 @@
 {/if}
 
 <style>
+  .banner {
+    margin-bottom: 16px;
+  }
   section {
     margin-bottom: 16px;
   }
@@ -480,6 +483,15 @@
   }
   .why {
     white-space: nowrap;
+  }
+  /* in a narrow window the project and the reason share the room, the reason wrapping when it must */
+  @container main (max-width: 900px) {
+    .conv {
+      width: 20%;
+    }
+    .why {
+      white-space: normal;
+    }
   }
   .why.soft {
     color: var(--ink-3);

@@ -114,14 +114,15 @@ pub fn installed(state: &AppState) -> bool {
 }
 
 /// The project a conversation runs in, its branch, where it runs and its title, as the caches name them.
-fn named(state: &AppState, s: &Settings, session: &str) -> crate::caches::Cache {
+/// The title only where it is shown, since reading it opens the transcript.
+fn named(state: &AppState, s: &Settings, session: &str, with_title: bool) -> crate::caches::Cache {
     let store = state.db();
     let last = store.session_events(session).unwrap_or_default().into_iter().rev().find(|e| e.tool == Tool::ClaudeCode && e.agent.is_none());
     let project = last.as_ref().and_then(|e| e.project_id).and_then(|id| store.projects().unwrap_or_default().into_iter().find(|p| p.id == id));
     let hidden = s.hide_project_names || project.as_ref().is_none_or(|p| p.hidden);
     drop(store);
     crate::caches::Cache {
-        title: if hidden { None } else { crate::caches::title(state, session) },
+        title: if hidden || !with_title { None } else { crate::caches::title(state, session) },
         session_id: session.to_owned(),
         project: if hidden { String::new() } else { project.map(|p| p.name).unwrap_or_default() },
         branch: last.as_ref().and_then(|e| e.branch.clone()).filter(|_| !hidden),
@@ -189,7 +190,7 @@ pub fn tick(app: &AppHandle, s: &Settings, now: i64) {
     drop(b);
     // what happened while the app was closed is noted, not told
     for d in went.iter().filter(|d| now - d.at_ms < TOLD_MS) {
-        let label = crate::caches::label(&named(&state, s, &d.session_id), crate::tray::turkish(s));
+        let label = crate::caches::label(&named(&state, s, &d.session_id, true), crate::tray::turkish(s));
         crate::alerts::resumed(app, s, &d.session_id, label);
     }
     if !went.is_empty() {
@@ -246,7 +247,7 @@ fn info(state: &AppState) -> ResumeInfo {
         for session in rh::limit_waiters(dir, clock) {
             let Some(stopped_ms) = rh::stopped_at(dir, &session) else { continue };
             let found = reset_of(&state.db(), &mut b, &session, stopped_ms);
-            let c = named(state, &s, &session);
+            let c = named(state, &s, &session, false);
             waiting.push(Waiting {
                 project: c.project,
                 branch: c.branch,
@@ -266,7 +267,7 @@ fn info(state: &AppState) -> ResumeInfo {
     let resumed = done
         .into_iter()
         .map(|d| {
-            let c = named(state, &s, &d.session_id);
+            let c = named(state, &s, &d.session_id, false);
             Resumed { session_id: d.session_id, project: c.project, branch: c.branch, at_ms: d.at_ms }
         })
         .collect();

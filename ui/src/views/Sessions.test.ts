@@ -67,3 +67,33 @@ describe('the Sessions page', () => {
     expect(target.textContent).toContain('No turn began in this period.')
   })
 })
+
+describe('the session averages', () => {
+  it('average the cost over the sessions that have a price and name the costliest under it', async () => {
+    const free = { ...row, session_id: 's2', totals: { ...row.totals, cost_usd: 0, unpriced_events: 4 } } as SessionRow
+    const dear = { ...row, session_id: 's3', totals: { ...row.totals, cost_usd: 1.4 } } as SessionRow
+    mocks.sessions.mockResolvedValue({ sessions: [row, free, dear], events_without_session: 0 } satisfies SessionsReport)
+    const target = document.body.appendChild(document.createElement('div'))
+    const c = mount(SessionsView, { target })
+    done.push(() => {
+      unmount(c)
+      target.remove()
+    })
+    await settle()
+
+    const cell = [...target.querySelectorAll('.cell')].find((x) => x.querySelector('.lab-text')?.textContent === 'Average per session')!
+    expect(cell.querySelector('.val')?.textContent).toBe('$1.00')
+    expect(cell.querySelector('.sub')?.textContent).toBe('Most expensive session: $1.40')
+  })
+
+  it('forgets a session asked for before the list loaded once the page closes', async () => {
+    mocks.sessions.mockReturnValue(new Promise(() => {}))
+    const target = document.body.appendChild(document.createElement('div'))
+    const c = mount(SessionsView, { target })
+    app.openSession = 'claude_codes1'
+    await settle()
+    unmount(c)
+    target.remove()
+    expect(app.openSession).toBeNull()
+  })
+})

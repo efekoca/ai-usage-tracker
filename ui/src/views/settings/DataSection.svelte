@@ -9,7 +9,7 @@
   import CliScripts from '../../components/CliScripts.svelte'
   import Icon from '../../components/Icon.svelte'
 
-  let { flash, guard }: { flash: (msg: string) => void; guard: (fn: () => Promise<void>) => Promise<void> } = $props()
+  let { flash, guard }: { flash: (msg: string, error?: boolean) => void; guard: (fn: () => Promise<void>) => Promise<unknown> } = $props()
 
   const s = $derived(app.settings!)
   let cli: { command?: string; error?: string } = $state({})
