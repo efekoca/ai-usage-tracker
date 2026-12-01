@@ -20,7 +20,7 @@
   <p class="muted">{t('common.loading')}</p>
 {:else}
   <div class="head">
-    <Segmented label={t('metric.tokens')} options={[{ value: 'tokens', label: t('metric.tokens') }, { value: 'cost', label: t('metric.cost') }]} bind:value={metric} />
+    <Segmented label={t('chart.metric')} options={[{ value: 'tokens', label: t('metric.tokens') }, { value: 'cost', label: t('metric.cost') }]} bind:value={metric} />
   </div>
 
   <section class="card table-card">

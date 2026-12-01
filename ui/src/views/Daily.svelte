@@ -32,6 +32,8 @@
   const selected = $derived(picked && days.some((d) => d.date === picked) ? picked : (active.at(-1)?.date ?? null))
   let detail = $state<DayDetail | null>(null)
   let detailFailed = $state('')
+  // another day's read starts without the last day's error
+  let detailDay = ''
   $effect(() => {
     void app.tick
     const d = selected
@@ -39,13 +41,20 @@
       detail = null
       return
     }
+    if (d !== detailDay) {
+      detailDay = d
+      detailFailed = ''
+    }
     return latest(
       () => api.dayDetail(d, $state.snapshot(app.filter)),
       (x) => {
         detail = x
         detailFailed = ''
       },
-      (e) => (detailFailed = String(e)),
+      (e) => {
+        detail = null
+        detailFailed = String(e)
+      },
     )
   })
   const idx = $derived(active.findIndex((d) => d.date === selected))
@@ -107,7 +116,7 @@
 <div class="head">
   <Segmented label={t('daily.title')} options={[{ value: 'calendar', label: t('common.chart') }, { value: 'table', label: t('daily.table') }]} bind:value={mode} />
   <Segmented
-    label={t('metric.tokens')}
+    label={t('chart.metric')}
     options={[{ value: 'tokens', label: t('metric.tokens') }, { value: 'cost', label: t('metric.cost') }, { value: 'events', label: t('days.metric.events') }]}
     bind:value={metric}
   />

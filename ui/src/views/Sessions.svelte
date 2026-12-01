@@ -78,17 +78,23 @@
     }
     app.openSession = null
   })
+  // a conversation asked for while this page was open but never shown is not opened on a later visit
+  $effect(() => () => {
+    app.openSession = null
+  })
 
   const summary = $derived.by(() => {
     const list = data?.sessions ?? []
     const n = list.length
-    const cost = list.reduce((a, s) => a + s.totals.cost_usd, 0)
+    // a session none of whose requests has a price cost an unknown amount, not nothing
+    const priced = list.filter((s) => s.totals.unpriced_events < s.totals.events)
+    const cost = priced.reduce((a, s) => a + s.totals.cost_usd, 0)
     const costliest = list.reduce<SessionRow | null>((a, s) => (!a || s.totals.cost_usd > a.totals.cost_usd ? s : a), null)
     const durations = list.map(dur).sort((a, b) => a - b)
     return {
       n,
       avgDuration: n ? durations.reduce((a, b) => a + b, 0) / n : 0,
-      avgCost: n ? cost / n : 0,
+      avgCost: priced.length ? cost / priced.length : null,
       costliest,
       maxContext: list.reduce((a, s) => Math.max(a, s.max_context), 0),
     }
@@ -146,12 +152,13 @@
     <StatStrip>
       <StatCell label={t('sessions.count')} value={fmtInt(summary.n)} />
       <StatCell label={t('sessions.avgDuration')} hint={t('sessions.durationHelp')} value={summary.n ? fmtSpan(summary.avgDuration) : '—'} />
-      <StatCell label={t('sessions.avgCost')} hint={t('metric.apiEq.help')} value={summary.n ? fmtMoney(summary.avgCost) : '—'} />
       <StatCell
-        label={t('sessions.maxContext')}
-        value={summary.n ? fmtCompact(summary.maxContext) : '—'}
-        sub={summary.costliest ? `${t('sessions.costliest')}: ${fmtMoney(summary.costliest.totals.cost_usd)}` : ''}
+        label={t('sessions.avgCost')}
+        hint={t('metric.apiEq.help')}
+        value={summary.avgCost === null ? '—' : fmtMoney(summary.avgCost)}
+        sub={summary.costliest && summary.avgCost !== null ? `${t('sessions.costliest')}: ${fmtMoney(summary.costliest.totals.cost_usd)}` : ''}
       />
+      <StatCell label={t('sessions.maxContext')} value={summary.n ? fmtCompact(summary.maxContext) : '—'} />
     </StatStrip>
 
     <section class="card table-card" bind:this={list}>

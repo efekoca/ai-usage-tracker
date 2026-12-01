@@ -5,7 +5,7 @@
   import Select from '../../components/Select.svelte'
   import Toggle from '../../components/Toggle.svelte'
 
-  let { guard }: { guard: (fn: () => Promise<void>) => Promise<void> } = $props()
+  let { guard }: { guard: (fn: () => Promise<void>) => Promise<unknown> } = $props()
 
   const s = $derived(app.settings!)
   const autostartKey = $derived(app.info && app.info.platform !== 'windows' ? 'settings.autostart.mac' : 'settings.autostart')

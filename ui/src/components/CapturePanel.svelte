@@ -18,6 +18,7 @@
   let opener: HTMLElement | null = null
   let note = $state<Record<string, { ok: boolean; text: string }>>({})
   let now = $state(Date.now())
+  let loadFailed = $state('')
 
   // the interval, data changes and toggles all load; only the newest answer is shown
   let gen = 0
@@ -27,10 +28,12 @@
       const s = await api.captureStatus()
       if (mine === gen) {
         st = s
+        loadFailed = ''
         now = Date.now()
       }
-    } catch {
-      /* the next tick tries again */
+    } catch (e) {
+      // the next tick tries again; until the first answer the reason shows in place of the list
+      if (mine === gen) loadFailed = String(e)
     }
   }
   onMount(() => {
@@ -205,7 +208,7 @@
           </div>
 
           {#if on && kind === 'claude'}
-            <p class="sub-hint subtle small">{t('cap.claude.idle')}{#if everyError[kind]}{' · '}<span class="bad">{everyError[kind]}</span>{/if}</p>
+            <p class="sub-hint subtle small">{t('cap.claude.idle')}{#if everyError[kind]}{' '}<span class="bad">{everyError[kind]}</span>{/if}</p>
           {:else if everyError[kind]}
             <p class="sub-hint small bad">{everyError[kind]}</p>
           {/if}
@@ -244,6 +247,10 @@
         </div>
       {/each}
     </div>
+  {:else if loadFailed}
+    <p class="bad small" role="alert">{t('common.error', { e: loadFailed })}</p>
+  {:else}
+    <p class="muted small">{t('common.loading')}</p>
   {/if}
 </section>
 

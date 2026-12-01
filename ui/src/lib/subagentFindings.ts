@@ -33,11 +33,16 @@ export function subagentFindings(data: SubagentCache | null): SubagentFinding[] 
   }
   if (subHit !== null && mainHit !== null) {
     const r = reuse(data.subagents)
-    if (subHit < mainHit - GAP_PTS && perRun !== null) {
+    const both = { sub: fmtPct(subHit, 1), main: fmtPct(mainHit, 1) }
+    if (Math.abs(subHit - mainHit) <= GAP_PTS) {
+      out.push({ tone: 'good', text: t('subcache.f.subClose', both) })
+    } else if (subHit > mainHit) {
+      out.push({ tone: 'good', text: t('subcache.f.subHigher', both) })
+    } else if (perRun !== null) {
       const args = { pts: fmtDec(mainHit - subHit, 1), req: fmtDec(perRun, 1), reuse: r === null ? '' : fmtDec(r, 1) }
       out.push({ tone: 'warn', text: t(r === null ? 'subcache.f.subLowerNoReuse' : 'subcache.f.subLower', args) })
     } else {
-      out.push({ tone: 'good', text: t('subcache.f.subClose', { sub: fmtPct(subHit, 1), main: fmtPct(mainHit, 1) }) })
+      out.push({ tone: 'warn', text: t('subcache.f.subLowerPlain', { pts: fmtDec(mainHit - subHit, 1), ...both }) })
     }
   }
   if (writeShare !== null && priced(data.subagents)) {

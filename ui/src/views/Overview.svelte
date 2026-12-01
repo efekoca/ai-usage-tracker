@@ -1,7 +1,7 @@
 <script lang="ts">
   import { accountOf, app, latest, markTint, navigate, tint, toolColor } from '../lib/store.svelte'
   import { api, type Accuracy, type LimitView, type Provider, type Tips } from '../lib/api'
-  import { fmtCompact, fmtDuration, fmtHour, fmtLimit, fmtMoney, fmtPct, fmtTime, fmtWhen, hourLabels, limitName, limitShown, listText, t, toolLabel, weekdayNames, windowLabel } from '../lib/i18n.svelte'
+  import { fmtCompact, fmtDuration, fmtHour, fmtLimit, fmtMoney, fmtPct, fmtTime, fmtWhen, hourLabels, limitName, limitShown, limitWindow, listText, t, toolLabel, weekdayNames, windowLabel } from '../lib/i18n.svelte'
   import { groupLimits, pickHeadline, rowKind } from '../lib/limitRows'
   import { formatTip } from '../lib/tips'
   import StatTile from '../components/StatTile.svelte'
@@ -77,6 +77,17 @@
 
   const topTip = $derived(tips?.tips[0] ? formatTip(tips.tips[0]) : null)
 
+  /** The window of a provider that fills soonest at its pace, whichever one heads the row. */
+  function soonestFill(rows: LimitView[]): { row: LimitView; at: number } | null {
+    let best: { row: LimitView; at: number } | null = null
+    for (const r of rows) {
+      const at = r.forecast?.kind === 'fills' ? r.forecast.fills_at_ms : null
+      if (rowKind(r) !== 'current' || at === null || (r.used_pct ?? 0) >= 99.5) continue
+      if (!best || at < best.at) best = { row: r, at }
+    }
+    return best
+  }
+
   function secondaryText(l: LimitView): string {
     const k = rowKind(l)
     const used = Math.max(0, Math.min(100, l.used_pct ?? 0))
@@ -108,6 +119,7 @@
         {@const k = rowKind(main)}
         {@const used = Math.max(0, Math.min(100, main.used_pct ?? 0))}
         {@const color = tint(g.provider)}
+        {@const fill = soonestFill([main, ...pick.rest])}
         <div class="lrow">
           <div class="ltop">
             <span class="lwho" lang="en">
@@ -136,14 +148,16 @@
             {/if}
           </div>
           {#if k === 'current' || k === 'estimate' || k === 'outdated'}
-            <div class="track" role="meter" aria-label={limitName(g.provider, g.limit_id, accountOf(main))} aria-valuemin="0" aria-valuemax="100" aria-valuenow={limitShown(used, mode)} aria-valuetext={fmtLimit(used, mode)}>
+            <div class="track" role="meter" aria-label={limitWindow(limitName(g.provider, g.limit_id, accountOf(main)), main.window)} aria-valuemin="0" aria-valuemax="100" aria-valuenow={limitShown(used, mode)} aria-valuetext={fmtLimit(used, mode)}>
               <span class="fill {k === 'outdated' ? 'old' : level(used)}" style:width="{limitShown(used, mode)}%" style:--fill={color}></span>
             </div>
           {/if}
-          {#if pick.rest.length || (k === 'current' && main.forecast?.kind === 'fills' && main.forecast.fills_at_ms && used < 99.5)}
+          {#if pick.rest.length || fill}
             <div class="lsub small">
-              {#if k === 'current' && main.forecast?.kind === 'fills' && main.forecast.fills_at_ms && used < 99.5}
-                <span class="fills icon-text" title={t('forecast.help')}><Icon name="warning" size={12} />{t('forecast.fillsShort', { t: fmtWhen(main.forecast.fills_at_ms) })}</span>
+              {#if fill}
+                <span class="fills icon-text" title={t('forecast.help')}
+                  ><Icon name="warning" size={12} />{fill.row === main ? t('forecast.fillsShort', { t: fmtWhen(fill.at) }) : t('forecast.fillsWindow', { w: windowLabel(fill.row.window), t: fmtWhen(fill.at) })}</span
+                >
               {/if}
               {#each pick.rest as w (w.window + w.source)}
                 <span class="subtle" title={w.resets_at ? fmtTime(w.resets_at * 1000) : ''}>{windowLabel(w.window)} <span class="num">{secondaryText(w)}</span></span>
@@ -209,7 +223,7 @@
     {#if r.peak_hour !== null || r.peak_weekday !== null}
       <div class="facts small muted">
         {#if r.peak_hour !== null}<span>{t('overview.peakHour')}: <b>{fmtHour(r.peak_hour)}</b></span>{/if}
-        {#if r.peak_weekday !== null}<span>{weekdayNames()[r.peak_weekday]}</span>{/if}
+        {#if r.peak_weekday !== null}<span>{t('overview.peakDay')}: <b>{weekdayNames()[r.peak_weekday]}</b></span>{/if}
       </div>
     {/if}
   </section>

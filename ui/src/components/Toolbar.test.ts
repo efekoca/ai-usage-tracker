@@ -53,6 +53,20 @@ async function render() {
 }
 
 describe('the Toolbar', () => {
+  it('starts Custom from a range that moved on while the window was open', async () => {
+    app.period = { kind: 'custom', from: '2026-11-16', to: '2026-11-22' }
+    const t = await render()
+    // what the store does for "last week" at midnight
+    app.today = '2026-11-30'
+    app.period = { kind: 'custom', from: '2026-11-23', to: '2026-11-29' }
+    flushSync()
+    t.querySelector<HTMLButtonElement>('.more-btn')!.click()
+    flushSync()
+    ;[...t.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((b) => b.textContent?.trim() === 'Custom')!.click()
+    flushSync()
+    expect(app.period).toEqual({ kind: 'custom', from: '2026-11-23', to: '2026-11-29' })
+  })
+
   it('shows three quick periods and a More menu with Last week and Last month', async () => {
     const t = await render()
     const quick = [...t.querySelectorAll('.periods > button.pbtn')].map((b) => b.textContent?.trim())

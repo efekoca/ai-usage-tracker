@@ -13,6 +13,7 @@
   const STEP = 20
 
   let data = $state<Turns | null>(null)
+  let failed = $state('')
   let sort = $state<'cost' | 'newest'>('cost')
   let shown = $state(FIRST)
   let open = $state<string | null>(null)
@@ -20,8 +21,14 @@
     void app.tick
     return latest(
       () => api.turnCosts($state.snapshot(app.period), $state.snapshot(app.filter)),
-      (d) => (data = d),
-      () => (data = null),
+      (d) => {
+        data = d
+        failed = ''
+      },
+      (e) => {
+        data = null
+        failed = String(e)
+      },
     )
   })
   $effect(() => {
@@ -178,6 +185,10 @@
     {/if}
     {#if data.requests_outside > 0}<p class="subtle small pad note">{t('turns.outside', { n: fmtInt(data.requests_outside) })}</p>{/if}
   </section>
+{:else if always && failed}
+  <div class="banner error"><Icon name="warning" size={16} />{t('common.error', { e: failed })}</div>
+{:else if always && !data}
+  <p class="muted">{t('common.loading')}</p>
 {/if}
 
 <style>

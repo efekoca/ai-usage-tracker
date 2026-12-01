@@ -192,6 +192,24 @@ describe('the Overview page', () => {
     expect(t.querySelector('.tip-card h3')?.textContent).toBeTruthy()
   })
 
+  it('warns about the window that fills first even when a fuller one heads the row', async () => {
+    const soon = Date.now() + 40 * 60_000
+    app.limits = [
+      limit({ window: 'five_hour', used_pct: 60, forecast: { kind: 'fills', rate_per_hour: 30, fills_at_ms: soon, at_reset_pct: 100, basis_minutes: 120 } }),
+      limit({ window: 'seven_day', window_minutes: 10080, used_pct: 75 }),
+    ]
+    const t = await render()
+    const row = t.querySelector('.lrow')!
+    expect(row.querySelector('.ltop')?.textContent).toContain('Weekly limit')
+    expect(row.querySelector('.fills')?.textContent).toMatch(/^5-hour limit fills ≈ /)
+  })
+
+  it('names the busiest day next to the busiest hour', async () => {
+    app.report = report({ peak_hour: 15, peak_weekday: 2 } as Partial<Report>)
+    const t = await render()
+    expect(t.querySelector('.facts')?.textContent).toMatch(/Busiest hour: .+\s+Busiest day: Wed/)
+  })
+
   it('still shows limits when the selected period has no usage', async () => {
     app.report = report({ totals: { ...report().totals, events: 0, total_tokens: 0, cost_usd: 0 } })
     const t = await render()

@@ -13,6 +13,8 @@
   let warnings: ParserWarning[] = $state([])
   let now = $state(Date.now())
   let extraOpen = $state(false)
+  // a click on the fold's title focuses the heading too; only a link's focus (no pointer) opens it
+  let pressing = false
   let warnOpen = $state(false)
 
   let loadFailed = $state('')
@@ -157,17 +159,30 @@
           <Toggle checked={s.enabled} label={t(`source.${s.id}`)} onchange={(v) => setEnabled(s.id, v)} />
         {/if}
       </div>
+    {:else}
+      {#if !loadFailed}<p class="muted small loading">{t('common.loading')}</p>{/if}
     {/each}
   </div>
 </section>
 
 <CapturePanel />
 
-<section class="card fold-card extra-card">
-  <button type="button" class="fold-head" aria-expanded={extraOpen} onclick={() => (extraOpen = !extraOpen)}>
+<!-- a link here (setup's "Add a folder") focuses the heading, which opens the fold -->
+<section class="card fold-card extra-card" id="sources-extra">
+  <button
+    type="button"
+    class="fold-head"
+    aria-expanded={extraOpen}
+    onpointerdown={() => {
+      pressing = true
+      // the press's own focus comes before this runs, so a later link still opens the fold
+      setTimeout(() => (pressing = false))
+    }}
+    onclick={() => (extraOpen = !extraOpen)}
+  >
     <span class="tile small-tile" aria-hidden="true"><Icon name="folder" size={16} /></span>
     <span class="fold-title">
-      <h2>{t('sources.extra')}</h2>
+      <h2 onfocus={() => !pressing && (extraOpen = true)}>{t('sources.extra')}</h2>
       {#if extraCount > 0}<span class="meta-pill">{t('sources.extra.count', { n: extraCount })}</span>{/if}
     </span>
     <span class="chev" class:up={extraOpen}><Icon name="chevron" size={13} /></span>
@@ -220,6 +235,7 @@
             </div>
           {/each}
         </div>
+        {#if warnings.length > 20}<p class="subtle small warn-help">{t('sources.warnings.more', { n: warnings.length - 20 })}</p>{/if}
       </div>
     {/if}
   </section>
@@ -480,6 +496,10 @@
   }
   .warn-help {
     margin: 12px 0 0;
+  }
+  .loading {
+    margin: 0;
+    padding: 12px 0;
   }
   .icon-btn {
     width: 26px;

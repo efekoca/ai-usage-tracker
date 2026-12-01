@@ -193,11 +193,12 @@ describe('the handoff note', () => {
     expect(target.querySelector('[role=alert]')?.textContent).toBe('The terminal could not be opened.')
   })
 
-  it('keeps a button off when its tool is not found', async () => {
+  it('keeps a button off when its tool is not found, and says why in the row', async () => {
     const target = await render(info({ codex_found: false, claude_found: false }))
     expect(button(target, 'Continue in Codex: site').disabled).toBe(true)
-    expect(button(target, 'Continue in Claude: api').disabled).toBe(true)
-    expect(button(target, 'Continue in Claude: api').title).toBe('Claude Code was not found.')
+    const off = button(target, 'Continue in Claude: api')
+    expect(off.disabled).toBe(true)
+    expect(target.querySelector(`#${off.getAttribute('aria-describedby')}`)?.textContent).toBe('Claude Code was not found.')
   })
 
   it("says that Codex asks again about the user's hooks that moved up when it is turned off", async () => {

@@ -3,7 +3,6 @@
   import { clientLabel, fmtCompact, fmtDec, fmtMoney, fmtPct, hourLabels, named, t, toolLabel } from '../lib/i18n.svelte'
   import { refresh as hook } from '../lib/refresh.svelte'
   import type { Group, Tokens } from '../lib/api'
-  import Icon from '../components/Icon.svelte'
   import StatTile from '../components/StatTile.svelte'
   import AreaChart from '../components/charts/AreaChart.svelte'
   import Segmented from '../components/Segmented.svelte'
@@ -46,12 +45,12 @@
 
 <LiveCaches />
 
-{#if app.settings?.enabled_sources.includes('claude_code')}
+<!-- the line waits for the hook's state, so it never says "off" before it knows -->
+{#if app.settings?.enabled_sources.includes('claude_code') && hook.info}
   <div class="card auto-link">
-    <Icon name="automations" size={16} />
     <span class="small">{hook.info?.installed ? (app.settings.cache_auto ? t('cache.auto.on') : t('cache.auto.ready')) : t('cache.auto.off')}</span>
     <span class="spacer"></span>
-    <button class="btn ghost small" onclick={() => navigate('automations:cache', { from: true })}>{t('limits.auto.open')}</button>
+    <button type="button" class="txt" onclick={() => navigate('automations:cache', { from: true })}>{t('limits.auto.open')}</button>
   </div>
 {/if}
 
@@ -152,12 +151,35 @@
 {/if}
 
 <style>
+  /* the same line as the one on the Limits page */
   .auto-link {
     display: flex;
-    align-items: center;
-    gap: 10px;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 10px 16px;
     padding: 12px 16px;
     margin-bottom: 16px;
+    color: var(--ink-2);
+  }
+  .txt {
+    padding: 2px 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 520;
+    color: var(--ink-2);
+    white-space: nowrap;
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 3px;
+    transition:
+      color var(--dur) var(--ease),
+      text-decoration-color var(--dur) var(--ease);
+  }
+  .txt:hover {
+    color: var(--ink);
+    text-decoration-color: var(--hairline-strong);
   }
   section {
     margin-bottom: 16px;
@@ -280,7 +302,7 @@
     text-align: right;
   }
   thead th {
-    color: var(--ink-3);
+    color: var(--ink-2);
     font-weight: 500;
     font-size: 12px;
     white-space: normal;

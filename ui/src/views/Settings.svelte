@@ -18,19 +18,24 @@
     { id: 'about', label: 'settings.about', icon: 'info' },
   ]
 
-  let notice = $state('')
+  let notice = $state<{ text: string; error: boolean } | null>(null)
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
-  function flash(msg: string) {
+  // an error stays longer and looks like one
+  function flash(msg: string, error = false) {
     clearTimeout(noticeTimer)
-    notice = msg
-    noticeTimer = setTimeout(() => (notice = ''), 4000)
+    notice = { text: msg, error }
+    noticeTimer = setTimeout(() => (notice = null), error ? 8000 : 4000)
   }
-  async function guard(fn: () => Promise<void>) {
+  /** Runs a section's action; what went wrong is shown at the top and handed back, '' when nothing did. */
+  async function guard(fn: () => Promise<void>): Promise<string> {
     try {
       await fn()
+      return ''
     } catch (e) {
       const key = `settings.data.err.${String(e)}`
-      flash(t(key) === key ? t('common.error', { e: String(e) }) : t(key))
+      const msg = t(key) === key ? t('common.error', { e: String(e) }) : t(key)
+      flash(msg, true)
+      return msg
     }
   }
   function onTabKey(e: KeyboardEvent, i: number) {
@@ -45,7 +50,7 @@
 
 <header class="bar">
   <h1>{t('settings.title')}</h1>
-  {#if notice}<span class="notice" role="status"><Icon name="check" size={14} />{notice}</span>{/if}
+  {#if notice}<span class="notice" class:error={notice.error} role={notice.error ? 'alert' : 'status'}><Icon name={notice.error ? 'warning' : 'check'} size={14} />{notice.text}</span>{/if}
 </header>
 
 <div class="layout">
@@ -74,7 +79,7 @@
     {:else if app.settingsTab === 'notify'}
       <NotifySection />
     {:else if app.settingsTab === 'pricing'}
-      <PricingSection {flash} {guard} />
+      <PricingSection {guard} />
     {:else if app.settingsTab === 'data'}
       <DataSection {flash} {guard} />
     {:else}
@@ -100,6 +105,9 @@
     border: 0.5px solid var(--hairline);
     padding: 4px 10px;
     border-radius: 8px;
+  }
+  .notice.error {
+    color: var(--bad-ink);
   }
   .layout {
     display: grid;

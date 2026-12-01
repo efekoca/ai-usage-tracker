@@ -109,15 +109,20 @@ export function formatTip(tip: Tip): TipView {
   }
 }
 
+/** A finding's id from what it is about, so the open one stays open when the period or the order changes. */
+function tipId(tip: Tip): string {
+  return tip.kind === 'tool_errors' ? `${tip.kind}-${tip.tool}-${tip.name}` : tip.kind
+}
+
 export function buildTipItems(tips: Tip[]): TipItem[] {
-  return tips.map((tip, i) => {
+  return tips.map((tip) => {
     const base = formatTip(tip)
     const what = t(`tip.${tip.kind}.what`)
     const how = t(`tip.${tip.kind}.how`)
     switch (tip.kind) {
       case 'cache_rebuild':
         return {
-          id: `${tip.kind}-${i}`,
+          id: tipId(tip),
           tip,
           icon: base.icon,
           title: base.title,
@@ -140,7 +145,7 @@ export function buildTipItems(tips: Tip[]): TipItem[] {
         }
       case 'long_context':
         return {
-          id: `${tip.kind}-${i}`,
+          id: tipId(tip),
           tip,
           icon: base.icon,
           title: base.title,
@@ -163,7 +168,7 @@ export function buildTipItems(tips: Tip[]): TipItem[] {
       case 'fast_mode':
       case 'residency':
         return {
-          id: `${tip.kind}-${i}`,
+          id: tipId(tip),
           tip,
           icon: base.icon,
           title: base.title,
@@ -184,7 +189,7 @@ export function buildTipItems(tips: Tip[]): TipItem[] {
         }
       case 'large_contexts':
         return {
-          id: `${tip.kind}-${i}`,
+          id: tipId(tip),
           tip,
           icon: base.icon,
           title: base.title,
@@ -208,7 +213,7 @@ export function buildTipItems(tips: Tip[]): TipItem[] {
       case 'tool_errors': {
         const known = tip.known ?? (tip.rate_pct > 0 ? Math.round((tip.failed * 100) / tip.rate_pct) : tip.calls)
         return {
-          id: `${tip.kind}-${i}`,
+          id: tipId(tip),
           tip,
           icon: base.icon,
           title: base.title,

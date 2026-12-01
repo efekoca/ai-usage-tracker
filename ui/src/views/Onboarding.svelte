@@ -40,7 +40,8 @@
     busy = true
     saveError = ''
     try {
-      await saveSettings({ enabled_sources: selectedIds, onboarded: true })
+      // when the tools could not be looked for, the sources stay as they are and the Sources page can change them
+      await saveSettings(loaded ? { enabled_sources: selectedIds, onboarded: true } : { onboarded: true })
       app.justOnboarded = true
       if (goTo) navigate(goTo)
       refreshSoon()
@@ -86,7 +87,7 @@
             <p class="muted small">{t('onb.none')}</p>
             <div class="none-acts">
               <button class="btn" onclick={detect}><Icon name="refresh" size={14} />{t('onb.rescan')}</button>
-              <button class="btn ghost" disabled={busy} onclick={() => finish('sources')}><Icon name="folder" size={14} />{t('onb.addFolder')}</button>
+              <button class="btn ghost" disabled={busy} onclick={() => finish('sources:extra')}><Icon name="folder" size={14} />{t('onb.addFolder')}</button>
             </div>
           </div>
         {:else}
@@ -133,7 +134,7 @@
     <div class="footer-inner">
       {#if saveError}<span class="small err" role="alert">{t('common.error', { e: saveError })}</span>{/if}
       <span class="spacer"></span>
-      <button class="btn primary big" onclick={() => finish()} disabled={busy || !loaded}>
+      <button class="btn primary big" onclick={() => finish(loaded ? undefined : 'sources')} disabled={busy || (!loaded && !loadError)}>
         {selectedIds.length ? t('onb.startCount', { n: selectedIds.length }) : t('onb.start')}
       </button>
     </div>

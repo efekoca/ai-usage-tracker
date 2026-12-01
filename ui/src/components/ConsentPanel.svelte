@@ -141,7 +141,7 @@
   .actions .btn {
     justify-content: center;
   }
-  @media (max-width: 680px) {
+  @container main (max-width: 680px) {
     .fact {
       grid-template-columns: minmax(0, 1fr);
     }

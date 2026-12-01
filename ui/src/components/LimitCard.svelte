@@ -1,7 +1,7 @@
 <script lang="ts">
   import { accountOf, app, markTint, navigate, tint } from '../lib/store.svelte'
   import { api, type CaptureKind, type CaptureStatus, type LimitView } from '../lib/api'
-  import { fmtCompact, fmtDec, fmtDuration, fmtLimit, fmtMoney, fmtPct, fmtWhen, has, limitName, limitShown, t, windowLabel } from '../lib/i18n.svelte'
+  import { fmtCompact, fmtDec, fmtDuration, fmtLimit, fmtMoney, fmtPct, fmtWhen, has, limitName, limitShown, limitWindow, t, windowLabel } from '../lib/i18n.svelte'
   import { elapsedPct, rowKind, type LimitGroup } from '../lib/limitRows'
   import AccuracyBadge from './AccuracyBadge.svelte'
   import BrandIcon from './BrandIcon.svelte'
@@ -141,7 +141,7 @@
       <div class="lane">
         <!-- only a value read now or estimated fills the bar; an older one shows hatched, and none shows no bar, so nothing unknown reads as 0 % -->
         {#if k === 'current' || k === 'estimate' || k === 'outdated'}
-          <div class="runway" role="meter" aria-label={name} aria-valuemin="0" aria-valuemax="100" aria-valuenow={limitShown(r.used, mode)} aria-valuetext={fmtLimit(r.used, mode)}>
+          <div class="runway" role="meter" aria-label={limitWindow(limitName(group.provider, group.limit_id, acct), l.window)} aria-valuemin="0" aria-valuemax="100" aria-valuenow={limitShown(r.used, mode)} aria-valuetext={fmtLimit(r.used, mode)}>
             <div class="track">
               <span class="fill" class:old={k === 'outdated'} style:width="{r.fillW}%" style:--fill={paint(r.used)}></span>
               {#if k === 'current' && r.projW > 0}

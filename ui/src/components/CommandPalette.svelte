@@ -44,16 +44,16 @@
     ['settings.accent', 'general'],
     ['settings.currency', 'general'],
     ['settings.toolColors', 'appearance'],
-    ['limits.mode', 'appearance'],
+    ['limits.mode', 'appearance-display'],
     ['settings.primaryMetric', 'appearance'],
-    ['settings.cacheTimer', 'appearance'],
-    ['ws.thresholds', 'notify'],
+    ['settings.cacheTimer', 'cache'],
+    ['ws.thresholds', 'notify-thresholds'],
     ['settings.notify', 'notify'],
     ['settings.notify.test', 'notify'],
-    ['settings.updates', 'about'],
-    ['settings.updates.auto', 'about'],
-    ['settings.privacy', 'data'],
-    ['settings.hideProjects', 'data'],
+    ['settings.updates', 'updates'],
+    ['settings.updates.auto', 'updates'],
+    ['settings.privacy', 'privacy'],
+    ['settings.hideProjects', 'privacy'],
     ['settings.cli', 'data'],
   ]
   const sectionName: Record<string, string> = Object.fromEntries(SETTINGS.slice(0, 6).map(([k, s]) => [s, k]))
@@ -117,14 +117,17 @@
     ]
     for (const [key, section] of settingKeys) {
       const label = t(key)
-      const isSection = sectionName[section] === key
+      // a part of a tab ("cache", "notify-thresholds") is named after its tab
+      const head = section.split('-')[0]
+      const tab = ({ cache: 'appearance', privacy: 'data', updates: 'about' } as Record<string, string>)[head] ?? head
+      const isSection = sectionName[tab] === key
       out.push({
         id: `setting:${key}`,
         group: 'settings',
         label,
-        detail: isSection ? t('nav.settings') : `${t('nav.settings')} › ${t(sectionName[section])}`,
+        detail: isSection ? t('nav.settings') : `${t('nav.settings')} › ${t(sectionName[tab])}`,
         icon: 'settings',
-        keys: `${label} ${t(sectionName[section])}`,
+        keys: `${label} ${t(sectionName[tab])}`,
         run: () => go('settings', section),
       })
     }
@@ -148,13 +151,19 @@
       keys: `${hotkeyLabel} ${t('nav.widget')}`,
       run: () => go('widget', 'hotkey'),
     })
-    for (const [key, part] of [
-      ['limits.resume.title', 'resume'],
-      ['limits.handoff.title', 'handoff'],
-      ['opener.title', 'opener'],
-      ['auto.cache.title', 'cache'],
-      ['settings.router', 'router'],
+    // only the automations the Automations page shows for these sources and plans
+    const sources = app.settings?.enabled_sources ?? []
+    const claude = sources.includes('claude_code')
+    const claudePlan = claude && app.settings?.plans.anthropic !== 'api'
+    const codex = sources.includes('codex')
+    for (const [key, part, shown] of [
+      ['limits.resume.title', 'resume', claudePlan],
+      ['limits.handoff.title', 'handoff', claudePlan || codex],
+      ['opener.title', 'opener', claudePlan],
+      ['auto.cache.title', 'cache', claude],
+      ['settings.router', 'router', true],
     ] as const) {
+      if (!shown) continue
       const label = t(key)
       out.push({
         id: `auto:${part}`,
@@ -294,7 +303,8 @@
 
   function choose(i: Item | undefined) {
     if (!i) return
-    picked = true
+    // an action that stays on the page (rescan, widget, theme) gives the focus back like a dismissal
+    picked = i.group !== 'actions' || i.id === 'action:updates'
     open = false
     i.run()
   }

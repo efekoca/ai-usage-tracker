@@ -184,11 +184,12 @@
             <div class="who">
               <b class="name">{project(n)}</b>
               <span class="meta"><span>{toolName(n.agent)}</span> <span>{t('limits.handoff.written', { when: clock(n.written_ms) })}</span></span>
+              {#if !next.found}<span class="meta" id="handoff-why-{n.id}">{t(`limits.handoff.failed.${next.missing}`)}</span>{/if}
               {#if failed?.id === n.id}<span class="error small" role="alert">{failed.why}</span>{/if}
             </div>
             <div class="buttons">
               <button type="button" class="txt" aria-label="{t('limits.handoff.open')}: {project(n)}" onclick={() => run(n.id, api.openHandoffNote)}>{t('limits.handoff.open')}</button>
-              <button type="button" class="btn small go" disabled={!next.found} title={next.found ? undefined : t(`limits.handoff.failed.${next.missing}`)} aria-label="{next.label}: {project(n)}" onclick={() => run(n.id, api.continueHandoff)}
+              <button type="button" class="btn small go" disabled={!next.found} aria-describedby={next.found ? undefined : `handoff-why-${n.id}`} aria-label="{next.label}: {project(n)}" onclick={() => run(n.id, api.continueHandoff)}
                 ><BrandIcon provider={next.to === 'codex' ? 'openai' : 'anthropic'} size={13} color={markTint(next.to === 'codex' ? 'openai' : 'anthropic')} />{next.label}</button
               >
             </div>

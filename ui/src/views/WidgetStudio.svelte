@@ -180,19 +180,23 @@
   }
   function toggleProvider(p: Provider, v: boolean) {
     const all = (data?.providers ?? PROVIDERS) as Provider[]
-    const cur = ws.providers.length ? [...ws.providers] : [...all]
+    // only the providers listed here count: one of a tool no longer read must not stand in for another
+    const cur = ws.providers.length ? ws.providers.filter((x) => all.includes(x)) : [...all]
     const next = v ? [...new Set([...cur, p])] : cur.filter((x) => x !== p)
     // an empty list means "all", so the last provider cannot be switched off
     if (!next.length) return
-    ws.providers = next.length === all.length ? [] : next
+    ws.providers = all.every((x) => next.includes(x)) ? [] : next
     commit('providers')
   }
   const ordered = $derived([...PROVIDERS].sort((a, b) => (ws.provider_order ?? []).indexOf(a) - (ws.provider_order ?? []).indexOf(b)))
+  // only the providers of the tools that are read: the widget shows no other, so a switch for one would do nothing
+  const listedProviders = $derived(ordered.filter((p) => ((data?.providers ?? PROVIDERS) as Provider[]).includes(p)))
   function moveProvider(i: number, d: -1 | 1) {
     const j = i + d
-    if (j < 0 || j >= ordered.length) return
+    if (j < 0 || j >= listedProviders.length) return
+    const [a, b] = [ordered.indexOf(listedProviders[i]), ordered.indexOf(listedProviders[j])]
     const next = [...ordered]
-    ;[next[i], next[j]] = [next[j], next[i]]
+    ;[next[a], next[b]] = [next[b], next[a]]
     ws.provider_order = next
     commit('provider_order')
   }
@@ -287,18 +291,18 @@
       <div class="item stack">
         <span>{t('ws.providers')}<span class="subtle small block">{t('ws.providers.help')}</span></span>
         <ul class="items" aria-label={t('ws.providers')}>
-          {#each ordered as p, i (p)}
+          {#each listedProviders as p, i (p)}
             <li class:off={!providerOn(p)}>
               <Toggle checked={providerOn(p)} disabled={lastOn(p)} label={t(`provider.${p}`)} onchange={(v) => toggleProvider(p, v)} />
               <span class="iname">{t(`provider.${p}`)}</span>
               <span class="spacer"></span>
               <button class="btn ghost icon" aria-label="{t(`provider.${p}`)}: {t('ws.up')}" disabled={i === 0} onclick={() => moveProvider(i, -1)}><Icon name="up" size={14} /></button>
-              <button class="btn ghost icon" aria-label="{t(`provider.${p}`)}: {t('ws.down')}" disabled={i === ordered.length - 1} onclick={() => moveProvider(i, 1)}><Icon name="down" size={14} /></button>
+              <button class="btn ghost icon" aria-label="{t(`provider.${p}`)}: {t('ws.down')}" disabled={i === listedProviders.length - 1} onclick={() => moveProvider(i, 1)}><Icon name="down" size={14} /></button>
             </li>
           {/each}
         </ul>
       </div>
-      {#if providerOn('google')}
+      {#if listedProviders.includes('google') && providerOn('google')}
         <div class="item">
           <span>{t('ws.agPool')}<span class="subtle small block">{t('ws.agPool.help')}</span></span>
           <Select

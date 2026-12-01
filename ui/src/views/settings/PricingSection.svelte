@@ -1,16 +1,17 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
+  import { ask } from '@tauri-apps/plugin-dialog'
   import { app, refresh, saveSettings } from '../../lib/store.svelte'
   import { api, type ModelPrice, type PricingFile, type PricingInfo } from '../../lib/api'
-  import { fmtDate, fmtDuration, fmtInput, fmtInt, parseNumber, searchKey, t } from '../../lib/i18n.svelte'
-  import { editedModels, modelKeys, ownPrice } from '../../lib/pricing'
+  import { fmtDate, fmtDuration, fmtInput, fmtInt, searchKey, t } from '../../lib/i18n.svelte'
+  import { editedModels, modelKeys, ownPrice, priceRate } from '../../lib/pricing'
   import Select from '../../components/Select.svelte'
   import Segmented from '../../components/Segmented.svelte'
   import Toggle from '../../components/Toggle.svelte'
   import Icon from '../../components/Icon.svelte'
   import Explain from '../../components/Explain.svelte'
 
-  let { flash, guard }: { flash: (msg: string) => void; guard: (fn: () => Promise<void>) => Promise<void> } = $props()
+  let { guard }: { guard: (fn: () => Promise<void>) => Promise<string> } = $props()
 
   const s = $derived(app.settings!)
   const SOURCE_NAMES: Record<string, string> = { anthropic: 'Anthropic', openai: 'OpenAI', google: 'Google', vertex_ai: 'Vertex AI', deepseek: 'DeepSeek', moonshotai: 'Moonshot AI', zai: 'Z.ai', alibaba: 'Alibaba Cloud', xai: 'xAI', mistral: 'Mistral', minimax: 'MiniMax' }
@@ -18,7 +19,9 @@
 
   let pricing: PricingFile | null = $state(null)
   let pricingOrigin = $state('bundled')
-  let pricingDirty = $state(false)
+  /** The file as it was loaded, so an edit undone by hand leaves nothing to save. */
+  let loaded = $state('')
+  const pricingDirty = $derived(!!pricing && JSON.stringify(pricing) !== loaded)
   let priceBase: PricingInfo['base'] = $state([])
   let priceStatus: PricingInfo['status'] | null = $state(null)
   let canUpdatePrices = $state(false)
@@ -39,11 +42,11 @@
   async function loadPricing() {
     const p = await api.pricing()
     pricing = p.file
+    loaded = JSON.stringify(p.file)
     pricingOrigin = p.origin
     priceBase = p.base
     priceStatus = p.status
     canUpdatePrices = p.can_update
-    pricingDirty = false
   }
   onMount(async () => {
     try {
@@ -75,9 +78,10 @@
     const b = baseOf(m)
     return !!b && RATE_KEYS.some((k) => (m[k] ?? null) !== (b[k] ?? null))
   }
+  // a search looks through the whole list, not only the models used
   const listed = $derived.by(() => {
     const q = searchKey(query.trim())
-    return q ? shownPrices.filter((m) => [m.id, ...(m.aliases ?? [])].some((x) => searchKey(x).includes(q))) : shownPrices
+    return q ? (pricing?.models ?? []).filter((m) => [m.id, ...(m.aliases ?? [])].some((x) => searchKey(x).includes(q))) : shownPrices
   })
   const cellChanged = (m: ModelPrice, k: (typeof RATE_KEYS)[number]) => {
     const b = baseOf(m)
@@ -121,7 +125,6 @@
   function useCatalog(c: ModelPrice) {
     if (!pricing) return
     pricing.models = [...pricing.models, { ...c, notes: null, verified_at: null }]
-    pricingDirty = true
     open = null
     focusOn(listHead)
   }
@@ -132,33 +135,30 @@
     cache_write_5m: t('cache.write5m'),
     cache_write_1h: t('cache.write1h'),
   })
-  const num = (v: string) => {
-    const n = parseNumber(v)
-    return n !== null && n >= 0 ? n : null
-  }
+  const num = priceRate
 
   function revert(m: ModelPrice) {
     const b = baseOf(m)
     if (!b) return
     for (const k of RATE_KEYS) m[k] = b[k] as number
-    pricingDirty = true
     focusOn(listHead)
   }
   function removeOwn(id: string) {
     if (!pricing) return
     pricing.models = pricing.models.filter((m) => m.id !== id)
-    pricingDirty = true
+    // a match to the removed price would point nowhere, which the save refuses; its model goes back to the missing ones
+    const aliases = Object.entries(pricing.user_aliases ?? {}).filter(([, to]) => to.toLowerCase() !== id.toLowerCase())
+    if (aliases.length !== Object.keys(pricing.user_aliases ?? {}).length) pricing.user_aliases = Object.fromEntries(aliases)
     focusOn(listHead)
   }
   function addOwn() {
     if (!pricing || !own.model) return
     const price = ownPrice(own)
     if ('error' in price) {
-      ownError = t(price.error === 'need' ? 'settings.pricing.ownNeed' : 'settings.pricing.ownCache')
+      ownError = t(price.error === 'need' ? 'settings.pricing.ownNeed' : price.error === 'range' ? 'settings.pricing.ownRange' : 'settings.pricing.ownCache')
       return
     }
     pricing.models = [...pricing.models, price]
-    pricingDirty = true
     own = { model: '', input: '', output: '', cache_read: '', cache_write_5m: '' }
     ownError = ''
     open = null
@@ -167,7 +167,6 @@
   function addAlias() {
     if (!pricing || !aliasFrom || !aliasTo) return
     pricing.user_aliases = { ...(pricing.user_aliases ?? {}), [aliasFrom]: aliasTo }
-    pricingDirty = true
     aliasFrom = ''
     open = null
     focusOn(offHead)
@@ -177,25 +176,35 @@
     const next = { ...pricing.user_aliases }
     delete next[k]
     pricing.user_aliases = next
-    pricingDirty = true
     focusOn(offHead)
+  }
+  /** What the last save or reset did, by its buttons, since the page top may be out of view. */
+  let result = $state<{ text: string; error: boolean } | null>(null)
+  let resultTimer: ReturnType<typeof setTimeout> | undefined
+  function show(text: string, error: boolean) {
+    clearTimeout(resultTimer)
+    result = { text, error }
+    resultTimer = setTimeout(() => (result = null), error ? 8000 : 4000)
   }
   async function savePricing() {
     if (!pricing) return
-    await guard(async () => {
+    const failed = await guard(async () => {
       const file = $state.snapshot(pricing) as PricingFile
       await api.savePricing({ ...file, models: editedModels(file.models, $state.snapshot(priceBase)) })
       await loadPricing()
       await refresh()
-      flash(t('settings.data.done'))
     })
+    show(failed || t('settings.data.done'), !!failed)
   }
+  // own prices, changed prices and matches all go, so it asks first
   async function resetPricing() {
-    await guard(async () => {
+    if (!(await ask(t('settings.pricing.resetConfirm'), { title: t('settings.pricing.reset'), kind: 'warning' }))) return
+    const failed = await guard(async () => {
       await api.resetPricing()
       await loadPricing()
       await refresh()
     })
+    show(failed || t('settings.data.done'), !!failed)
   }
   async function checkPrices() {
     checkingPrices = true
@@ -316,7 +325,6 @@
                         return
                       }
                       m[k] = v as number
-                      pricingDirty = true
                     }}
                   />
                 </td>
@@ -409,7 +417,8 @@
     {/if}
 
     <div class="bar">
-      {#if pricingDirty}<span class="bar-note">{t('settings.pricing.unsaved')}</span>{/if}
+      {#if result}<span class="bar-note" class:bad={result.error} role={result.error ? undefined : 'status'}>{result.text}</span>
+      {:else if pricingDirty}<span class="bar-note">{t('settings.pricing.unsaved')}</span>{/if}
       <span class="spacer"></span>
       <button type="button" class="txt" onclick={resetPricing} disabled={pricingOrigin !== 'user' && !pricingDirty}>{t('settings.pricing.reset')}</button>
       <button type="button" class="btn primary" onclick={savePricing} disabled={!pricingDirty}>{t('settings.pricing.save')}</button>
@@ -785,5 +794,8 @@
     margin-right: auto;
     font-size: 12.5px;
     color: var(--ink-2);
+  }
+  .bar-note.bad {
+    color: var(--bad-ink);
   }
 </style>

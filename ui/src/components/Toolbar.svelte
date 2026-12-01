@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import { accountKey, app, latest, navLabel, providerAccount, setFilter, setPeriod } from '../lib/store.svelte'
   import { localDate, t, toolLabel } from '../lib/i18n.svelte'
   import { api, type Period, type Tool } from '../lib/api'
@@ -21,6 +21,8 @@
   let morePin = $state(false)
   const moreOpen = $derived(moreHover || morePin)
   let moreWrap: HTMLDivElement | undefined = $state()
+  let moreBtn: HTMLButtonElement | undefined = $state()
+  let fromInput: HTMLInputElement | undefined = $state()
   let moreOpenTimer: ReturnType<typeof setTimeout> | undefined
   let moreCloseTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -28,10 +30,13 @@
     clearTimeout(moreOpenTimer)
     clearTimeout(moreCloseTimer)
   }
+  /** Closes the menu; a menu closed from the keyboard gives the focus back to its button. */
   function closeMore() {
+    const inside = !!moreWrap?.contains(document.activeElement)
     clearMoreTimers()
     moreHover = false
     morePin = false
+    if (inside) moreBtn?.focus()
   }
   function moreEnter() {
     clearTimeout(moreCloseTimer)
@@ -53,6 +58,13 @@
     }
   }
 
+  // a range set from outside (last week moving on at midnight) is what Custom then starts from
+  $effect(() => {
+    const p = app.period
+    if (p.kind !== 'custom' || untrack(() => customOpen)) return
+    from = p.from
+    to = p.to
+  })
   // until a custom range is applied, the one offered moves on at midnight
   $effect(() => {
     const next = twoWeeks(app.today)
@@ -74,7 +86,7 @@
 
   let showFilters = $state(false)
   let models: string[] = $state([])
-  let projects: { id: number; name: string; hidden: boolean }[] = $state([])
+  let projects: { id: number; name: string; hidden: boolean }[] | null = $state(null)
 
   $effect(() => {
     const needProjects = showFilters || (app.filter.projects?.length ?? 0) > 0
@@ -94,6 +106,7 @@
     closeMore()
     if (c === 'custom') {
       customOpen = true
+      tick().then(() => fromInput?.focus())
       if (customError) {
         const r = app.period.kind === 'custom' ? app.period : twoWeeks(app.today)
         from = r.from
@@ -107,14 +120,14 @@
       const r = lastWeekRange(app.today)
       from = r.from
       to = r.to
-      setPeriod({ kind: 'custom', ...r })
+      setPeriod({ kind: 'custom', ...r }, 'lastWeek')
       return
     }
     if (c === 'lastMonth') {
       const r = lastMonthRange(app.today)
       from = r.from
       to = r.to
-      setPeriod({ kind: 'custom', ...r })
+      setPeriod({ kind: 'custom', ...r }, 'lastMonth')
       return
     }
     setPeriod({ kind: c } as Period)
@@ -127,7 +140,19 @@
     if (e.key === 'Escape') {
       e.preventDefault()
       closeMore()
+      return
     }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    e.preventDefault()
+    const down = e.key === 'ArrowDown'
+    // pinned, so a menu opened by hover does not close under the keyboard when the mouse leaves
+    morePin = true
+    tick().then(() => {
+      const items = [...(moreWrap?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? [])]
+      if (!items.length) return
+      const at = items.indexOf(document.activeElement as HTMLButtonElement)
+      items[at < 0 ? (down ? 0 : items.length - 1) : (at + (down ? 1 : -1) + items.length) % items.length].focus()
+    })
   }
 
   const activeFilters = $derived((app.filter.tools?.length ?? 0) + (app.filter.models?.length ?? 0) + (app.filter.projects?.length ?? 0) + (app.filter.accounts?.length ?? 0))
@@ -144,8 +169,9 @@
       out.push({ id: `m:${m}`, kind: t('common.model'), label: m, remove: () => setFilter({ ...app.filter, models: (app.filter.models ?? []).filter((x) => x !== m) }) })
     }
     for (const id of app.filter.projects ?? []) {
-      const p = projects.find((x) => x.id === id)
-      const label = !p || p.hidden || app.settings?.hide_project_names ? `${t('projects.hidden')} #${id}` : p.name
+      const p = projects?.find((x) => x.id === id)
+      // until the list arrives a chip shows only the number, not "hidden"
+      const label = !projects ? `#${id}` : !p || p.hidden || app.settings?.hide_project_names ? `${t('projects.hidden')} #${id}` : p.name
       out.push({ id: `p:${id}`, kind: t('common.project'), label, remove: () => setFilter({ ...app.filter, projects: (app.filter.projects ?? []).filter((x) => x !== id) }) })
     }
     for (const ak of app.filter.accounts ?? []) {
@@ -168,6 +194,7 @@
         {/each}
         <div class="more-wrap" role="presentation" bind:this={moreWrap} onmouseenter={moreEnter} onmouseleave={moreLeave}>
           <button
+            bind:this={moreBtn}
             class="pbtn more-btn"
             class:active={moreActive}
             aria-haspopup="menu"
@@ -198,7 +225,7 @@
 </header>
 {#if controls && customOpen}
   <div class="sub">
-    <label>{t('period.from')} <input class="field" type="date" bind:value={from} max={to} /></label>
+    <label>{t('period.from')} <input class="field" type="date" bind:this={fromInput} bind:value={from} max={to} /></label>
     <label>{t('period.to')} <input class="field" type="date" bind:value={to} min={from} /></label>
     <button class="btn primary" onclick={applyCustom} disabled={!!customError}>{t('period.apply')}</button>
     {#if customError}<span class="err" role="alert">{customError}</span>{/if}
@@ -233,7 +260,7 @@
         value={String(app.filter.projects?.[0] ?? '')}
         minWidth={180}
         searchable
-        options={[{ value: '', label: t('common.all') }, ...projects.map((p) => ({ value: String(p.id), label: p.hidden ? `${t('projects.hidden')} #${p.id}` : p.name }))]}
+        options={[{ value: '', label: t('common.all') }, ...(projects ?? []).map((p) => ({ value: String(p.id), label: p.hidden ? `${t('projects.hidden')} #${p.id}` : p.name }))]}
         onchange={(v) => setFilter({ ...app.filter, projects: v ? [Number(v)] : [] })}
       />
     </label>
