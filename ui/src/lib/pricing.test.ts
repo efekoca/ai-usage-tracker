@@ -35,5 +35,11 @@ describe('editedModels', () => {
     const form = [price('a', 1), price('b', 3), price('mine', 4)]
     expect(editedModels(form, seen).map((m) => m.id)).toEqual(['b', 'mine'])
   })
+
+  it('sends an edited model back with its dated prices and speeds', () => {
+    const later = [{ from: '2027-03-01', input: 2, output: 10, speed_multipliers: { ultrafast: 6 } }]
+    const edited = { ...price('gpt-6.2-sol', 1), speed_multipliers: { fast: 2, ultrafast: 3 }, later }
+    expect(editedModels([edited], [price('gpt-6.2-sol', 2)])).toEqual([edited])
+  })
 })
 

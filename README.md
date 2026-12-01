@@ -291,7 +291,7 @@ Once you finish the first setup, the app checks for a new version at startup and
 
 - **Claude Code totals** can be slightly low, because helper calls outside the main model are missing from its logs.
 - **Desktop chats** in Claude and ChatGPT have no local token counts.
-- **Codex's fast tier** is not recorded per request, so the standard price is used.
+- **Older Codex logs** do not record the fast tier, so their requests use the standard price.
 - **Older Antigravity conversations** that were kept as encrypted `.pb` files are not read.
 - **Google AI plan prices** differ by country and offer, so you enter what you pay for Antigravity.
 - **OpenCode** costs are the model maker's API price, not what OpenRouter, GitHub Copilot or OpenCode Zen charged. A model with no maker price stays out of the cost.

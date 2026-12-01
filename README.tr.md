@@ -291,7 +291,7 @@ Her şey sizin bilgisayarınızda olur:
 
 - **Claude Code toplamları** biraz düşük kalabilir, çünkü ana model dışındaki yardımcı çağrılar kayıtlarda yer almaz.
 - **Masaüstü sohbetlerinin** (Claude ve ChatGPT) token sayıları yerelde bulunmaz.
-- **Codex'in hızlı katmanı** istek bazında kaydedilmediği için standart fiyat uygulanır.
+- **Eski Codex kayıtları** hızlı katmanı içermez, bu yüzden o isteklerde standart fiyat kullanılır.
 - **Eski Antigravity konuşmaları** okunmaz. Antigravity'nin eski sürümleri bunları şifreli `.pb` dosyaları olarak saklıyordu.
 - **Google AI plan fiyatları** ülkeye ve kampanyaya göre değiştiği için Antigravity planınızın ücretini kendiniz girersiniz.
 - **OpenCode** maliyeti, modeli yapan şirketin API fiyatıdır. OpenRouter, GitHub Copilot ya da OpenCode Zen'in aldığı ücret değildir. Üretici fiyatı olmayan model maliyete girmez.

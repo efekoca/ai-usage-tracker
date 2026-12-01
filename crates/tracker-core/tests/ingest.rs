@@ -817,6 +817,18 @@ fn cx_settings(ts: &str, thread: &str) -> String {
     format!(r#"{{"timestamp":"{ts}","type":"event_msg","payload":{{"type":"thread_settings_applied","thread_id":"{thread}","thread_settings":{{}}}}}}"#)
 }
 
+/// The settings Codex 0.171 writes before each turn; its model list names the `priority` tier Fast.
+fn cx_tier(ts: &str, thread: &str, tier: &str) -> String {
+    format!(
+        r#"{{"timestamp":"{ts}","type":"event_msg","payload":{{"type":"thread_settings_applied","thread_id":"{thread}","thread_settings":{{"model":"gpt-6.2-sol","model_provider_id":"openai","service_tier":"{tier}","reasoning_effort":"high"}}}}}}"#
+    )
+}
+
+fn codex_tiers(store: &Store) -> Vec<(Option<String>, Option<String>)> {
+    let mut st = store.conn().prepare("SELECT speed, service_tier FROM usage_event WHERE tool = 'codex' ORDER BY ts_ms").unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+}
+
 fn cx_subagent_meta(ts: &str, id: &str, parent: &str, root: &str, depth: u32, role: &str) -> String {
     format!(
         r#"{{"timestamp":"{ts}","type":"session_meta","payload":{{"id":"{id}","session_id":"{root}","cwd":"C:\\Work\\Repo","originator":"codex_cli_rs","source":{{"subagent":{{"thread_spawn":{{"parent_thread_id":"{parent}","depth":{depth},"agent_role":"{role}"}}}}}},"parent_thread_id":"{parent}"}}}}"#
@@ -1593,4 +1605,60 @@ fn a_conversation_is_found_by_its_own_transcript() {
     tx.commit().unwrap();
     assert_eq!(store.claude_transcript(id).unwrap(), Some(root.join(format!("{id}.jsonl"))));
     assert_eq!(store.claude_transcript("0199aaaa-0000-4000-8000-000000000002").unwrap(), None);
+}
+
+#[test]
+fn a_codex_request_at_the_fast_tier_is_priced_as_fast_mode() {
+    let h = codex_home();
+    let mut lines = vec![
+        cx_meta("2026-09-10T10:00:00.000Z", P, ""),
+        cx_tier("2026-09-10T10:00:01.000Z", P, "priority"),
+        cx_turn("2026-09-10T10:00:01.100Z", "gpt-6.2-sol"),
+        cx_tokens("2026-09-10T10:01:00.000Z", (1_000, 0, 10), (1_000, 0, 10), false),
+        cx_tier("2026-09-10T10:02:00.000Z", P, "default"),
+        cx_tokens("2026-09-10T10:03:00.000Z", (2_000, 0, 20), (1_000, 0, 10), false),
+        cx_tier("2026-09-10T10:04:00.000Z", P, "priority"),
+    ];
+    write_rollout(&h, P, &lines);
+    let mut store = Store::open_in_memory().unwrap();
+    run(&mut store, &h.env);
+    // the turn's request arrives in a later read than its settings
+    lines.push(cx_tokens("2026-09-10T10:05:00.000Z", (3_000, 0, 30), (1_000, 0, 10), false));
+    write_rollout(&h, P, &lines);
+    run(&mut store, &h.env);
+    let fast = (Some("fast".to_owned()), Some("priority".to_owned()));
+    assert_eq!(codex_tiers(&store), [fast.clone(), (None, Some("default".to_owned())), fast]);
+
+    let book = tracker_core::pricing::PriceBook::default_book();
+    let t = tracker_core::model::Tokens { input: 1_000_000, ..Default::default() };
+    let cost = |speed| {
+        let c = tracker_core::pricing::CostInput { model: "gpt-6.2-sol", tokens: &t, request_input: 0, web_search_requests: 0, speed, inference_geo: None, ts_ms: Some(ms("2026-09-10T10:01:00.000Z")) };
+        book.cost(&c).unwrap().total()
+    };
+    assert!((cost(Some("fast")) - 2.0 * cost(None)).abs() < 1e-9, "the list's Fast price");
+}
+
+#[test]
+fn codex_requests_read_before_this_version_learn_their_tier() {
+    let h = codex_home();
+    write_rollout(
+        &h,
+        P,
+        &[
+            cx_meta("2026-09-10T10:00:00.000Z", P, ""),
+            cx_tier("2026-09-10T10:00:01.000Z", P, "priority"),
+            cx_tokens("2026-09-10T10:01:00.000Z", (1_000, 0, 10), (1_000, 0, 10), false),
+        ],
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("archive.db");
+    {
+        let mut store = Store::open(&path).unwrap();
+        run(&mut store, &h.env);
+        // what a build before v21 stored, with the log marked as read
+        store.conn().execute_batch("UPDATE usage_event SET speed = NULL, service_tier = NULL; PRAGMA user_version = 20;").unwrap();
+    }
+    let mut store = Store::open(&path).unwrap();
+    run(&mut store, &h.env);
+    assert_eq!(codex_tiers(&store), [(Some("fast".to_owned()), Some("priority".to_owned()))]);
 }

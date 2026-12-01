@@ -138,7 +138,8 @@ pub struct ModelPrice {
 }
 
 /// Replaces the model's rates and its long-context tier; without `long_context` no tier applies
-/// from that day.
+/// from that day. `speed_multipliers` changes only the speeds it names, until a later entry names
+/// them again.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LaterRates {
     pub from: chrono::NaiveDate,
@@ -146,18 +147,31 @@ pub struct LaterRates {
     pub rates: Rates,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub long_context: Option<LongContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_multipliers: Option<HashMap<String, f64>>,
 }
 
 impl ModelPrice {
-    /// The rates and long-context tier in force on a request's day. A request without a time takes
+    /// The dated entries begun by a request's day, newest first. A request without a time takes
     /// today's.
-    fn prices_on(&self, c: &CostInput) -> (&Rates, Option<&LongContext>) {
+    fn dated(&self, c: &CostInput) -> impl Iterator<Item = &LaterRates> + use<'_> {
         let ms = c.ts_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
         let day = chrono::DateTime::from_timestamp_millis(ms).map(|t| t.date_naive());
-        match day.and_then(|d| self.later.iter().rev().find(|l| l.from <= d)) {
+        self.later.iter().rev().filter(move |l| day.is_some_and(|d| l.from <= d))
+    }
+
+    /// The rates and long-context tier in force on a request's day.
+    fn prices_on(&self, c: &CostInput) -> (&Rates, Option<&LongContext>) {
+        match self.dated(c).next() {
             Some(l) => (&l.rates, l.long_context.as_ref()),
             None => (&self.rates, self.long_context.as_ref()),
         }
+    }
+
+    /// The multiplier of a speed on a request's day: the newest dated entry naming it, else the
+    /// model's own.
+    fn speed_on(&self, speed: &str, c: &CostInput) -> Option<f64> {
+        self.dated(c).find_map(|l| l.speed_multipliers.as_ref()?.get(speed)).or_else(|| self.speed_multipliers.get(speed)).copied()
     }
 
     /// The long-context tier when this request's prompt is over its threshold.
@@ -296,6 +310,9 @@ fn validate(file: &PricingFile) -> Result<(), PricingError> {
                 (None, Some(_)) => return Err(PricingError::Invalid(format!("{id}.later[{i}] needs the long-context tier the model has"))),
                 (None, None) => {}
             }
+            for (k, v) in l.speed_multipliers.iter().flatten() {
+                check_rate(&format!("{id}.later[{i}] multiplier {k}"), *v)?;
+            }
             if i > 0 && m.later[i - 1].from >= l.from {
                 return Err(PricingError::Invalid(format!("{id}.later must be in date order")));
             }
@@ -402,7 +419,8 @@ impl PriceBook {
     /// A saved price list keeps its edits but still learns models and aliases added to `base`
     /// after it was saved; a name it already uses keeps its meaning. A saved model whose rates the
     /// user never changed takes the `base` entry, so later corrections and dated price changes
-    /// reach it. An edited model keeps the user's price on every day, with no dated changes.
+    /// reach it. An edited model keeps the user's price on every day; of the dated changes only the
+    /// list's speed multipliers reach it, since the settings edit rates, not speeds.
     pub fn from_user_json(s: &str, base: &PricingFile) -> Result<PriceBook, PricingError> {
         let mut file: PricingFile = serde_json::from_str(s)?;
         let saved_on = file.day();
@@ -420,7 +438,8 @@ impl PriceBook {
                     let aliases = std::mem::take(&mut m.aliases);
                     *m = ModelPrice { aliases, ..b.clone() };
                 } else {
-                    m.later.clear();
+                    let (rates, long_context) = (m.rates.clone(), m.long_context.clone());
+                    m.later = b.later.iter().filter(|l| l.speed_multipliers.is_some()).map(|l| LaterRates { from: l.from, rates: rates.clone(), long_context: long_context.clone(), speed_multipliers: l.speed_multipliers.clone() }).collect();
                 }
                 for a in b.aliases {
                     if names.insert(a.to_ascii_lowercase()) {
@@ -511,7 +530,7 @@ fn multiplier(p: &ModelPrice, c: &CostInput) -> f64 {
         (Some(op), Some(ts)) if op.applies(ts) => op.multiplier,
         _ => 1.0,
     };
-    c.speed.and_then(|s| p.speed_multipliers.get(s)).copied().unwrap_or(1.0) * c.inference_geo.and_then(|g| p.geo_multipliers.get(g)).copied().unwrap_or(1.0) * off_peak
+    c.speed.and_then(|s| p.speed_on(s, c)).unwrap_or(1.0) * c.inference_geo.and_then(|g| p.geo_multipliers.get(g)).copied().unwrap_or(1.0) * off_peak
 }
 
 impl PriceBook {
@@ -854,10 +873,86 @@ mod tests {
         // a file without a unit (older copies) is per million tokens
         assert!(PriceBook::from_json(r#"{"schema_version":1,"updated_at":"x","models":[]}"#).is_ok());
         assert!(edit(&|f| {
-            let later = |day| LaterRates { from: chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").unwrap(), rates: Rates { input: 1.0, output: 2.0, ..Default::default() }, long_context: None };
+            let later = |day| LaterRates { from: chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").unwrap(), rates: Rates { input: 1.0, output: 2.0, ..Default::default() }, long_context: None, speed_multipliers: None };
             f.models[0].later = vec![later("2027-02-01"), later("2027-01-01")];
         })
         .is_err());
+        assert!(edit(&|f| {
+            let m = f.models.iter_mut().find(|m| m.id == "gpt-6.2-sol").unwrap();
+            m.later[0].speed_multipliers = Some(HashMap::from([("ultrafast".into(), -6.0)]));
+        })
+        .is_err());
+    }
+
+    fn speed_cost(book: &PriceBook, model: &str, speed: Option<&str>, request_input: u64, rfc: &str) -> f64 {
+        let t = tokens(1_000_000, 0, 0, 0, 0);
+        let ms = chrono::DateTime::parse_from_rfc3339(rfc).unwrap().timestamp_millis();
+        book.cost(&CostInput { model, tokens: &t, request_input, web_search_requests: 0, speed, inference_geo: None, ts_ms: Some(ms) }).unwrap().total()
+    }
+
+    #[test]
+    fn gpt_6_2_ultrafast_costs_three_times_through_february_and_six_from_march_2027() {
+        let b = PriceBook::default_book();
+        let (feb, mar) = ("2027-02-28T23:59:00Z", "2027-03-01T00:00:00Z");
+        for (model, input, long_input) in [("gpt-6.2-astra", 8.0, 16.0), ("gpt-6.2-sol", 2.0, 4.0)] {
+            let at = |speed, req, rfc| speed_cost(&b, model, speed, req, rfc);
+            assert!((at(Some("ultrafast"), 0, feb) - input * 3.0).abs() < 1e-9, "{model}");
+            assert!((at(Some("ultrafast"), 0, mar) - input * 6.0).abs() < 1e-9, "{model}");
+            assert!((at(Some("ultrafast"), 300_000, feb) - long_input * 3.0).abs() < 1e-9, "{model}: long context");
+            assert!((at(Some("ultrafast"), 300_000, mar) - long_input * 6.0).abs() < 1e-9, "{model}: long context");
+            // apps up to 1.7.4 skip the dated multiplier, so nothing else may move on that day
+            for speed in [None, Some("fast")] {
+                for req in [0, 300_000] {
+                    assert!((at(speed, req, feb) - at(speed, req, mar)).abs() < 1e-9, "{model} {speed:?} {req}");
+                }
+            }
+        }
+        let sent_back: PricingFile = serde_json::from_str(&serde_json::to_string(b.file()).unwrap()).unwrap();
+        let sol = sent_back.models.iter().find(|m| m.id == "gpt-6.2-sol").unwrap();
+        assert_eq!(sol.later[0].speed_multipliers, Some(HashMap::from([("ultrafast".into(), 6.0)])), "the settings send it back");
+    }
+
+    #[test]
+    fn a_dated_speed_multiplier_holds_until_a_later_entry_names_that_speed() {
+        let mut f = bundled();
+        let lc = serde_json::json!({ "threshold": 272000, "input": 4, "output": 15 });
+        f.models.iter_mut().find(|m| m.id == "gpt-6.2-sol").unwrap().later = serde_json::from_value(serde_json::json!([
+            { "from": "2027-03-01", "input": 2, "output": 10, "long_context": lc, "speed_multipliers": { "ultrafast": 6 } },
+            { "from": "2027-06-01", "input": 3, "output": 12, "long_context": lc },
+            { "from": "2027-09-01", "input": 3, "output": 12, "long_context": lc, "speed_multipliers": { "fast": 1.5 } }
+        ]))
+        .unwrap();
+        let book = PriceBook::from_file(f.clone()).unwrap();
+        let at = |speed, rfc| speed_cost(&book, "gpt-6.2-sol", speed, 0, rfc);
+        assert!((at(Some("ultrafast"), "2027-06-01T00:00:00Z") - 18.0).abs() < 1e-9, "new rates, the March multiplier");
+        assert!((at(Some("fast"), "2027-06-01T00:00:00Z") - 6.0).abs() < 1e-9, "the model's own");
+        assert!((at(Some("ultrafast"), "2027-09-01T00:00:00Z") - 18.0).abs() < 1e-9, "a speed it does not name keeps its multiplier");
+        assert!((at(Some("fast"), "2027-09-01T00:00:00Z") - 4.5).abs() < 1e-9);
+        assert!((at(Some("unknown"), "2027-09-01T00:00:00Z") - 3.0).abs() < 1e-9, "standard");
+
+        f.models.iter_mut().find(|m| m.id == "gpt-6.2-sol").unwrap().later[2].speed_multipliers = Some(HashMap::from([("fast".into(), f64::NAN)]));
+        assert!(matches!(PriceBook::from_file(f.clone()), Err(PricingError::Invalid(_))));
+        f.models.iter_mut().find(|m| m.id == "gpt-6.2-sol").unwrap().later[2].speed_multipliers = Some(HashMap::from([("fast".into(), MAX_RATE * 2.0)]));
+        assert!(matches!(checked_list(&serde_json::to_string(&f).unwrap()), Err(PricingError::Invalid(e)) if e.contains("gpt-6.2-sol.later[2] multiplier fast")));
+    }
+
+    #[test]
+    fn an_edited_price_still_takes_the_lists_dated_speed_change() {
+        let mut mine = bundled();
+        mine.models.iter_mut().find(|m| m.id == "gpt-6.2-sol").unwrap().rates.input = 1.0;
+        let saved = serde_json::to_string(&user_changes(mine, &bundled())).unwrap();
+        let book = PriceBook::from_user_json(&saved, &bundled()).unwrap();
+        let check = |book: &PriceBook| {
+            let at = |speed, req, rfc| speed_cost(book, "gpt-6.2-sol", speed, req, rfc);
+            assert!((at(Some("ultrafast"), 0, "2027-02-28T23:59:00Z") - 3.0).abs() < 1e-9, "the user's input price, 3 times");
+            assert!((at(Some("ultrafast"), 0, "2027-03-01T00:00:00Z") - 6.0).abs() < 1e-9, "and 6 times from the day");
+            assert!((at(Some("fast"), 0, "2027-03-01T00:00:00Z") - 2.0).abs() < 1e-9);
+            assert!((at(Some("ultrafast"), 300_000, "2027-03-01T00:00:00Z") - 24.0).abs() < 1e-9, "the long-context tier stays");
+        };
+        check(&book);
+        // saving the form again keeps both the edit and the dated change
+        let again = serde_json::to_string(&user_changes(book.file().clone(), &bundled())).unwrap();
+        check(&PriceBook::from_user_json(&again, &bundled()).unwrap());
     }
 
     #[test]
