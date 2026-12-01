@@ -5,18 +5,22 @@
   import { accountKey, applyAppearance, toolColor } from './lib/store.svelte'
   import { api, providerOfSource, providersOf, type Account, type ContextStats, type LimitView, type PlansFile, type Provider, type Report, type Sessions, type Settings } from './lib/api'
   import { accountPlan, planPrice } from './lib/plans'
-  import { fmtCompact, fmtDate, fmtDateTime, fmtDec, fmtInt, fmtLimit, fmtMoney, fmtPct, fmtSpan, limitName, limitWindow, listText, t, toolLabel } from './lib/i18n.svelte'
+  import { lastWeekRange } from './lib/periods'
+  import { fmtCompact, fmtDate, fmtDateTime, fmtDec, fmtInt, fmtLimit, fmtMoney, fmtPct, fmtSpan, limitName, limitWindow, listText, localDate, t, toolLabel } from './lib/i18n.svelte'
   import Columns from './components/charts/Columns.svelte'
 
   const qs = new URLSearchParams(location.search)
-  const from = qs.get('from') ?? ''
-  const to = qs.get('to') ?? ''
+  // opened without dates (only the dev preview does that), it shows last week
+  const fallback = lastWeekRange(localDate())
+  const from = qs.get('from') || fallback.from
+  const to = qs.get('to') || fallback.to
 
   let s = $state<Settings | null>(null)
   let r = $state<Report | null>(null)
   let sessions = $state<Sessions | null>(null)
   let ctx = $state<ContextStats | null>(null)
-  let limits = $state<LimitView[]>([])
+  /** `null` when the limits could not be read: the rest of the report still prints. */
+  let limits = $state<LimitView[] | null>([])
   let plans = $state<PlansFile | null>(null)
   let accounts = $state<Account[]>([])
   /** Per provider, the cost of its accounts on a free or API plan in the period; `null` when it could not be read. */
@@ -35,7 +39,7 @@
       // paper is always light
       document.documentElement.dataset.theme = 'light'
       const period = { kind: 'custom' as const, from, to }
-      ;[r, sessions, ctx, limits, plans, accounts] = await Promise.all([api.report(period), api.sessions(period), api.contextStats(period), api.limits(), api.plans(), api.accounts()])
+      ;[r, sessions, ctx, limits, plans, accounts] = await Promise.all([api.report(period), api.sessions(period), api.contextStats(period), api.limits().catch(() => null), api.plans(), api.accounts()])
       const unpaid = (['anthropic', 'openai'] as Provider[]).flatMap((p) => seen(p).filter((x) => x.unpaid).map((x) => accountKey(p, x.id)))
       if (unpaid.length) {
         try {
@@ -130,7 +134,7 @@
   const providers = $derived(
     providersOf((r?.by_tool ?? []).map((g) => g.key)),
   )
-  const currentLimits = $derived(limits.filter((l) => l.active && (l.window === 'five_hour' || l.window === 'seven_day')))
+  const currentLimits = $derived((limits ?? []).filter((l) => l.active && (l.window === 'five_hour' || l.window === 'seven_day')))
 </script>
 
 <main class="page">
@@ -155,7 +159,8 @@
       <p class="muted">{t('rep.none')}</p>
     {:else}
       {@const ct = change(r.totals.total_tokens, r.previous.total_tokens)}
-      {@const cc = change(r.totals.cost_usd, r.previous.cost_usd)}
+      <!-- with no request priced, a fall to $0 is no change in cost -->
+      {@const cc = r.totals.unpriced_events === r.totals.events ? null : change(r.totals.cost_usd, r.previous.cost_usd)}
       <section class="kpis block">
         <div class="kpi">
           <span class="lab">{t('rep.tokens')}</span>
@@ -202,7 +207,7 @@
                 <tr>
                   <th scope="row"><i class="sw" style="background:{toolColor[g.key]}"></i>{toolLabel(g.key)}</th>
                   <td class="num">{fmtCompact(g.totals.total_tokens)}</td>
-                  <td class="num">{fmtMoney(g.totals.cost_usd)}</td>
+                  <td class="num">{g.totals.unpriced_events === g.totals.events ? '—' : fmtMoney(g.totals.cost_usd)}</td>
                 </tr>
               {/each}
             </tbody>
@@ -225,7 +230,9 @@
 
         <section class="block">
           <h2>{t('rep.limits')}</h2>
-          {#if currentLimits.length === 0}
+          {#if limits === null}
+            <p class="muted small">{t('rep.limitFailed')}</p>
+          {:else if currentLimits.length === 0}
             <p class="muted small">{t('rep.limitNone')}</p>
           {:else}
             <table>
@@ -297,7 +304,7 @@
                 <tr>
                   <th scope="row" class="ell">{g.key === 'none' ? t('projects.noProject') : projectLabel(g.label, g.hidden, g.key)}</th>
                   <td class="num">{fmtCompact(g.totals.total_tokens)}</td>
-                  <td class="num">{fmtMoney(g.totals.cost_usd)}</td>
+                  <td class="num">{g.totals.unpriced_events === g.totals.events ? '—' : fmtMoney(g.totals.cost_usd)}</td>
                 </tr>
               {/each}
             </tbody>

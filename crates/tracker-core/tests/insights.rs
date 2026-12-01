@@ -29,6 +29,7 @@ struct Ev {
     agent: Option<&'static str>,
     thread: Option<&'static str>,
     speed: Option<&'static str>,
+    geo: Option<&'static str>,
     accuracy: Accuracy,
 }
 
@@ -46,6 +47,7 @@ fn ev(key: &'static str, ts: i64, tool: Tool, model: &'static str, session: Opti
         agent: None,
         thread: None,
         speed: None,
+        geo: None,
         accuracy: Accuracy::Exact,
     }
 }
@@ -59,6 +61,9 @@ impl Ev {
     }
     fn speed(self, s: &'static str) -> Ev {
         Ev { speed: Some(s), ..self }
+    }
+    fn geo(self, g: &'static str) -> Ev {
+        Ev { geo: Some(g), ..self }
     }
     fn captured(self) -> Ev {
         Ev { accuracy: Accuracy::Captured, ..self }
@@ -87,7 +92,7 @@ fn store_with(evs: &[Ev]) -> Store {
             web_search_requests: 0,
             speed: e.speed.map(Into::into),
             service_tier: None,
-            inference_geo: None,
+            inference_geo: e.geo.map(Into::into),
             request_id: None,
             accuracy: e.accuracy,
             source: "test".into(),
@@ -888,6 +893,36 @@ fn price_tier_surcharges_are_measured_against_the_standard_rate() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn surcharges_on_the_same_request_add_up_once() {
+    let t = ms(2026, 9, 10, 9, 0);
+    // 1M input on Opus 5.5: $4 standard, x2 in fast mode, x1.1 kept in the US: $8.80
+    let s = store_with(&[ev("fg", t, Tool::ClaudeCode, "claude-opus-5-5", Some("s"), "C:/w/app", 1_000_000, 0, 0).speed("fast").geo("us")]);
+    let r = tips(&s, &PriceBook::default_book(), all(), &Filter::default()).unwrap();
+    let extra = |k: &str| r.tips.iter().map(|x| serde_json::to_value(x).unwrap()).find(|v| v["kind"] == k).map(|v| v["extra_usd"].as_f64().unwrap()).unwrap();
+    // each alone: $4.40 without fast mode, $0.80 without the US
+    assert!(close(extra("fast_mode"), 4.4) && close(extra("residency"), 0.8), "{:?}", r.tips);
+    // together the request would have cost $4, so $4.80 was avoidable, not $5.20
+    assert!(close(r.avoidable_usd, 4.8), "{}", r.avoidable_usd);
+}
+
+#[test]
+fn a_rebuild_is_not_taken_off_another_request_logged_in_the_same_millisecond() {
+    let t = ms(2026, 9, 10, 9, 0);
+    let mut evs = vec![ev("m0", t, Tool::ClaudeCode, "claude-opus-5-5", Some("s"), "C:/w/app", 1, 0, 10).cache_write(100_000, 100_000)];
+    for (i, (main, sub, advisor)) in [("m1", "m1s", "cc:m1:claude-opus-5-5"), ("m2", "m2s", "cc:m2:claude-opus-5-5"), ("m3", "m3s", "cc:m3:claude-opus-5-5")].into_iter().enumerate() {
+        let at = t + 2 * (i as i64 + 1) * HOUR;
+        evs.push(ev(main, at, Tool::ClaudeCode, "claude-opus-5-5", Some("s"), "C:/w/app", 1, 20_000, 10).cache_write(80_000, 80_000));
+        // a subagent and a same-model advisor at the same moment wrote nothing to the cache
+        evs.push(ev(sub, at, Tool::ClaudeCode, "claude-opus-5-5", Some("s"), "C:/w/app", 5_000, 0, 10).agent("Explore", "x"));
+        evs.push(ev(advisor, at, Tool::ClaudeCode, "claude-opus-5-5", Some("s"), "C:/w/app", 30_000, 0, 1_000));
+    }
+    let r = tips(&store_with(&evs), &PriceBook::default_book(), all(), &Filter::default()).unwrap();
+    assert_eq!(tip_kinds(&r), vec!["cache_rebuild"]);
+    // Opus 5.5: 1-hour write $8, read $0.20 per 1M; only the main requests rebuilt
+    assert!(close(r.avoidable_usd, 3.0 * 80_000.0 * (8.0 - 0.2) / 1e6), "{}", r.avoidable_usd);
 }
 
 #[test]

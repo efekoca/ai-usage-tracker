@@ -206,6 +206,8 @@ pub struct DayPoint {
     pub tokens: u64,
     pub cost_usd: f64,
     pub events: u64,
+    /// Requests without a price, which `cost_usd` leaves out.
+    pub unpriced_events: u64,
     pub by_tool: BTreeMap<String, u64>,
     pub cost_by_tool: BTreeMap<String, f64>,
     /// Prompt tokens (uncached input + cache read + cache write) and the cached part.
@@ -394,6 +396,7 @@ pub fn report<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Range, filte
             tokens: t.total_tokens,
             cost_usd: t.cost_usd,
             events: t.events,
+            unpriced_events: t.unpriced_events,
             by_tool,
             cost_by_tool,
             prompt_tokens: t.tokens.input + t.tokens.cache_read + t.tokens.cache_write,

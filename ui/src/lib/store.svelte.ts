@@ -239,21 +239,39 @@ export function refresh() {
 }
 
 /** `data` is false when only the period or filter changed: views that read them reload on their own, so the tick stays. */
+/** The period and filter the shown report was read for. */
+let reportScope = ''
+
 async function reload(data: boolean) {
   if (!app.settings?.onboarded) return
   if (data) fresh = true
   refreshedAt = Date.now()
   const gen = ++refreshGen
   app.loading = true
+  // "today" is another day after midnight, so the scope holds the date too
+  const scope = JSON.stringify([$state.snapshot(app.period), $state.snapshot(app.filter), app.today])
+  const mine = () => gen === refreshGen
   try {
-    const [report, limits, accounts] = await Promise.all([api.report($state.snapshot(app.period), $state.snapshot(app.filter)), api.limits(), api.accounts()])
-    if (gen !== refreshGen) return
-    app.report = report
-    app.limits = limits
-    app.accounts = accounts
-    app.error = ''
-  } catch (e) {
-    if (gen === refreshGen) app.error = String(e)
+    // each read lands as soon as it comes: a slow or failed limits read does not hold back the usage report
+    const results = await Promise.allSettled([
+      api.report($state.snapshot(app.period), $state.snapshot(app.filter)).then(
+        (r) => {
+          if (!mine()) return
+          app.report = r
+          reportScope = scope
+        },
+        (e) => {
+          // the figures of another period or filter never stand under the new one
+          if (mine() && reportScope !== scope) app.report = null
+          throw e
+        },
+      ),
+      api.limits().then((l) => void (mine() && (app.limits = l))),
+      api.accounts().then((a) => void (mine() && (app.accounts = a))),
+    ])
+    if (!mine()) return
+    const failed = results.find((x): x is PromiseRejectedResult => x.status === 'rejected')
+    app.error = failed ? String(failed.reason) : ''
   } finally {
     if (gen === refreshGen) {
       app.loading = false

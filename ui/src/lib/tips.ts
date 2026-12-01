@@ -239,7 +239,8 @@ export function buildTipItems(tips: Tip[]): TipItem[] {
 }
 
 export function summarizeTips(data: Tips, items: TipItem[]): TipsSummary {
-  const extraUsd = items.reduce((sum, item) => sum + item.extraUsd, 0)
+  // the core's own total counts a request with two surcharges once; adding the findings would count it twice
+  const extraUsd = data.avoidable_usd ?? items.reduce((sum, item) => sum + item.extraUsd, 0)
   const extraPct = data.cost_usd > 0 ? (extraUsd / data.cost_usd) * 100 : 0
   return {
     extraUsd,

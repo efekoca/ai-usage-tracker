@@ -40,8 +40,9 @@
     busy = true
     saveError = ''
     try {
-      // when the tools could not be looked for, the sources stay as they are and the Sources page can change them
-      await saveSettings(loaded ? { enabled_sources: selectedIds, onboarded: true } : { onboarded: true })
+      // when the tools could not be looked for, or none was found, the sources stay as they are: a folder added on
+      // the Sources page, or a tool installed later, is then read without turning it on there
+      await saveSettings(loaded && foundList.length ? { enabled_sources: selectedIds, onboarded: true } : { onboarded: true })
       app.justOnboarded = true
       if (goTo) navigate(goTo)
       refreshSoon()

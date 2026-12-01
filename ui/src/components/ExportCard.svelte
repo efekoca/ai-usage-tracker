@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import { saveAs } from '../lib/dialogs'
   import { accountKey, app, providerAccount } from '../lib/store.svelte'
-  import { api, type Filter, type Period, type ProjectRow, type Tool } from '../lib/api'
+  import { api, type Filter, type Period, type ProjectRow, type Provider, type Tool } from '../lib/api'
   import { fmtDate, fmtInt, i18n, listText, localDate, t, toolLabel } from '../lib/i18n.svelte'
   import { lastMonthRange, lastWeekRange, periodChoice, type PeriodChoice } from '../lib/periods'
   import Segmented from './Segmented.svelte'
@@ -11,8 +11,8 @@
 
   const s = $derived(app.settings)
   // starts from the app's active period and filters; changes here stay local to the export
-  let period = $state<Period>(structuredClone($state.snapshot(app.period)))
-  let filter = $state<Filter>(structuredClone($state.snapshot(app.filter)))
+  let period = $state<Period>($state.snapshot(app.period))
+  let filter = $state<Filter>($state.snapshot(app.filter))
   let exportFormat = $state<'csv' | 'csv_semicolon' | 'json'>('csv')
   let exportGran = $state<'events' | 'daily'>('daily')
   let projects = $state<ProjectRow[]>([])
@@ -30,6 +30,7 @@
 
   function pickPeriod(v: string) {
     const c = v as PeriodChoice
+    emptied = { from: false, to: false }
     if (c === 'lastWeek') period = { kind: 'custom', ...lastWeekRange(app.today) }
     else if (c === 'lastMonth') period = { kind: 'custom', ...lastMonthRange(app.today) }
     else if (c === 'custom') {
@@ -42,7 +43,11 @@
     }
   }
 
+  // an emptied date field holds the export, rather than sending the range it showed before; each field on its own
+  let emptied = $state({ from: false, to: false })
+  const emptyDate = $derived(emptied.from || emptied.to)
   function setCustom(edge: 'from' | 'to', v: string) {
+    emptied[edge] = !v
     if (!v || period.kind !== 'custom') return
     const next = { ...period, [edge]: v }
     if (next.from > next.to) {
@@ -71,6 +76,19 @@
     else delete next.models
     filter = next
   }
+  const accountOptions = $derived.by(() => {
+    const listed = app.accounts.map((a) => ({ value: accountKey(a.provider, a.id), label: providerAccount(a.provider, a.id) }))
+    const picked = filter.accounts?.[0]
+    if (!picked || listed.some((o) => o.value === picked)) return listed
+    const [provider, ...id] = picked.split(':')
+    return [...listed, { value: picked, label: providerAccount(provider as Provider, id.join(':') || null) }]
+  })
+  function pickAccount(v: string) {
+    const next = { ...filter }
+    if (v) next.accounts = [v]
+    else delete next.accounts
+    filter = next
+  }
   function clearFilters() {
     filter = {}
   }
@@ -93,9 +111,10 @@
       const p = projects.find((x) => x.id === id)
       parts.push(!p || p.hidden || s?.hide_project_names ? `${t('projects.hidden')} #${id}` : p.name)
     }
+    // an account no longer listed still narrows the export, so it is still named
     for (const ak of filter.accounts ?? []) {
-      const a = app.accounts.find((x) => accountKey(x.provider, x.id) === ak)
-      if (a) parts.push(providerAccount(a.provider, a.id))
+      const [provider, ...id] = ak.split(':')
+      parts.push(providerAccount(provider as Provider, id.join(':') || null))
     }
     return listText(parts)
   })
@@ -173,6 +192,15 @@
           onchange={pickModel}
         />
       {/if}
+      {#if app.accounts.length || filter.accounts?.length}
+        <Select
+          label={t('accounts.filter')}
+          value={filter.accounts?.length === 1 ? filter.accounts[0] : ''}
+          minWidth={150}
+          options={[{ value: '', label: t('share.export.allAccounts') }, ...accountOptions]}
+          onchange={pickAccount}
+        />
+      {/if}
       {#if hasFilters}
         <button class="btn ghost small" onclick={clearFilters}>{t('common.clearAll')}</button>
       {/if}
@@ -193,7 +221,8 @@
   </div>
 
   <div class="item foot">
-    <button class="btn primary" disabled={busy} onclick={doExport}><Icon name="download" size={15} />{t('settings.data.export')}</button>
+    {#if emptyDate && period.kind === 'custom'}<span class="subtle small">{t('period.invalid.empty')}</span>{/if}
+    <button class="btn primary" disabled={busy || (emptyDate && period.kind === 'custom')} onclick={doExport}><Icon name="download" size={15} />{t('settings.data.export')}</button>
   </div>
 
   {#if status}

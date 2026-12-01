@@ -84,6 +84,8 @@
   const items = $derived(data ? buildTipItems(data.tips) : [])
   const summary = $derived(data ? summarizeTips(data, items) : null)
   const costTips = $derived(items.filter((x) => x.extraUsd > 0))
+  // the breakdown splits the findings' own amounts, as the bar does; the headline counts an overlap once
+  const costSum = $derived(costTips.reduce((a, x) => a + x.extraUsd, 0))
   const planItems = $derived(buildPlanItems(history?.advice ?? [], plans))
   const allOpen = $derived(items.length > 0 && items.every((x) => !!openTips[x.id]))
 
@@ -92,7 +94,8 @@
     const first = items[0]?.id ?? ''
     if (first && first !== initializedFirst) {
       initializedFirst = first
-      openTips = { [first]: true }
+      // a new order or period keeps what the user opened, when it is still there
+      if (!items.some((x) => openTips[x.id])) openTips = { [first]: true }
     }
   })
 
@@ -152,6 +155,9 @@
         <div class="sk-row"></div>
       </div>
     </div>
+  {:else if items.length === 0 && summary.requests === 0}
+    <!-- nothing to look at is not a clean result -->
+    <p class="muted">{t('common.empty')}</p>
   {:else if items.length === 0}
     <section class="card healthy">
       <div class="healthy-main">
@@ -251,7 +257,7 @@
                 <i class="swatch" style="background:{c.tint}" aria-hidden="true"></i>
                 <span class="leg-title">{c.title}</span>
                 <b class="num">{c.primaryMetric}</b>
-                <span class="subtle num">{fmtPct((c.extraUsd / summary.extraUsd) * 100, 0)}</span>
+                <span class="subtle num">{fmtPct((c.extraUsd / costSum) * 100, 0)}</span>
               </button>
             {/each}
           </div>

@@ -277,11 +277,14 @@ const cacheStat = (k: Tokens): Stat => {
   return { label: t('cards.stat.cache'), value: hit !== null ? fmtPct(hit) : '—', detail: t('cards.detail.cache') }
 }
 
+/** A cost missing some prices is a floor, so a shared card says "at least". */
+const floorMoney = (usd: number, unpriced: number) => `${unpriced > 0 ? '≥ ' : ''}${fmtMoney(usd)}`
+
 function sharedParts(f: Facts) {
   const shows = (x: CardInfo) => !f.hide.includes(x)
   const r = f.report
   const money: Run[][] = [
-    ...(shows('cost') ? [runs(t('cards.apiEq', { v: fmtMoney(r.totals.cost_usd) }))] : []),
+    ...(shows('cost') ? [runs(t('cards.apiEq', { v: floorMoney(r.totals.cost_usd, r.totals.unpriced_events) }))] : []),
     ...(shows('plan') && f.multiple !== null ? [runs(t('cards.multiple', { n: fmtDec(f.multiple, f.multiple < 10 ? 1 : 0) }))] : []),
   ]
   const change = changeLine(f)
@@ -393,7 +396,7 @@ export function buildSummary(f: Facts): Card | null {
   const month: Stat | null = pm ? { label: t('cards.stat.peakMonth'), value: monthName(pm.month, year), detail: t('cards.detail.tokens', { v: fmtCompact(pm.tokens) }) } : null
   const streakStat: Stat = { label: t('cards.stat.streak'), value: t('days.streakValue', { n: streak }), detail: t('cards.detail.inARow') }
   const peakStat: Stat | null = peak
-    ? { label: t('cards.stat.peakDay'), value: dayMonth(date(peak.date)), detail: p.shows('cost') ? t('cards.detail.tokensCost', { v: fmtCompact(peak.tokens), usd: fmtMoney(peak.cost_usd) }) : t('cards.detail.tokens', { v: fmtCompact(peak.tokens) }) }
+    ? { label: t('cards.stat.peakDay'), value: dayMonth(date(peak.date)), detail: p.shows('cost') ? t('cards.detail.tokensCost', { v: fmtCompact(peak.tokens), usd: floorMoney(peak.cost_usd, peak.unpriced_events ?? 0) }) : t('cards.detail.tokens', { v: fmtCompact(peak.tokens) }) }
     : null
   return {
     ...base,
@@ -423,7 +426,7 @@ export function buildCalendar(f: Facts): Card | null {
   const levels = dayLevels(f)
   const streak = longestStreak(r.daily)
   const share = f.begun > 0 ? r.active_days / f.begun : 0
-  const tokens: Stat = { label: t('cards.stat.tokens'), value: fmtCompact(r.totals.total_tokens), detail: p.shows('cost') ? t('cards.detail.apiEq', { v: fmtMoney(r.totals.cost_usd) }) : '' }
+  const tokens: Stat = { label: t('cards.stat.tokens'), value: fmtCompact(r.totals.total_tokens), detail: p.shows('cost') ? t('cards.detail.apiEq', { v: floorMoney(r.totals.cost_usd, r.totals.unpriced_events) }) : '' }
   const streakStat: Stat = { label: t('cards.stat.streak'), value: t('days.streakValue', { n: streak }), detail: t('cards.detail.inARow') }
   const peak = r.peak_day
   const peakStat: Stat | null = peak ? { label: t('cards.stat.peakDay'), value: dayMonth(date(peak.date)), detail: t('cards.detail.tokens', { v: fmtCompact(peak.tokens) }) } : null

@@ -231,7 +231,7 @@ pub fn query(bin: &Path, timeout: Duration, now_ms: i64) -> Result<Vec<LimitSnap
         send(&mut stdin, json!({"id": 1, "method": "account/rateLimits/read"}))?;
         wait_for(1)
     })();
-    super::kill_tree(&mut child);
+    super::stop_tree(&mut child, Some(stdin), super::EXIT_GRACE);
     let result = result?;
     let snaps = parse_result(&result, now_ms);
     if snaps.is_empty() {

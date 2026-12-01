@@ -64,6 +64,8 @@
     shown.filter((l) => ['current', 'outdated'].includes(rowKind(l)) && l.resets_at !== null && l.resets_at * 1000 > now).sort((a, b) => (a.resets_at ?? 0) - (b.resets_at ?? 0))[0] ?? null,
   )
   const unknown = $derived(shown.filter((l) => ['outdated', 'waiting'].includes(rowKind(l)) && !fullOld(l)).length + inUse.filter((g) => !g.rows.length).length)
+  // "they all last" only when every window in use is current and its forecast says so
+  const allLast = $derived(current.length > 0 && unknown === 0 && current.every((l) => l.forecast?.kind === 'safe' || l.forecast?.kind === 'idle'))
   const rowName = (l: LimitView) => limitWindow(limitName(l.provider, l.limit_id, accountOf(l)), l.window)
 
   function refresh() {
@@ -222,9 +224,8 @@
   const autoActive = $derived.by(() => {
     const s = app.settings
     if (!s) return 0
-    const claudePlan = s.enabled_sources.includes('claude_code') && s.plans.anthropic !== 'api'
-    const codex = s.enabled_sources.includes('codex')
-    return [claudePlan && s.limit_resume, (claudePlan && s.limit_handoff) || (codex && s.codex_handoff), claudePlan && s.window_opener.enabled, s.account_router].filter(Boolean).length
+    // the Automations page shows every automation that is on, so each one that is on counts
+    return [s.limit_resume, s.limit_handoff || s.codex_handoff, s.window_opener?.enabled, s.account_router].filter(Boolean).length
   })
 </script>
 
@@ -406,7 +407,7 @@
         <div class="card tile">
           <span class="tile-label">{t('limits.sum.fills')}</span>
           <b class="tile-val" class:bad={short > 0}>{short ? t('limits.sum.count', { n: short }) : t('limits.sum.none')}</b>
-          <span class="tile-sub">{full.length ? t('limits.sum.full', { name: rowName(full[0]) }) : filling.length ? t('limits.sum.fillsAt', { name: rowName(filling[0]), t: fmtWhen(filling[0].forecast?.fills_at_ms ?? 0) }) : t('limits.sum.fillsNone')}</span>
+          <span class="tile-sub">{full.length ? t('limits.sum.full', { name: rowName(full[0]) }) : filling.length ? t('limits.sum.fillsAt', { name: rowName(filling[0]), t: fmtWhen(filling[0].forecast?.fills_at_ms ?? 0) }) : allLast ? t('limits.sum.fillsNone') : t('limits.sum.fillsUnknown')}</span>
         </div>
         <div class="card tile">
           <span class="tile-label">{t('limits.sum.next')}</span>

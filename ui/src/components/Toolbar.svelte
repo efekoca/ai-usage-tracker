@@ -3,7 +3,7 @@
   import { accountKey, app, latest, navLabel, providerAccount, setFilter, setPeriod } from '../lib/store.svelte'
   import { localDate, t, toolLabel } from '../lib/i18n.svelte'
   import { api, type Period, type Tool } from '../lib/api'
-  import { lastMonthRange, lastWeekRange, MORE_CHOICES, periodChoice, QUICK_CHOICES, type MoreChoice, type PeriodChoice } from '../lib/periods'
+  import { lastMonthRange, lastWeekRange, MORE_CHOICES, QUICK_CHOICES, type MoreChoice, type PeriodChoice } from '../lib/periods'
   import Select from './Select.svelte'
   import Icon from './Icon.svelte'
 
@@ -16,7 +16,13 @@
   const start = app.period.kind === 'custom' ? app.period : twoWeeks(app.today)
   let from = $state(start.from)
   let to = $state(start.to)
-  let customOpen = $state(periodChoice(app.period, app.today) === 'custom')
+  // a range counts as "last week" or "last month" only when it was picked as one, not because its dates match
+  const picked = (): PeriodChoice => (app.period.kind === 'custom' ? (app.periodPreset ?? 'custom') : app.period.kind)
+  let customOpen = $state(picked() === 'custom')
+  // a period set elsewhere (the empty page's "all time") closes the custom range
+  $effect(() => {
+    if (app.period.kind !== 'custom') customOpen = false
+  })
   let moreHover = $state(false)
   let morePin = $state(false)
   const moreOpen = $derived(moreHover || morePin)
@@ -48,13 +54,27 @@
     if (!moreHover) return
     moreCloseTimer = setTimeout(() => (moreHover = false), 180)
   }
-  function toggleMore() {
+  function toggleMore(e: MouseEvent) {
     clearMoreTimers()
     if (morePin) {
       morePin = false
       moreHover = false
     } else {
       morePin = true
+      // opened from the keyboard (Enter or Space), the focus goes to the chosen item, or the first
+      if (e.detail === 0)
+        tick().then(() => {
+          const items = [...(moreWrap?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? [])]
+          ;(items.find((b) => b.getAttribute('aria-checked') === 'true') ?? items[0])?.focus()
+        })
+    }
+  }
+  // Tab out of the menu closes it, as a menu should
+  function moreFocusOut(e: FocusEvent) {
+    if (moreOpen && !moreWrap?.contains(e.relatedTarget as Node | null)) {
+      clearMoreTimers()
+      moreHover = false
+      morePin = false
     }
   }
 
@@ -98,7 +118,7 @@
     return () => stop.forEach((f) => f())
   })
 
-  const choice = $derived<PeriodChoice>(customOpen ? 'custom' : periodChoice(app.period, app.today))
+  const choice = $derived<PeriodChoice>(customOpen ? 'custom' : picked())
   const moreActive = $derived((MORE_CHOICES as readonly string[]).includes(choice))
   const customError = $derived(!from || !to ? t('period.invalid.empty') : from > to ? t('period.invalid.order') : '')
 
@@ -192,7 +212,7 @@
         {#each QUICK_CHOICES as q (q)}
           <button class="pbtn" class:active={choice === q} aria-pressed={choice === q} onclick={() => pick(q)}>{t(`period.${q}`)}</button>
         {/each}
-        <div class="more-wrap" role="presentation" bind:this={moreWrap} onmouseenter={moreEnter} onmouseleave={moreLeave}>
+        <div class="more-wrap" role="presentation" bind:this={moreWrap} onmouseenter={moreEnter} onmouseleave={moreLeave} onfocusout={moreFocusOut}>
           <button
             bind:this={moreBtn}
             class="pbtn more-btn"
@@ -208,7 +228,7 @@
           {#if moreOpen}
             <div class="pmenu" role="menu" tabindex="-1" aria-label={t('period.more')} onkeydown={onMenuKey}>
               {#each MORE_CHOICES as m (m)}
-                <button role="menuitemradio" aria-checked={choice === m} class:active={choice === m} onclick={() => pick(m as MoreChoice)}>
+                <button role="menuitemradio" tabindex="-1" aria-checked={choice === m} class:active={choice === m} onclick={() => pick(m as MoreChoice)}>
                   <span>{t(`period.${m}`)}</span>
                   {#if choice === m}<Icon name="check" size={13} />{/if}
                 </button>

@@ -39,6 +39,8 @@ pub struct Usage {
     /// Input, cache reads and cache writes: what a cache hit rate is out of.
     pub prompt: u64,
     pub cache_read: u64,
+    /// Some requests have no price, so `cost_usd` is a floor.
+    pub unpriced: bool,
 }
 
 pub const PERIODS: [&str; 3] = ["today", "days7", "month1"];
@@ -69,6 +71,8 @@ pub struct Format<'a, Tz: TimeZone> {
     pub fx: f64,
     pub now_ms: i64,
     pub tz: &'a Tz,
+    /// Times as the app shows them in English on a 12-hour system ("04:00 PM").
+    pub hour12: bool,
 }
 
 impl<Tz: TimeZone> Format<'_, Tz> {
@@ -236,10 +240,15 @@ impl<Tz: TimeZone> Format<'_, Tz> {
         self.clock(r.resets_at?)
     }
 
-    /// "18:40" within a day of now, "Sun 08:53" further away.
+    /// "18:40" within a day of now, "Sun 08:53" further away; "06:40 PM" on a 12-hour system.
     pub(crate) fn clock(&self, at_secs: i64) -> Option<String> {
         let at: DateTime<Tz> = self.tz.timestamp_opt(at_secs, 0).single()?;
-        let hm = format!("{:02}:{:02}", at.hour(), at.minute());
+        let hm = if self.hour12 {
+            let (pm, h) = at.hour12();
+            format!("{h:02}:{:02} {}", at.minute(), if pm { "PM" } else { "AM" })
+        } else {
+            format!("{:02}:{:02}", at.hour(), at.minute())
+        };
         if (at_secs - self.now_ms / 1000).abs() < 86_400 {
             return Some(hm);
         }
@@ -252,15 +261,16 @@ impl<Tz: TimeZone> Format<'_, Tz> {
     fn tokens(&self, n: u64) -> String {
         let (units, dec): (&[&str; 3], char) = if self.tr { (&[" B", " Mn", " Mr"], ',') } else { (&["K", "M", "B"], '.') };
         let n = n as f64;
-        let (v, unit) = if n >= 1e9 {
-            (n / 1e9, units[2])
-        } else if n >= 1e6 {
-            (n / 1e6, units[1])
-        } else if n >= 1e3 {
-            (n / 1e3, units[0])
-        } else {
+        if n < 1e3 {
             return format!("{n}");
-        };
+        }
+        let (mut i, mut v) = if n >= 1e9 { (2, n / 1e9) } else if n >= 1e6 { (1, n / 1e6) } else { (0, n / 1e3) };
+        // 999,960 rounds to a thousand thousands: that is one million
+        if i < 2 && v.round() >= 1000.0 {
+            i += 1;
+            v /= 1000.0;
+        }
+        let unit = units[i];
         let s = if v >= 100.0 { format!("{v:.0}") } else { format!("{v:.1}").trim_end_matches(".0").to_owned() };
         format!("{}{unit}", s.replace('.', &dec.to_string()))
     }
@@ -383,7 +393,27 @@ mod tests {
     }
 
     fn fmt<'a>(c: &'a TraySettings, tr: bool, tz: &'a FixedOffset) -> Format<'a, FixedOffset> {
-        Format { cfg: c, tr, app_remaining: false, warn_at: 80.0, currency: "USD", fx: 1.0, now_ms: NOW, tz }
+        Format { cfg: c, tr, app_remaining: false, warn_at: 80.0, currency: "USD", fx: 1.0, now_ms: NOW, tz, hour12: false }
+    }
+
+    #[test]
+    fn token_counts_move_to_the_next_unit_when_they_round_up_to_it() {
+        let tz = FixedOffset::east_opt(3 * 3600).unwrap();
+        let c = cfg(vec![], |_| {});
+        let (tr, en) = (fmt(&c, true, &tz), fmt(&c, false, &tz));
+        assert_eq!((en.tokens(999), en.tokens(999_960), en.tokens(999_960_000), en.tokens(123_400)), ("999".into(), "1M".into(), "1B".into(), "123K".into()));
+        assert_eq!((tr.tokens(999_960), tr.tokens(1_250_000)), ("1 Mn".into(), "1,2 Mn".into()));
+    }
+
+    #[test]
+    fn a_twelve_hour_system_reads_times_with_am_and_pm() {
+        let tz = FixedOffset::east_opt(3 * 3600).unwrap();
+        let c = cfg(vec![], |_| {});
+        // 13:05 UTC is 16:05 at +3
+        let at = chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap().and_hms_opt(13, 5, 0).unwrap().and_utc().timestamp();
+        let f = Format { hour12: true, now_ms: at * 1000, ..fmt(&c, false, &tz) };
+        assert_eq!(f.clock(at).as_deref(), Some("04:05 PM"));
+        assert_eq!(Format { hour12: false, ..f }.clock(at).as_deref(), Some("16:05"));
     }
 
     #[test]
@@ -486,7 +516,7 @@ mod tests {
         let tz = FixedOffset::east_opt(0).unwrap();
         let items = vec![usage("tokens", "today"), usage("cost", "today"), usage("sessions", "days7"), usage("cache", "month1")];
         let c = cfg(items, |_| {});
-        let today = Usage { tokens: 12_430_000, cost_usd: 3.2, sessions: 2, prompt: 0, cache_read: 0 };
+        let today = Usage { tokens: 12_430_000, cost_usd: 3.2, sessions: 2, prompt: 0, cache_read: 0, unpriced: false };
         let week = Usage { sessions: 1, ..today };
         let month = Usage { prompt: 1000, cache_read: 870, ..today };
         let d = Data { usage: Some([today, week, month]), ..Data::default() };

@@ -38,6 +38,8 @@
     edit = false,
     onaction,
   }: { m: PanelModule; data: PanelData | null; settings: Settings; now: number; mode: LimitMode; scanned?: boolean; edit?: boolean; onaction?: (action: string) => void } = $props()
+  // a cost missing some prices is a floor, as the widget shows it
+  const cost = (u: { cost_usd: number; unpriced?: boolean }) => `${u.unpriced ? '≥ ' : ''}${fmtMoney(u.cost_usd, { compact: true })}`
   const warnAt = $derived(settings.widget.warn_at)
   const highAt = $derived(settings.widget.high_at)
   const color = (used: number | null, p: string) =>
@@ -324,7 +326,7 @@
       <span class="txt grow">
         <span class="head">{#if oc}{@render logo(13)}{/if}<span class="lbl">{label}</span></span>
         <span class="row"><b class="num val">{fmtCompact(usage.tokens)}</b><span class="unit">{t('panel.tokens')}</span></span>
-        <span class="sub" title={t('panel.cost')}>{oc ? `${t(`panel.period.${m.period}`)} · ` : ''}{fmtMoney(usage.cost_usd, { compact: true })}</span>
+        <span class="sub" title={t('panel.cost')}>{oc ? `${t(`panel.period.${m.period}`)} · ` : ''}{cost(usage)}</span>
       </span>
     {:else}
       {#if oc}
@@ -334,7 +336,7 @@
       {/if}
       <span class="stats">
         <span><span class="tiny dim">{t('panel.tokens')}</span><b class="num">{fmtCompact(usage.tokens)}</b></span>
-        <span title={t('panel.cost')}><span class="tiny dim">{t('panel.costShort')}</span><b class="num">{fmtMoney(usage.cost_usd, { compact: true })}</b></span>
+        <span title={t('panel.cost')}><span class="tiny dim">{t('panel.costShort')}</span><b class="num">{cost(usage)}</b></span>
         <span><span class="tiny dim">{t('panel.sessionsLabel')}</span><b class="num">{fmtInt(usage.sessions)}</b></span>
         <span><span class="tiny dim">{t('panel.cache')}</span><b class="num">{hit === null ? '—' : fmtPct(hit)}</b></span>
       </span>

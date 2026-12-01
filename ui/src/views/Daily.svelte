@@ -123,7 +123,7 @@
 </div>
 
 {#if !r}
-  <p class="muted">{t('common.loading')}</p>
+  {#if app.loading}<p class="muted">{t('common.loading')}</p>{/if}
 {:else if mode === 'calendar'}
   <StatStrip>
     {#if busiest}
@@ -171,7 +171,7 @@
           {:else}
             <div class="facts">
               <div><span class="muted small">{t('metric.tokens')}</span><b class="big">{fmtCompact(detail.totals.total_tokens)}</b></div>
-              <div><span class="muted small">{t('metric.apiEq')}</span><b class="big">{fmtMoney(detail.totals.cost_usd)}</b></div>
+              <div><span class="muted small">{t('metric.apiEq')}</span><b class="big">{detail.totals.events > 0 && detail.totals.unpriced_events === detail.totals.events ? '—' : fmtMoney(detail.totals.cost_usd)}</b></div>
               <div><span class="muted small">{t('days.metric.events')}</span><b class="big">{fmtInt(detail.totals.events)}</b></div>
               <div><span class="muted small">{t('days.sessions')}</span><b class="big">{fmtInt(detail.sessions)}</b></div>
               <div>
@@ -274,7 +274,8 @@
             <th scope="row"><button class="link" disabled={d.events === 0} onclick={() => { picked = d.date; mode = 'calendar' }}>{fmtDate(d.date, 'medium')}</button></th>
             {#each tools as tl (tl)}<td class="num">{d.by_tool[tl] ? fmtCompact(d.by_tool[tl]) : '—'}</td>{/each}
             <td class="num">{fmtCompact(d.tokens)}</td>
-            <td class="num">{fmtMoney(d.cost_usd)}</td>
+            <!-- a day of unpriced requests only has no cost to show, not $0 -->
+            <td class="num">{d.events > 0 && d.unpriced_events === d.events ? '—' : fmtMoney(d.cost_usd)}</td>
             <td class="num">{fmtInt(d.events)}</td>
             <td class="num">{hit === null ? '—' : fmtPct(hit, 1)}</td>
           </tr>

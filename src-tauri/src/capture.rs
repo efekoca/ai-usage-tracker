@@ -348,8 +348,9 @@ pub fn handoff_hook_main() -> i32 {
             if !handoff::claim(&dir, session, full.resets_ms) {
                 return 0;
             }
-            // a scripted run is noted too, so its next tool calls skip this slow check
-            let scripted = scripted();
+            // a scripted run is noted too, so its next tool calls skip this slow check; on Windows the
+            // check is cut short, so the hook ends within its own 10 seconds and the request is noted
+            let scripted = scripted_within(Duration::from_secs(4));
             let told = handoff::Told { session: session.to_owned(), window: full.window.clone(), resets_ms: full.resets_ms, told_ms: now, cwd, key, scripted, ..Default::default() };
             if handoff::mark_told(&dir, &told).is_err() || scripted {
                 return 0;
@@ -388,7 +389,8 @@ pub fn codex_handoff_hook_main() -> i32 {
     let Some(cwd) = json.get("cwd").and_then(|v| v.as_str()).map(PathBuf::from).filter(|p| p.is_absolute() && p.parent().is_some()) else { return 0 };
     let key = handoff::note_key(&cwd);
     let text = match event {
-        "SessionStart" => match handoff::codex_drop(session) {
+        // as for Claude, Windows tells a scripted run apart only at the request: reading command lines there is slow
+        "SessionStart" if cfg!(windows) || !codex_exec_run(Duration::from_secs(4)) => match handoff::codex_drop(session) {
             Some(drop) => handoff::intro(&drop, handoff::Agent::Codex),
             None => return 0,
         },
@@ -408,8 +410,10 @@ pub fn codex_handoff_hook_main() -> i32 {
             if !handoff::claim(&dir, session, full.resets_ms) {
                 return 0;
             }
-            let told = handoff::Told { session: session.to_owned(), window: full.window.clone(), resets_ms: full.resets_ms, told_ms: now, cwd, key, agent: handoff::Agent::Codex, drop: Some(drop.clone()), ..Default::default() };
-            if handoff::mark_told(&dir, &told).is_err() {
+            // `codex exec` works unattended: it is noted, never asked for a note or offered to go on elsewhere
+            let scripted = codex_exec_run(Duration::from_secs(4));
+            let told = handoff::Told { session: session.to_owned(), window: full.window.clone(), resets_ms: full.resets_ms, told_ms: now, cwd, key, agent: handoff::Agent::Codex, drop: Some(drop.clone()), scripted, ..Default::default() };
+            if handoff::mark_told(&dir, &told).is_err() || scripted {
                 return 0;
             }
             handoff::trigger(&drop, &full)
@@ -426,19 +430,36 @@ pub fn codex_handoff_hook_main() -> i32 {
 /// no one would see a refresh there). SDK runs say so in their entrypoint; a print run started from
 /// inside another session inherits that session's, so the command line that started it is read too.
 fn scripted() -> bool {
-    if sdk_run() {
-        return true;
-    }
+    scripted_within(Duration::from_secs(10))
+}
+
+/// [`scripted`], giving up on Windows' slow command-line read after `limit` (then: not scripted).
+fn scripted_within(limit: Duration) -> bool {
+    sdk_run() || ancestor_args(limit).iter().any(|a| print_run(a))
+}
+
+/// Codex's `exec` (or `e`) runs a prompt to the end without anyone watching.
+fn codex_exec_run(limit: Duration) -> bool {
+    ancestor_args(limit).iter().any(|a| codex_exec(a))
+}
+
+fn codex_exec(args: &[String]) -> bool {
+    // the program's name after either separator: a Windows path reads the same on any system
+    let program = |x: &String| x.rsplit(['/', '\\']).next().unwrap_or(x).to_ascii_lowercase();
+    args.first().is_some_and(|x| program(x).starts_with("codex")) && args.iter().skip(1).any(|x| x == "exec" || x == "e")
+}
+
+/// The arguments of the hook's parent and, through a shell that did not hand its place over, the ones above it.
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn ancestor_args(limit: Duration) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
     #[cfg(unix)]
     {
         let mut pid = std::os::unix::process::parent_id();
-        // the hook may run under a shell that did not hand its place over
         for _ in 0..2 {
             let Some((args, parent)) = process_args(pid) else { break };
-            if print_run(&args) {
-                return true;
-            }
             let shell = args.first().and_then(|a| Path::new(a.trim_start_matches('-')).file_name()).is_some_and(|n| ["sh", "bash", "zsh", "dash"].contains(&n.to_string_lossy().as_ref()));
+            out.push(args);
             if !shell {
                 break;
             }
@@ -446,10 +467,8 @@ fn scripted() -> bool {
         }
     }
     #[cfg(windows)]
-    if ancestor_command_lines().iter().any(|l| print_run(&command_line_args(l))) {
-        return true;
-    }
-    false
+    out.extend(ancestor_command_lines(limit).iter().map(|l| command_line_args(l.as_str())));
+    out
 }
 
 fn sdk_run() -> bool {
@@ -459,7 +478,7 @@ fn sdk_run() -> bool {
 /// The command lines of the hook's parent and the two above it (the shell, then Claude Code). The
 /// hook waits in the background, so the second or so this takes holds nothing up.
 #[cfg(windows)]
-fn ancestor_command_lines() -> Vec<String> {
+fn ancestor_command_lines(limit: Duration) -> Vec<String> {
     let script = format!(
         // no double quotes: they would not reach PowerShell intact through the command line
         "$p = {}; for ($i = 0; $i -lt 3; $i++) {{ $w = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $p); if (-not $w) {{ break }}; $p = $w.ParentProcessId; $q = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $p); if (-not $q) {{ break }}; [Console]::Out.WriteLine($q.CommandLine) }}",
@@ -467,7 +486,7 @@ fn ancestor_command_lines() -> Vec<String> {
     );
     let mut c = std::process::Command::new(crate::system_exe(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
     c.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
-    run_command(c, Vec::new(), Duration::from_secs(10)).map(|o| o.lines().map(str::to_owned).collect()).unwrap_or_default()
+    run_command(c, Vec::new(), limit).map(|o| o.lines().map(str::to_owned).collect()).unwrap_or_default()
 }
 
 /// A Windows command line as the program sees its arguments: split at spaces outside double quotes,
@@ -653,19 +672,20 @@ const CHAINED: &str = "AIUT_STATUSLINE_CHAINED";
 
 /// Telemetry variables the user's login shell exports. An app started from the Dock or at login
 /// does not see them, but Claude Code started from a terminal does, so they would compete with ours.
+/// `None` when the shell could not be read: its rc file started another shell, or took too long.
 #[cfg(unix)]
-fn shell_telemetry_env() -> Vec<String> {
+fn shell_telemetry_env() -> Option<Vec<String>> {
     const MARK: &str = "__aiut_env__";
-    let Some(shell) = std::env::var("SHELL").ok().filter(|s| s.starts_with('/') && !s.contains('\'')) else { return Vec::new() };
+    let Some(shell) = std::env::var("SHELL").ok().filter(|s| s.starts_with('/') && !s.contains('\'')) else { return Some(Vec::new()) };
     // interactive and login, so both profile and rc files are read; the mark skips what they print
-    let out = run_within(&format!("'{shell}' -ilc 'printf \"\\n{MARK}\\n\"; env' </dev/null 2>/dev/null"), Vec::new(), Duration::from_secs(5)).unwrap_or_default();
-    let Some((_, env)) = out.split_once(&format!("\n{MARK}\n")) else { return Vec::new() };
-    env.lines().filter_map(|l| l.split_once('=')).map(|(k, _)| k).filter(|k| k.starts_with("OTEL_") || *k == "CLAUDE_CODE_ENABLE_TELEMETRY").map(str::to_owned).collect()
+    let out = run_within(&format!("'{shell}' -ilc 'printf \"\\n{MARK}\\n\"; env' </dev/null 2>/dev/null"), Vec::new(), Duration::from_secs(10)).unwrap_or_default();
+    let (_, env) = out.split_once(&format!("\n{MARK}\n"))?;
+    Some(env.lines().filter_map(|l| l.split_once('=')).map(|(k, _)| k).filter(|k| k.starts_with("OTEL_") || *k == "CLAUDE_CODE_ENABLE_TELEMETRY").map(str::to_owned).collect())
 }
 
 #[cfg(not(unix))]
-fn shell_telemetry_env() -> Vec<String> {
-    Vec::new()
+fn shell_telemetry_env() -> Option<Vec<String>> {
+    Some(Vec::new())
 }
 
 fn run_chained(cmd: &str, input: Vec<u8>) -> Option<String> {
@@ -1012,7 +1032,11 @@ pub fn status(app: &AppHandle) -> CaptureStatus {
             recv.as_ref().map(|r| r.stats.last_event_ms.load(Ordering::Relaxed)).filter(|v| *v > 0),
         )
     };
-    let last_line = std::fs::metadata(statusline::capture_file(&state.data_dir)).and_then(|m| m.modified()).ok();
+    // a packaged app's programs write to its own copy of the folder, which the worker reads too
+    let last_line = std::iter::once(state.data_dir.clone())
+        .chain(package_data_dirs(&state.data_dir))
+        .filter_map(|d| std::fs::metadata(statusline::capture_file(&d)).and_then(|m| m.modified()).ok())
+        .max();
     CaptureStatus {
         codex_poll: s.capture.codex_poll,
         codex: rt.codex.lock().unwrap().clone(),
@@ -1463,7 +1487,8 @@ pub fn set(app: &AppHandle, kind: &str, on: bool) -> Result<String, String> {
         }
         ("otel", true) => {
             let mut conflict = cs::conflicting_process_env();
-            conflict.extend(shell_telemetry_env());
+            let shell = shell_telemetry_env();
+            conflict.extend(shell.clone().unwrap_or_default());
             conflict.sort();
             conflict.dedup();
             if !conflict.is_empty() {
@@ -1492,7 +1517,8 @@ pub fn set(app: &AppHandle, kind: &str, on: bool) -> Result<String, String> {
                 }
             }
             persist(app, |s| s.capture.otel = true)?;
-            Ok("enabled".into())
+            // on, but the terminal's own variables, if any, could not be checked: the user is told so
+            Ok(if shell.is_some() { "enabled" } else { "enabled_shell_unchecked" }.into())
         }
         ("otel", false) => {
             let mut cstate = read_state()?;
@@ -1973,6 +1999,15 @@ pub fn start(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_codex_exec_run_is_told_apart_from_an_interactive_one() {
+        let a = |s: &str| s.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        assert!(super::codex_exec(&a("/opt/codex/bin/codex exec fix-the-tests")));
+        assert!(super::codex_exec(&a(r"C:\tools\codex.exe e --json")));
+        assert!(!super::codex_exec(&a("/opt/codex/bin/codex resume")));
+        assert!(!super::codex_exec(&a("/usr/bin/node exec")));
+    }
 
     #[cfg(unix)]
     #[test]

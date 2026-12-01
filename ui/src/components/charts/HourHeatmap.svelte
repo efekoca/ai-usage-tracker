@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { fmtHour, weekdayNames } from '../../lib/i18n.svelte'
+  import { fmtHour, fmtHourShort, weekdayNames } from '../../lib/i18n.svelte'
   let { grid, format, ariaLabel }: { grid: number[][]; format: (v: number) => string; ariaLabel: string } = $props()
 
   let hover: [number, number] | null = $state(null)
@@ -34,7 +34,7 @@
   <div class="row" role="row">
     <div role="columnheader"></div>
     {#each Array(24) as _, h (h)}
-      <div class="hr" role="columnheader" aria-label={fmtHour(h)}>{h % 3 === 0 ? String(h).padStart(2, '0') : ''}</div>
+      <div class="hr" role="columnheader" aria-label={fmtHour(h)}>{h % 3 === 0 ? fmtHourShort(h) : ''}</div>
     {/each}
   </div>
   {#each grid as row, d (d)}
@@ -81,6 +81,11 @@
   .dn {
     font-size: 10.5px;
     color: var(--ink-3);
+  }
+  /* "12 AM" is wider than a column: it runs on over the two unlabeled columns after it */
+  .hr {
+    white-space: nowrap;
+    overflow: visible;
   }
   .c {
     aspect-ratio: 1;

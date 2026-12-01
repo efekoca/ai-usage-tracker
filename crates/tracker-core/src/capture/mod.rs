@@ -162,6 +162,26 @@ fn run_installer(mut cmd: Command, timeout: Duration) -> Result<(), String> {
 
 /// Ends a child and everything it started. On Unix the child must lead its own process group
 /// (`process_group(0)`).
+/// How long a CLI gets to exit by itself once its input closes, so it is not cut off while it saves
+/// its settings or a refreshed sign-in.
+pub const EXIT_GRACE: Duration = Duration::from_secs(2);
+
+/// Closes the child's input, waits up to `grace` for it to exit by itself, then ends what is left of
+/// its tree. Returns whether it exited by itself.
+pub fn stop_tree(child: &mut std::process::Child, stdin: Option<std::process::ChildStdin>, grace: Duration) -> bool {
+    drop(stdin);
+    let until = Instant::now() + grace;
+    let exited = loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break true,
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(25)),
+            _ => break false,
+        }
+    };
+    kill_tree(child);
+    exited
+}
+
 pub fn kill_tree(child: &mut std::process::Child) {
     // a direct call: procps-ng 4.0.2's `kill -KILL -<group>` (Debian 12) exits 0 and signals nothing
     #[cfg(unix)]
@@ -248,6 +268,25 @@ pub fn child_path(bin: &std::path::Path) -> Option<std::ffi::OsString> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_whose_input_closes_exits_by_itself_and_one_that_does_not_is_ended() {
+        use std::os::unix::process::CommandExt;
+        let spawn = |program: &str, args: &[&str]| {
+            let mut c = Command::new(program);
+            c.args(args).stdin(Stdio::piped()).stdout(Stdio::null()).process_group(0);
+            c.spawn().unwrap()
+        };
+        let mut cat = spawn("/bin/cat", &[]);
+        let input = cat.stdin.take();
+        assert!(stop_tree(&mut cat, input, EXIT_GRACE));
+        let mut sleeper = spawn("/bin/sleep", &["30"]);
+        let input = sleeper.stdin.take();
+        let at = Instant::now();
+        assert!(!stop_tree(&mut sleeper, input, Duration::from_millis(200)));
+        assert!(at.elapsed() < Duration::from_secs(5));
+    }
+
     use super::*;
 
     #[test]

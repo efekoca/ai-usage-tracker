@@ -39,6 +39,7 @@ const sampleTips: TipsData = {
   requests: 1180,
   cost_usd: 288.1,
   tool_calls: 2747,
+  avoidable_usd: 18.26,
 }
 
 const samplePlans: PlansFile = {
@@ -212,6 +213,7 @@ describe('the Tips view', () => {
       requests: 95,
       cost_usd: 30,
       tool_calls: 140,
+      avoidable_usd: 1.5,
     })
     app.period = { kind: 'today' }
     app.filter = { tools: ['claude_code'] }

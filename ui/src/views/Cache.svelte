@@ -55,7 +55,7 @@
 {/if}
 
 {#if !r || !tk}
-  <p class="muted">{t('common.loading')}</p>
+  {#if app.loading}<p class="muted">{t('common.loading')}</p>{/if}
 {:else if prompt(tk) === 0}
   <EmptyState icon="cache" />
 {:else}

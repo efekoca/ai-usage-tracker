@@ -69,17 +69,18 @@
     busy = true
     done = false
     minUntil = Date.now() + 900
-    timers = [setTimeout(finished, 20_000)]
-    api.panelAction('rescan').catch(finished)
+    // a refused or silent scan stops the spinner without the check mark
+    timers = [setTimeout(() => finished(false), 20_000)]
+    api.panelAction('rescan').catch(() => finished(false))
   }
-  function finished() {
+  function finished(ok = true) {
     if (!busy) return
     timers.forEach(clearTimeout)
     timers = [
       setTimeout(() => {
         busy = false
-        done = true
-        timers.push(setTimeout(() => (done = false), 1600))
+        done = ok
+        if (ok) timers.push(setTimeout(() => (done = false), 1600))
       }, Math.max(0, minUntil - Date.now())),
     ]
   }

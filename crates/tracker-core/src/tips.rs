@@ -55,6 +55,9 @@ pub struct Tips {
     pub requests: u64,
     pub cost_usd: f64,
     pub tool_calls: u64,
+    /// What the cost findings shown come to together: each request once, against its cost with
+    /// none of them, so surcharges that multiply on the same request are not counted twice.
+    pub avoidable_usd: f64,
 }
 
 fn input_of(e: &EventRow) -> CostInput<'_> {
@@ -88,6 +91,16 @@ pub struct Rebuilds {
     pub sessions: u64,
     pub tokens: u64,
     pub extra_usd: f64,
+    /// The tokens each rebuilt request wrote again, by [`rebuild_key`].
+    pub rewritten: HashMap<RebuildKey, u64>,
+}
+
+/// A request's conversation, thread, model, account, whether an advisor answered it, and time:
+/// a subagent or advisor row logged in the same millisecond is another request.
+pub type RebuildKey = (String, String, String, Option<String>, bool, i64);
+
+pub fn rebuild_key(e: &EventRow) -> RebuildKey {
+    (e.session_id.clone().unwrap_or_default(), e.thread_id.clone().unwrap_or_default(), e.model.clone(), e.account.clone(), e.advisor, e.ts_ms)
 }
 
 /// Claude requests that wrote their whole context to the cache again after a pause longer
@@ -104,9 +117,10 @@ pub fn cache_rebuilds(events: &[EventRow], book: &PriceBook) -> Rebuilds {
 /// is still found.
 pub fn cache_rebuilds_since(events: &[EventRow], from_ms: i64, book: &PriceBook) -> Rebuilds {
     // the cache is per model and account, so each one's requests in a conversation are a sequence
-    // of their own: a switch to another account writes its cache anew after any pause
+    // of their own: a switch to another account writes its cache anew after any pause. An
+    // advisor's cache is its own, as in `insights::live_caches`.
     let mut threads: HashMap<(&str, &str, &str, Option<&str>), Vec<&EventRow>> = HashMap::new();
-    for e in events.iter().filter(|e| e.tool.provider() == Some(Provider::Anthropic) && e.accuracy != Accuracy::Captured) {
+    for e in events.iter().filter(|e| e.tool.provider() == Some(Provider::Anthropic) && e.accuracy != Accuracy::Captured && !e.advisor) {
         if let Some(s) = e.session_id.as_deref() {
             threads.entry((s, e.thread_id.as_deref().unwrap_or(""), e.model.as_str(), e.account.as_deref())).or_default().push(e);
         }
@@ -125,6 +139,7 @@ pub fn cache_rebuilds_since(events: &[EventRow], from_ms: i64, book: &PriceBook)
             r.requests += 1;
             r.tokens += rewritten;
             r.extra_usd += extra;
+            r.rewritten.insert(rebuild_key(cur), rewritten);
             sessions.insert(key.0);
         }
     }
@@ -151,10 +166,49 @@ pub fn rewrite_extra_usd(book: &PriceBook, cur: &EventRow, rewritten: u64) -> Op
     Some(cost(book, &input_of(cur))? - cost(book, &CostInput { tokens: &warm, ..input_of(cur) })?)
 }
 
+/// The cost the shown findings add together. Each request is priced once without every surcharge
+/// a shown finding names (fast mode, data residency, the long-context tier, a rebuilt cache), so
+/// two that multiply on the same request count their overlap once.
+fn avoidable(book: &PriceBook, events: &[EventRow], shown: &[Tip], rebuilds: &Rebuilds) -> f64 {
+    let has = |f: fn(&Tip) -> bool| shown.iter().any(f);
+    let (rebuild, long, fast, geo) = (
+        has(|t| matches!(t, Tip::CacheRebuild { .. })),
+        has(|t| matches!(t, Tip::LongContext { .. })),
+        has(|t| matches!(t, Tip::FastMode { .. })),
+        has(|t| matches!(t, Tip::Residency { .. })),
+    );
+    let mut sum = 0.0;
+    for e in events {
+        let i = input_of(e);
+        let Some(actual) = cost(book, &i) else { continue };
+        let warm: Tokens;
+        let mut base = CostInput { speed: if fast { None } else { i.speed }, inference_geo: if geo { None } else { i.inference_geo }, ..i };
+        if rebuild
+            && e.accuracy != Accuracy::Captured
+            && let Some(&rw) = rebuilds.rewritten.get(&rebuild_key(e))
+        {
+            let t = &e.tokens;
+            let still_written = t.cache_write.saturating_sub(rw);
+            let rw = t.cache_write - still_written;
+            warm = Tokens { cache_read: t.cache_read + rw, cache_write: still_written, cache_write_1h: t.cache_write_1h.min(still_written), ..*t };
+            base = CostInput { tokens: &warm, ..base };
+        }
+        let Some(mut standard) = cost(book, &base) else { continue };
+        if long {
+            standard -= book.long_context_premium(&base).unwrap_or(0.0);
+        }
+        if actual - standard > 1e-12 {
+            sum += actual - standard;
+        }
+    }
+    sum
+}
+
 pub fn tips(store: &Store, book: &PriceBook, range: Range, filter: &Filter) -> Result<Tips> {
     let events: Vec<EventRow> = store.events_between(range.from_ms, range.to_ms)?.into_iter().filter(|e| filter.matches(e)).collect();
     let total: f64 = events.iter().filter_map(|e| cost(book, &input_of(e))).sum();
     let mut out = Vec::new();
+    let rebuilds: Rebuilds;
 
     // Claude caches explicitly, so its cache writes are logged
     {
@@ -167,7 +221,8 @@ pub fn tips(store: &Store, book: &PriceBook, range: Range, filter: &Filter) -> R
             .filter(|e| e.session_id.as_deref().is_some_and(|s| sessions.contains(s)))
             .collect();
         with_before.extend(events.iter().cloned());
-        let r = cache_rebuilds_since(&with_before, range.from_ms, book);
+        rebuilds = cache_rebuilds_since(&with_before, range.from_ms, book);
+        let r = &rebuilds;
         if r.requests >= 3 && material(r.extra_usd, total) {
             out.push(Tip::CacheRebuild { requests: r.requests, sessions: r.sessions, tokens: r.tokens, extra_usd: r.extra_usd, cost_share_pct: pct(r.extra_usd, total) });
         }
@@ -272,5 +327,6 @@ pub fn tips(store: &Store, book: &PriceBook, range: Range, filter: &Filter) -> R
 
     // money first (largest amount first), then the facts without an amount, in rule order
     out.sort_by(|a, b| b.weight().total_cmp(&a.weight()));
-    Ok(Tips { tips: out, requests: events.len() as u64, cost_usd: total, tool_calls })
+    let avoidable_usd = avoidable(book, &events, &out, &rebuilds);
+    Ok(Tips { tips: out, requests: events.len() as u64, cost_usd: total, tool_calls, avoidable_usd })
 }

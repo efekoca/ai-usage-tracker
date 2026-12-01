@@ -196,4 +196,23 @@ describe('a new day', () => {
     window.dispatchEvent(new Event('focus'))
     expect(app.period).toEqual({ kind: 'custom', ...lastWeekRange('2026-01-07') })
   })
+
+  it('shows a new report while the limits are still being read, and drops an old one that cannot be read again', async () => {
+    let limitsDone: (l: LimitView[]) => void = () => {}
+    mocks.limits.mockImplementation(() => new Promise<LimitView[]>((res) => (limitsDone = res)))
+    mocks.accounts.mockResolvedValue([])
+    mocks.report.mockResolvedValue({ hourly: [], range: { from_ms: 0, to_ms: 0 }, totals: { events: 7 } } as unknown as Report)
+    setPeriod({ kind: 'days7' })
+    await vi.waitFor(() => expect((app.report as unknown as { totals: { events: number } } | null)?.totals.events).toBe(7))
+    expect(app.loading).toBe(true)
+    limitsDone([])
+    await vi.waitFor(() => expect(app.loading).toBe(false))
+
+    mocks.limits.mockResolvedValue([])
+    mocks.report.mockRejectedValue('busy')
+    setPeriod({ kind: 'month1' })
+    await vi.waitFor(() => expect(app.loading).toBe(false))
+    expect(app.report).toBeNull()
+    expect(app.error).toBe('busy')
+  })
 })

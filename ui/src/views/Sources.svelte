@@ -28,16 +28,18 @@
   let gen = 0
   async function load() {
     const mine = ++gen
-    try {
-      const [s, w] = await Promise.all([api.detectSources(), api.parserWarnings()])
-      if (mine !== gen) return
-      sources = s
-      warnings = w
-      now = Date.now()
-      loadFailed = ''
-    } catch (e) {
-      if (mine === gen) loadFailed = String(e)
-    }
+    // the warnings are read apart: their failure or a slow read does not hold back the sources and their switches
+    const results = await Promise.allSettled([
+      api.detectSources().then((v) => {
+        if (mine !== gen) return
+        sources = v
+        now = Date.now()
+      }),
+      api.parserWarnings().then((v) => void (mine === gen && (warnings = v))),
+    ])
+    if (mine !== gen) return
+    const failed = results.find((x): x is PromiseRejectedResult => x.status === 'rejected')
+    loadFailed = failed ? String(failed.reason) : ''
   }
   $effect(() => {
     void app.tick

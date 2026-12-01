@@ -22,6 +22,7 @@ const tr: Dict = {
   'share.export.allTools': 'Tüm araçlar',
   'share.export.allProjects': 'Tüm projeler',
   'share.export.allModels': 'Tüm modeller',
+  'share.export.allAccounts': 'Tüm hesaplar',
   'timeline.title': 'Zaman çizelgesi',
   'timeline.empty': 'Bu konuşmanın dönem içinde isteği yok.',
   'timeline.aria': '{n} istek. Her sütun bir isteğin bağlamı. En büyüğü {max}.',
@@ -358,6 +359,7 @@ const tr: Dict = {
   'breakdown.models': 'Modeller',
   'breakdown.tools': 'Nereden kullanıldı',
   'breakdown.hours': 'Gün ve saat yoğunluğu',
+  'breakdown.hoursTokens': '{v} token',
   'breakdown.categories': 'Token kategorileri',
   'breakdown.share': 'Pay',
 
@@ -437,6 +439,7 @@ const tr: Dict = {
   'limits.sum.none': 'Yok',
   'limits.sum.fillsAt': '{name}, {t} civarında',
   'limits.sum.fillsNone': 'Bu hızla hepsi yetiyor',
+  'limits.sum.fillsUnknown': 'Her limit için tahmin yok',
   'limits.sum.nextNone': 'Açık pencere yok',
   'limits.sum.unknownSub': 'Okuması eski ya da bekleniyor',
   'limits.sum.unknownNone': 'Bütün okumalar güncel',
@@ -537,6 +540,7 @@ const tr: Dict = {
   'limits.handoff.tool.waiting': 'Codex sorduğunda hook\'u onaylayın',
   'limits.handoff.tool.missing': 'Bulunamadı',
   'limits.handoff.none': 'Henüz devir notu yok',
+  'limits.handoff.noTool': 'Codex bu bilgisayarda bulunamadı ve Claude Code bir Claude planıyla takip edilmiyor, dolayısıyla açılacak araç yok.',
   'limits.handoff.codexMoved': 'Codex bir sonraki açılışta {n} hook\'unuzu yeniden onaylamanızı isteyecek: hooks.json\'daki {n|yeri|yerleri} değişti.',
   'hooks.off.disableAllHooks': 'Claude Code şu an hiçbir hook çalıştırmıyor, çünkü ayarlarınızda disableAllHooks açık. Bu özellik o ayar kapanınca çalışır.',
   'hooks.off.allowManagedHooksOnly': 'Yöneticinizin ayarı (allowManagedHooksOnly) Claude Code\'da yalnızca kendi hook\'larına izin veriyor, bu yüzden bu özellik çalışmaz.',
@@ -887,6 +891,7 @@ const tr: Dict = {
   'settings.pricing.ownAdd': 'Ekle',
   'settings.pricing.ownNeed': 'Girdi ve çıktı fiyatını girin.',
   'settings.pricing.ownRange': 'Fiyatlar 0 ile 1.000.000 arasında olmalı.',
+  'settings.pricing.cellInvalid': '{model} ({field}) için 0 ile 1.000.000 arasında bir sayı girin. Hücre önceki fiyatı gösteriyor.',
   'settings.pricing.ownCache': 'Önbellek fiyatını 0 ya da daha büyük bir sayı olarak girin veya alanı boş bırakın.',
   'settings.pricing.reset': 'Varsayılana dön',
   'settings.pricing.resetConfirm': 'Fiyat listesi uygulamanın kendi listesine dönecek. Girdiğiniz ve değiştirdiğiniz fiyatlar ile model eşleştirmeleriniz silinecek. Devam edilsin mi?',
@@ -1460,7 +1465,7 @@ const tr: Dict = {
   "tips.basis": "{requests} istek ve {calls} araç çağrısı incelendi.",
   "tips.share": "dönem maliyetinin {pct} kadarı",
   "tips.avoidable": "Önlenebilir ek maliyet",
-  "tips.avoidableHelp": "Önbellek yeniden yazımı, uzun bağlam, hızlı mod ve bölge ek ücretlerinin toplamı (API eşdeğeri).",
+  "tips.avoidableHelp": "Önbellek yeniden yazımı, uzun bağlam, hızlı mod ve bölge ek ücretleri olmasaydı aynı isteklerin daha az tutacağı miktar (API eşdeğeri). Aynı istekteki birden çok ek ücret bir kez sayılır.",
   "tips.findingCount": "Etkin bulgu",
   "tips.checkedSample": "İncelenen",
   "tips.openCache": "Önbelleği aç",
@@ -1797,6 +1802,7 @@ const tr: Dict = {
   "rep.contextLine": 'Ortalama {avg}, p90 {p90}, en büyük {max} token. Uzun bağlam ek ücreti: {extra} ({n} istek).',
   "rep.limits": "Plan limitleri (rapor anında)",
   "rep.limitNone": "Limit okuması yok.",
+  "rep.limitFailed": "Limitler rapor hazırlanırken okunamadı.",
   "rep.value": "Abonelik değeri (bu dönem)",
   "rep.valueLine": 'API eşdeğeri {c}, planın bu {n} güne düşen ücreti {s}.',
   "rep.noPlan": "Plan seçilmemiş.",
@@ -2006,6 +2012,7 @@ const tr: Dict = {
   'settings.data.err.backup_newer': 'Bu yedek uygulamanın daha yeni bir sürümüyle alınmış. Uygulamayı güncelleyip yeniden deneyin.',
   'settings.data.err.app_not_installed': 'Uygulama disk görüntüsünden ya da geçici bir konumdan çalışıyor. Önce Uygulamalar klasörüne taşıyıp oradan açın.',
   "settings.data.err.wipe_files_failed": "Verileriniz silinmedi: durum satırının kayıt dosyaları silinemedi. Uygulamanın klasörüne erişimi kontrol edip yeniden deneyin.",
+  'cap.msg.enabled_shell_unchecked': 'Açıldı. Giriş kabuğunuzun ayarları okunamadı. Terminalde OTEL_ ile başlayan değişkenler tanımlıysa, oradan başlattığınız Claude Code olaylarını buraya göndermeyebilir.',
   'cap.msg.claude_not_found': 'Claude Code bulunamadı. Claude Code CLI veya Claude masaüstü kurulu olmalı.',
   'cap.msg.app_not_installed': 'Uygulama disk görüntüsünden ya da geçici bir konumdan çalışıyor. Önce Uygulamalar klasörüne taşıyıp oradan açın.',
   'cap.msg.claude_no_plan_limits': "Claude Code'da plan hesabıyla giriş yapılmadığı için limitler okunamıyor. Çıkış yapılmış, girişin süresi dolmuş ya da API anahtarıyla giriş yapılmış olabilir.",
@@ -2133,6 +2140,7 @@ const en: Dict = {
   'share.export.allTools': 'All tools',
   'share.export.allProjects': 'All projects',
   'share.export.allModels': 'All models',
+  'share.export.allAccounts': 'All accounts',
   'timeline.title': 'Timeline',
   'timeline.empty': 'This session has no requests in the period.',
   'timeline.aria': "{n} {n|request|requests}. Each column is one request's context. The largest is {max}.",
@@ -2469,6 +2477,7 @@ const en: Dict = {
   'breakdown.models': 'Models',
   'breakdown.tools': 'Where it ran',
   'breakdown.hours': 'Day and hour intensity',
+  'breakdown.hoursTokens': '{v} tokens',
   'breakdown.categories': 'Token categories',
   'breakdown.share': 'Share',
 
@@ -2548,6 +2557,7 @@ const en: Dict = {
   'limits.sum.none': 'None',
   'limits.sum.fillsAt': '{name}, around {t}',
   'limits.sum.fillsNone': 'At this pace they all last',
+  'limits.sum.fillsUnknown': 'Not every limit has a forecast',
   'limits.sum.nextNone': 'No open window',
   'limits.sum.unknownSub': 'Old reading or waiting for one',
   'limits.sum.unknownNone': 'All readings are current',
@@ -2648,6 +2658,7 @@ const en: Dict = {
   'limits.handoff.tool.waiting': 'Trust the hook when Codex asks',
   'limits.handoff.tool.missing': 'Not found',
   'limits.handoff.none': 'No handoff notes yet',
+  'limits.handoff.noTool': 'Codex was not found on this computer and Claude Code is not tracked on a Claude plan, so there is no tool to turn on.',
   'limits.handoff.codexMoved': 'The next time Codex starts, it asks you once more to trust {n} of your own hooks, because {n|its|their} place in hooks.json moved up.',
   'hooks.off.disableAllHooks': 'Claude Code runs no hooks right now, because disableAllHooks is on in your settings. This works once it is off.',
   'hooks.off.allowManagedHooksOnly': 'Your administrator\'s setting (allowManagedHooksOnly) lets Claude Code run only their own hooks, so this does not work.',
@@ -2998,6 +3009,7 @@ const en: Dict = {
   'settings.pricing.ownAdd': 'Add',
   'settings.pricing.ownNeed': 'Enter the input and output prices.',
   'settings.pricing.ownRange': 'Prices must be between 0 and 1,000,000.',
+  'settings.pricing.cellInvalid': 'Enter a number from 0 to 1,000,000 for {model} ({field}). The cell shows the earlier price.',
   'settings.pricing.ownCache': 'Enter a cache price of 0 or more, or leave the field empty.',
   'settings.pricing.reset': 'Restore defaults',
   'settings.pricing.resetConfirm': "The price list will go back to the app's own list. Prices you entered or changed and your model matches will be removed. Continue?",
@@ -3571,7 +3583,7 @@ const en: Dict = {
   "tips.basis": "{requests} {requests|request|requests} and {calls} tool {calls|call|calls} examined.",
   "tips.share": "{pct} of the period's cost",
   "tips.avoidable": "Avoidable extra cost",
-  "tips.avoidableHelp": "Sum of cache rebuild, long-context, fast mode and residency surcharges (API equivalent).",
+  "tips.avoidableHelp": "How much less the same requests would have cost without cache rebuilds, long context, fast mode and residency surcharges (API equivalent). Several surcharges on one request count once.",
   "tips.findingCount": "Active findings",
   "tips.checkedSample": "Examined",
   "tips.openCache": "Open Cache",
@@ -3908,6 +3920,7 @@ const en: Dict = {
   "rep.contextLine": 'Average {avg}, p90 {p90}, largest {max} tokens. Long-context surcharge: {extra} ({n} {n|request|requests}).',
   "rep.limits": "Plan limits (at report time)",
   "rep.limitNone": "No limit readings.",
+  "rep.limitFailed": "The limits could not be read when the report was made.",
   "rep.value": "Plan value (this period)",
   "rep.valueLine": 'API equivalent {c}, and the plan price for {n|this day|these {n} days} {s}.',
   "rep.noPlan": "No plan selected.",
@@ -4116,6 +4129,7 @@ const en: Dict = {
   'settings.data.err.backup_newer': 'This backup was made by a newer version of the app. Update the app and try again.',
   'settings.data.err.app_not_installed': 'The app is running from the disk image or a temporary location. Move it to the Applications folder and open it from there first.',
   "settings.data.err.wipe_files_failed": "Your data was not deleted: the status line's record files could not be. Check access to the app's folder and try again.",
+  'cap.msg.enabled_shell_unchecked': 'Turned on. Your login shell settings could not be read. If they set variables starting with OTEL_, Claude Code started from a terminal may not send its events here.',
   'cap.msg.claude_not_found': 'Claude Code was not found. The Claude Code CLI or the Claude desktop app must be installed.',
   'cap.msg.app_not_installed': 'The app is running from the disk image or a temporary location. Move it to the Applications folder and open it from there first.',
   'cap.msg.claude_no_plan_limits': 'The limits cannot be read because Claude Code is not signed in with a plan account (signed out, the sign-in expired, or signed in with an API key).',
@@ -4369,6 +4383,11 @@ export function clockCase(ms: number, ending: 'at' | 'from'): string {
   const tens: Record<number, string> = { 0: 'da', 10: 'da', 20: 'de', 30: 'da', 40: 'ta', 50: 'de' }
   const at = n % 10 ? ones[n % 10] : (tens[n % 100] ?? 'da')
   return `${clock}'${at}${ending === 'from' ? 'n' : ''}`
+}
+
+/** An hour as short as the locale writes it: "15" in 24-hour clocks, "3 PM" in 12-hour ones. */
+export function fmtHourShort(h: number): string {
+  return new Intl.DateTimeFormat(locale(), { hour: 'numeric' }).format(new Date(2000, 0, 1, h))
 }
 
 export function fmtHour(h: number): string {

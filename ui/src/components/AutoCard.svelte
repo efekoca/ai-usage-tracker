@@ -55,7 +55,8 @@
     <div class="what">
       <div class="line">
         <div class="with-help">
-          <h2>{title}</h2>
+          <!-- a link to this card (a notification) focuses the title, which shows the card's details -->
+          <h2 onfocus={() => (open = true)}>{title}</h2>
           {#if about}
             <Explain wide label={aboutLabel || t('limits.resume.how')}>
               {@render about()}

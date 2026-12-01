@@ -17,7 +17,7 @@
 </script>
 
 {#if !r}
-  <p class="muted">{t('common.loading')}</p>
+  {#if app.loading}<p class="muted">{t('common.loading')}</p>{/if}
 {:else}
   <div class="head">
     <Segmented label={t('chart.metric')} options={[{ value: 'tokens', label: t('metric.tokens') }, { value: 'cost', label: t('metric.cost') }]} bind:value={metric} />
@@ -94,7 +94,7 @@
 
   <section class="card">
     <h2>{t('breakdown.hours')}</h2>
-    <HourHeatmap grid={r.heatmap} format={fmtCompact} ariaLabel={t('breakdown.hours')} />
+    <HourHeatmap grid={r.heatmap} format={(v) => t('breakdown.hoursTokens', { v: fmtCompact(v) })} ariaLabel={t('breakdown.hours')} />
   </section>
 
   <CompareModels />

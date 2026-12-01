@@ -120,12 +120,15 @@ fn listed(state: &AppState, s: &Settings, now_ms: i64, keep: impl Fn(&str) -> bo
 /// call it without holding it.
 pub fn title(state: &AppState, session_id: &str) -> Option<String> {
     let known = TITLES.lock().unwrap().iter().find(|t| t.session_id == session_id).map(|t| (t.path.clone(), t.len, t.title.clone()));
+    // a transcript moved or deleted since it was read is looked up again where the scan last saw it
+    let moved = known.as_ref().is_some_and(|(path, ..)| !path.is_file());
     let path = match &known {
-        Some((path, ..)) => path.clone(),
-        None => state.db().claude_transcript(session_id).ok()??,
+        Some((path, ..)) if !moved => path.clone(),
+        _ => state.db().claude_transcript(session_id).ok()??,
     };
     let len = std::fs::metadata(&path).ok()?.len();
     if let Some((_, read, title)) = &known
+        && !moved
         && *read == len
     {
         return title.clone();

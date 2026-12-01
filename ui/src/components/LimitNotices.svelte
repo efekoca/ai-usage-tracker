@@ -1,3 +1,8 @@
+<script lang="ts" module>
+  // Antigravity seen in use once this run: a filter to other tools or a quiet period does not take the notice away
+  let agUsed = false
+</script>
+
 <script lang="ts">
   import { app, navigate } from '../lib/store.svelte'
   import { api, type CaptureStatus, type Provider } from '../lib/api'
@@ -61,14 +66,11 @@
         ].filter((x) => x.on),
   )
   // Antigravity is in use (app or IDE) but only the agy CLI can read its limits
-  const agy = $derived(
-    !!st &&
-      st.antigravity_poll &&
-      !st.antigravity_candidates_found &&
-      sources.includes('antigravity') &&
-      (app.report?.by_tool ?? []).some((g) => g.key === 'antigravity') &&
-      !live('google'),
-  )
+  const agInReport = $derived((app.report?.by_tool ?? []).some((g) => g.key === 'antigravity'))
+  $effect(() => {
+    if (agInReport) agUsed = true
+  })
+  const agy = $derived(!!st && st.antigravity_poll && !st.antigravity_candidates_found && sources.includes('antigravity') && (agInReport || agUsed) && !live('google'))
   const OF = { claude: 'anthropic', codex: 'openai', antigravity: 'google' } as const
   $effect(() => {
     covered = [...signedOut.map((s) => OF[s.kind]), ...(agy ? (['google'] as const) : [])]
