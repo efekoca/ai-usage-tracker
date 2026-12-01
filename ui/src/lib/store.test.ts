@@ -173,26 +173,27 @@ describe('moving between pages', () => {
 })
 
 describe('a new day', () => {
-  it('moves "last week" and "last month" on, and leaves a range the user typed alone', async () => {
+  it('moves a range picked as "last week" or "last month" on, and leaves a typed one alone', async () => {
     const { lastMonthRange, lastWeekRange } = await import('./periods')
     const { localDate } = await import('./i18n.svelte')
     const today = localDate()
     mocks.report.mockResolvedValue({ hourly: [], range: { from_ms: 0, to_ms: 0 } } as unknown as Report)
 
     app.today = '2026-01-07'
-    app.period = { kind: 'custom', ...lastWeekRange('2026-01-07') }
+    setPeriod({ kind: 'custom', ...lastWeekRange('2026-01-07') }, 'lastWeek')
     window.dispatchEvent(new Event('focus'))
     expect(app.today).toBe(today)
     expect(app.period).toEqual({ kind: 'custom', ...lastWeekRange(today) })
 
     app.today = '2026-01-07'
-    app.period = { kind: 'custom', ...lastMonthRange('2026-01-07') }
+    setPeriod({ kind: 'custom', ...lastMonthRange('2026-01-07') }, 'lastMonth')
     window.dispatchEvent(new Event('focus'))
     expect(app.period).toEqual({ kind: 'custom', ...lastMonthRange(today) })
 
+    // typed in, even when it happens to be the week before, it stays where it was put
     app.today = '2026-01-07'
-    app.period = { kind: 'custom', from: '2025-12-02', to: '2025-12-05' }
+    setPeriod({ kind: 'custom', ...lastWeekRange('2026-01-07') })
     window.dispatchEvent(new Event('focus'))
-    expect(app.period).toEqual({ kind: 'custom', from: '2025-12-02', to: '2025-12-05' })
+    expect(app.period).toEqual({ kind: 'custom', ...lastWeekRange('2026-01-07') })
   })
 })

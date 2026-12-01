@@ -2,7 +2,7 @@ import { tick } from 'svelte'
 import { api, on, type Account, type AppInfo, type Filter, type LimitView, type Period, type Provider, type Report, type ScanStatus, type Settings, type UpdateStatus } from './api'
 import { i18n, localDate, named, resolveLang, t } from './i18n.svelte'
 import { scrollPageBack, scrollPageTo } from './scroll'
-import { lastMonthRange, lastWeekRange, periodChoice } from './periods'
+import { lastMonthRange, lastWeekRange } from './periods'
 
 const VIEWS = ['overview', 'limits', 'usage', 'sessions', 'efficiency', 'share', 'automations', 'sources', 'widget', 'settings'] as const
 export type View = (typeof VIEWS)[number]
@@ -20,6 +20,8 @@ export const app = $state({
   settings: null as Settings | null,
   view: 'overview' as View,
   period: { kind: 'days7' } as Period,
+  /** "Last week" or "Last month" when the range was picked as one, so midnight moves it on; a range typed in stays. */
+  periodPreset: null as 'lastWeek' | 'lastMonth' | null,
   filter: {} as Filter,
   report: null as Report | null,
   limits: [] as LimitView[],
@@ -382,10 +384,9 @@ export async function init() {
     const d = localDate()
     if (d === app.today) return
     // "last week" and "last month" are kept as dates, so they move on with the day
-    const was = periodChoice(app.period, app.today)
     app.today = d
-    if (was === 'lastWeek') app.period = { kind: 'custom', ...lastWeekRange(d) }
-    else if (was === 'lastMonth') app.period = { kind: 'custom', ...lastMonthRange(d) }
+    if (app.periodPreset === 'lastWeek') app.period = { kind: 'custom', ...lastWeekRange(d) }
+    else if (app.periodPreset === 'lastMonth') app.period = { kind: 'custom', ...lastMonthRange(d) }
     refresh()
   }
   // nor does a running day's hourly chart when a new hour starts
@@ -416,8 +417,9 @@ export async function init() {
   await refresh()
 }
 
-export function setPeriod(p: Period) {
+export function setPeriod(p: Period, preset: 'lastWeek' | 'lastMonth' | null = null) {
   app.period = p
+  app.periodPreset = preset
   reload(false)
 }
 

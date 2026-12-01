@@ -120,14 +120,14 @@
       const r = lastWeekRange(app.today)
       from = r.from
       to = r.to
-      setPeriod({ kind: 'custom', ...r })
+      setPeriod({ kind: 'custom', ...r }, 'lastWeek')
       return
     }
     if (c === 'lastMonth') {
       const r = lastMonthRange(app.today)
       from = r.from
       to = r.to
-      setPeriod({ kind: 'custom', ...r })
+      setPeriod({ kind: 'custom', ...r }, 'lastMonth')
       return
     }
     setPeriod({ kind: c } as Period)
