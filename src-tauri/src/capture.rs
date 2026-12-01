@@ -2000,7 +2000,6 @@ pub fn start(app: &AppHandle) {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn a_codex_exec_run_is_told_apart_from_an_interactive_one() {
         let a = |s: &str| s.split(' ').map(str::to_owned).collect::<Vec<_>>();
@@ -2010,6 +2009,7 @@ mod tests {
         assert!(!super::codex_exec(&a("/usr/bin/node exec")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_quoted_argument_holding_dash_p_makes_no_print_run_but_dash_p_itself_does() {
         let args = |extra: &str| {
