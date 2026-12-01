@@ -361,7 +361,10 @@
     </section>
 
     <details class="card group advanced">
-      <summary>{t('ws.advanced')}</summary>
+      <summary class="fold">
+        <span class="fold-title">{t('ws.advanced')}</span>
+        <span class="fold-chev" aria-hidden="true"><Icon name="chevron" size={12} /></span>
+      </summary>
       <div class="item">
         <span>{t('ws.corner_radius')}</span>
         <div class="row slider">
@@ -492,10 +495,9 @@
   .group-head h2 {
     margin: 0;
   }
-  .advanced summary {
+  /* the fold is the card's own heading */
+  .advanced .fold-title {
     font-size: 14px;
-    font-weight: 600;
-    color: var(--ink);
   }
   .advanced[open] summary {
     margin-bottom: 8px;

@@ -388,6 +388,30 @@
   ]
 </script>
 
+<!-- used or left: the app's choice unless this place picks its own; opens by itself when it does -->
+{#snippet valueFold(value: 'app' | 'used' | 'remaining', onchange: (v: 'app' | 'used' | 'remaining') => void)}
+  <details class="adv" open={value !== 'app'}>
+    <summary class="fold">
+      <span class="fold-title">{t('settings.advanced')}</span>
+      <span class="fold-chev" aria-hidden="true"><Icon name="chevron" size={12} /></span>
+    </summary>
+    <div class="item">
+      <div>
+        <span>{t('limits.mode')}</span>
+        <div class="subtle small">
+          {#if value === 'app'}
+            {t('settings.usesApp', { v: t(`limits.mode.${app.settings?.limit_display ?? 'used'}`) })}
+            <button type="button" class="txt" onclick={() => navigate('settings:appearance-display', { from: true })}>{t('menubar.value.changeApp')}</button>
+          {:else}
+            {t(`menubar.value.${value}Help`)}
+          {/if}
+        </div>
+      </div>
+      <Segmented label={t('limits.mode')} {value} options={(['app', 'used', 'remaining'] as const).map((v) => ({ value: v, label: t(`menubar.value.${v}`) }))} {onchange} />
+    </div>
+  </details>
+{/snippet}
+
 {#snippet modGlyph(m: PanelModule)}
   {#if m.kind === 'provider' || m.kind === 'limit'}
     <BrandIcon provider={m.provider as Provider} size={16} always />
@@ -560,19 +584,7 @@
     </aside>
   </div>
   <p class="subtle small help">{t('menubar.panel.help')}</p>
-  <details class="adv" open={panelValue !== 'app'}>
-    <summary>{t('settings.advanced')}</summary>
-    <div class="item">
-      <div>
-        <span>{t('menubar.value')}</span>
-        <div class="subtle small">{t('settings.usesApp', { v: t(`limits.mode.${app.settings?.limit_display ?? 'used'}`) })}</div>
-      </div>
-      <div class="inline">
-        <button class="btn ghost small" onclick={() => navigate('settings:appearance-display', { from: true })}>{t('settings.change')}</button>
-        <Segmented label={t('menubar.value')} value={panelValue} options={(['app', 'used', 'remaining'] as const).map((v) => ({ value: v, label: t(`menubar.value.${v}`) }))} onchange={setValue} />
-      </div>
-    </div>
-  </details>
+  {@render valueFold(panelValue, setValue)}
 </section>
 
 <div class="lower">
@@ -657,19 +669,7 @@
             <Toggle checked={tray.hide_icon} label={t('menubar.hideIcon')} onchange={(v) => set('hide_icon', v)} />
           </div>
         {/if}
-        <details class="adv" open={tray.value !== 'app'}>
-          <summary>{t('settings.advanced')}</summary>
-          <div class="item">
-            <div>
-              <span>{t('menubar.value')}</span>
-              <div class="subtle small">{t('settings.usesApp', { v: t(`limits.mode.${app.settings?.limit_display ?? 'used'}`) })}</div>
-            </div>
-            <div class="inline">
-              <button class="btn ghost small" onclick={() => navigate('settings:appearance-display', { from: true })}>{t('settings.change')}</button>
-              <Segmented label={t('menubar.value')} value={tray.value} options={(['app', 'used', 'remaining'] as const).map((v) => ({ value: v, label: t(`menubar.value.${v}`) }))} onchange={(v) => set('value', v)} />
-            </div>
-          </div>
-        </details>
+        {@render valueFold(tray.value, (v) => set('value', v))}
       </div>
     {/if}
     <div class="item">
@@ -745,9 +745,28 @@
     border-top: 0.5px solid var(--hairline);
     padding-top: 8px;
   }
-  .adv summary {
-    font-size: 12.5px;
+  .adv[open] summary {
+    margin-bottom: 4px;
+  }
+  .txt {
+    padding: 0;
+    margin-left: 4px;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-weight: 520;
     color: var(--ink-2);
+    white-space: nowrap;
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 3px;
+    transition:
+      color var(--dur) var(--ease),
+      text-decoration-color var(--dur) var(--ease);
+  }
+  .txt:hover {
+    color: var(--ink);
+    text-decoration-color: var(--hairline-strong);
   }
 
   .workbench {

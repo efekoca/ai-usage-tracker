@@ -105,7 +105,10 @@
 
         {#if loaded && otherList.length}
           <details class="others">
-            <summary>{t('onb.otherTools', { n: otherList.length })}</summary>
+            <summary class="fold">
+              <span class="fold-title">{t('onb.otherTools', { n: otherList.length })}</span>
+              <span class="fold-chev" aria-hidden="true"><Icon name="chevron" size={12} /></span>
+            </summary>
             {#each otherList as s (s.id)}
               <div class="list-row">
                 <div class="state" aria-hidden="true"><Icon name={s.cloud_only ? 'info' : 'close'} size={14} /></div>
@@ -225,10 +228,11 @@
     padding-top: 8px;
     border-top: 0.5px solid var(--hairline);
   }
-  .others summary {
+  /* a secondary list: the fold reads lighter than the tools above it */
+  .others .fold-title {
     font-size: 12.5px;
+    font-weight: 500;
     color: var(--ink-2);
-    padding: 4px 0;
   }
   .live {
     display: flex;
