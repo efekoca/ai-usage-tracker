@@ -139,6 +139,7 @@ beforeEach(() => {
     tool_calls: 0,
     cost_usd: 25,
     tips: [{ kind: 'fast_mode', requests: 3, extra_usd: 4.5, cost_share_pct: 18 }],
+    avoidable_usd: 4.5,
   } satisfies Tips)
   mocks.plans.mockResolvedValue(plansFile)
   mocks.planValue.mockResolvedValue(planVal)

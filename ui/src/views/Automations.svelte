@@ -18,13 +18,14 @@
 </header>
 <p class="subtle small help">{t('auto.help')}</p>
 
-{#if claudePlan}
+<!-- a card that is on stays, even when its tool is no longer read here, so it can be turned off -->
+{#if claudePlan || s?.limit_resume}
   <LimitResume />
 {/if}
-{#if claudePlan || codex}
+{#if claudePlan || codex || s?.limit_handoff || s?.codex_handoff}
   <LimitHandoff />
 {/if}
-{#if claudePlan}
+{#if claudePlan || s?.window_opener?.enabled}
   <WindowOpener />
 {/if}
 {#if claude}

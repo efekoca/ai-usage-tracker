@@ -112,6 +112,10 @@
     if (!cards.length) return null
     return prefs.hide.includes('arc') ? cards.map((c) => ({ ...c, share: null })) : cards
   })
+  // a slide turned off takes the pick back inside the list, so the rail, the pager and the file name agree
+  $effect(() => {
+    if (built && slide > built.length - 1) slide = Math.max(0, built.length - 1)
+  })
   const current = $derived(built ? built[Math.min(slide, built.length - 1)] : null)
 
   const options = (f: CardFormat): DrawOptions => ({

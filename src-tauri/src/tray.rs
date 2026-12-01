@@ -118,9 +118,22 @@ fn ico_entry(ico: &[u8], size: u32) -> Option<&[u8]> {
     entries.iter().find(|e| e.0 >= size).or(entries.last()).map(|e| e.1)
 }
 
+/// The shortcut the menu names: none while it could not be registered, or where the desktop owns it
+/// (Linux portal) and the user may have set another one there.
+fn menu_hotkey(app: &AppHandle, s: &Settings) -> String {
+    if app.state::<AppState>().hotkey_error.lock().unwrap().is_some() {
+        return String::new();
+    }
+    #[cfg(target_os = "linux")]
+    if crate::portal_shortcut::active() {
+        return String::new();
+    }
+    s.widget.hotkey.clone()
+}
+
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let s = app.state::<AppState>().settings.read().unwrap().clone();
-    let mut b = TrayIconBuilder::with_id(ID).tooltip("AI Usage Tracker").menu(&menu(app, turkish(&s), None, &s.widget.hotkey)?).show_menu_on_left_click(false);
+    let mut b = TrayIconBuilder::with_id(ID).tooltip("AI Usage Tracker").menu(&menu(app, turkish(&s), None, &menu_hotkey(app, &s))?).show_menu_on_left_click(false);
     if let Some(icon) = plain_icon(app) {
         b = b.icon(icon).icon_as_template(cfg!(target_os = "macos"));
     }
@@ -290,7 +303,7 @@ pub(crate) fn usage(app: &AppHandle, s: &Settings) -> Option<([Usage; 3], Option
             inference_geo: e.inference_geo.as_deref(),
             ts_ms: Some(e.ts_ms),
         });
-        let c = cost.as_ref().map_or(0.0, |c| c.total());
+        let c = cost.as_ref().map(|c| c.total());
         for i in (0..3).filter(|&i| e.ts_ms >= starts[i]) {
             add(&mut out[i], &mut sessions[i], &e, c);
             if e.tool == Tool::OpenCode {
@@ -304,9 +317,10 @@ pub(crate) fn usage(app: &AppHandle, s: &Settings) -> Option<([Usage; 3], Option
     Some((out, opencode.then_some(oc)))
 }
 
-fn add(u: &mut Usage, sessions: &mut std::collections::HashSet<String>, e: &EventRow, cost: f64) {
+fn add(u: &mut Usage, sessions: &mut std::collections::HashSet<String>, e: &EventRow, cost: Option<f64>) {
     u.tokens += e.tokens.total();
-    u.cost_usd += cost;
+    u.cost_usd += cost.unwrap_or(0.0);
+    u.unpriced |= cost.is_none();
     u.prompt += e.tokens.input + e.tokens.cache_read + e.tokens.cache_write;
     u.cache_read += e.tokens.cache_read;
     if let Some(id) = &e.session_id {
@@ -347,6 +361,7 @@ pub(crate) fn format<'a>(s: &'a Settings, cfg: &'a TraySettings) -> Format<'a, c
         fx: s.fx_rate,
         now_ms: chrono::Utc::now().timestamp_millis(),
         tz: &chrono::Local,
+        hour12: !turkish(s) && crate::windows::hour12(),
     }
 }
 
@@ -537,7 +552,7 @@ fn update(app: &AppHandle) {
         light_taskbar,
         title,
         tooltip: tooltip(&limits, &s, update.as_deref(), cache.as_ref().map(|c| c.1.as_str())),
-        menu: (turkish(&s), update.clone(), s.widget.hotkey.clone()),
+        menu: (turkish(&s), update.clone(), menu_hotkey(app, &s)),
     };
     let mut shown = SHOWN.lock().unwrap_or_else(PoisonError::into_inner);
     let prev = shown.clone().unwrap_or_default();

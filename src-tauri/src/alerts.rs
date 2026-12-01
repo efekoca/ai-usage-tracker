@@ -21,8 +21,9 @@ const MOVED_SECS: i64 = 15 * 60;
 static SEEN: LazyLock<Mutex<HashMap<Limit, Seen>>> = LazyLock::new(Default::default);
 static BUDGET: Mutex<Option<BudgetSeen>> = Mutex::new(None);
 static SIGNED_OUT: LazyLock<Mutex<HashSet<Provider>>> = LazyLock::new(Default::default);
-/// When the cache already told about runs out.
-static CACHE_TOLD: LazyLock<Mutex<HashMap<String, i64>>> = LazyLock::new(Default::default);
+/// When the cache already told about runs out; read from disk on first use, as a restart inside a
+/// cache's last minutes (an update, a relaunch) would otherwise tell it again.
+static CACHE_TOLD: Mutex<Option<HashMap<String, i64>>> = Mutex::new(None);
 /// The reset of each week already told to be largely unused; read from disk on first use, as a
 /// start in a week's last hours would otherwise tell it again.
 static UNUSED_TOLD: Mutex<Option<HashMap<Limit, i64>>> = Mutex::new(None);
@@ -120,9 +121,20 @@ pub(crate) fn forget(data_dir: &std::path::Path) {
     FORGOTTEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     SEEN.lock().unwrap().clear();
     *BUDGET.lock().unwrap() = None;
-    CACHE_TOLD.lock().unwrap().clear();
+    *CACHE_TOLD.lock().unwrap() = Some(HashMap::new());
     *UNUSED_TOLD.lock().unwrap() = Some(HashMap::new());
     let _ = std::fs::remove_file(unused_file(data_dir));
+    let _ = std::fs::remove_file(cache_file(data_dir));
+}
+
+fn cache_file(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("cache-told.json")
+}
+
+/// Only caches still running are kept.
+fn load_cache_told(data_dir: &std::path::Path, now_ms: i64) -> HashMap<String, i64> {
+    let told: HashMap<String, i64> = std::fs::read(cache_file(data_dir)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    told.into_iter().filter(|(_, at)| *at > now_ms).collect()
 }
 
 fn unused_file(data_dir: &std::path::Path) -> std::path::PathBuf {
@@ -177,7 +189,15 @@ pub(crate) fn check(app: &AppHandle, s: &Settings, readings: &[Reading], caches:
         if epoch != self::epoch() {
             return;
         }
-        cache_due(&mut told, &caches, now_ms)
+        let data_dir = &app.state::<crate::state::AppState>().data_dir;
+        let told = told.get_or_insert_with(|| load_cache_told(data_dir, now_ms));
+        let due = cache_due(told, &caches, now_ms);
+        if !due.is_empty()
+            && let Ok(bytes) = serde_json::to_vec(&*told)
+        {
+            let _ = std::fs::write(cache_file(data_dir), bytes);
+        }
+        due
     };
     let unused = {
         let mut told = UNUSED_TOLD.lock().unwrap();
@@ -366,7 +386,8 @@ fn budget(app: &AppHandle, s: &Settings, now_ms: i64, epoch: u64) -> Option<Budg
         *seen = None;
         return None;
     }
-    if seen.as_ref().is_some_and(|b| now_ms - b.checked_ms < BUDGET_EVERY_MS) {
+    // a clock set back makes the last check look ahead of now: it is due then, not skipped
+    if seen.as_ref().is_some_and(|b| now_ms >= b.checked_ms && now_ms - b.checked_ms < BUDGET_EVERY_MS) {
         return None;
     }
     let state = app.state::<crate::state::AppState>();
@@ -1087,7 +1108,7 @@ mod tests {
 
         let tz = FixedOffset::east_opt(3 * 3600).unwrap();
         let cfg = TraySettings::default();
-        let f = |tr| Format { cfg: &cfg, tr, app_remaining: false, warn_at: 70.0, currency: "USD", fx: 1.0, now_ms, tz: &tz };
+        let f = |tr| Format { cfg: &cfg, tr, app_remaining: false, warn_at: 70.0, currency: "USD", fx: 1.0, now_ms, tz: &tz, hour12: false };
         let (l, used, at) = &due[0];
         let clock = f(true).clock(*at).unwrap();
         assert_eq!(unused_text(l, *used, *at, &f(true)), ("Claude haftalık limit: %60 kullanılmadı".into(), format!("6 saat sonra ({clock}) sıfırlanacak. Kalan kısım sonraki haftaya geçmez.")));
@@ -1224,7 +1245,7 @@ mod tests {
     fn texts_name_the_limit_and_avoid_suffixes_after_numbers() {
         let tz = FixedOffset::east_opt(3 * 3600).unwrap();
         let cfg = TraySettings::default();
-        let f = |tr, remaining| Format { cfg: &cfg, tr, app_remaining: remaining, warn_at: 70.0, currency: "USD", fx: 1.0, now_ms: NOW * 1000, tz: &tz };
+        let f = |tr, remaining| Format { cfg: &cfg, tr, app_remaining: remaining, warn_at: 70.0, currency: "USD", fx: 1.0, now_ms: NOW * 1000, tz: &tz, hour12: false };
         let claude = Limit { provider: Provider::Anthropic, pool: String::new(), window: "five_hour".into(), account: None };
         let close = Alert::Close { limit: claude.clone(), used: 72.0, fills_at_ms: Some((NOW + 1800) * 1000), resets_at: Some(NOW + 3600) };
         let clock = |secs| f(true, false).clock(NOW + secs).unwrap();

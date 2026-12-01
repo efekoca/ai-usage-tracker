@@ -106,8 +106,13 @@
       </button>
       {#if g}
         <span class="num">{fmtCompact(g.totals.total_tokens)}</span>
-        <span class="num money">{fmtMoney(g.totals.cost_usd)}</span>
-        <span class="num subtle share">{fmtPct((g.totals.cost_usd / total) * 100, 1)}</span>
+        {#if g.totals.unpriced_events === g.totals.events}
+          <span class="num money subtle" title={t('overview.unpricedAction')}>—</span>
+          <span class="num subtle share">—</span>
+        {:else}
+          <span class="num money">{fmtMoney(g.totals.cost_usd)}</span>
+          <span class="num subtle share">{fmtPct((g.totals.cost_usd / total) * 100, 1)}</span>
+        {/if}
       {:else}
         <span class="subtle small idle">—</span>
       {/if}
@@ -138,8 +143,13 @@
     <div class="list-row">
       <span class="name static"><Icon name="folder" size={16} /><span class="txt muted">{t('projects.noProject')}</span></span>
       <span class="num">{fmtCompact(noProject.totals.total_tokens)}</span>
-      <span class="num money">{fmtMoney(noProject.totals.cost_usd)}</span>
-      <span class="num subtle share">{fmtPct((noProject.totals.cost_usd / total) * 100, 1)}</span>
+      {#if noProject.totals.unpriced_events === noProject.totals.events}
+        <span class="num money subtle" title={t('overview.unpricedAction')}>—</span>
+        <span class="num subtle share">—</span>
+      {:else}
+        <span class="num money">{fmtMoney(noProject.totals.cost_usd)}</span>
+        <span class="num subtle share">{fmtPct((noProject.totals.cost_usd / total) * 100, 1)}</span>
+      {/if}
       <span class="more-col"></span>
     </div>
   {/if}

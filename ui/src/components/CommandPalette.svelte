@@ -157,9 +157,9 @@
     const claudePlan = claude && app.settings?.plans.anthropic !== 'api'
     const codex = sources.includes('codex')
     for (const [key, part, shown] of [
-      ['limits.resume.title', 'resume', claudePlan],
-      ['limits.handoff.title', 'handoff', claudePlan || codex],
-      ['opener.title', 'opener', claudePlan],
+      ['limits.resume.title', 'resume', claudePlan || !!app.settings?.limit_resume],
+      ['limits.handoff.title', 'handoff', claudePlan || codex || !!app.settings?.limit_handoff || !!app.settings?.codex_handoff],
+      ['opener.title', 'opener', claudePlan || !!app.settings?.window_opener?.enabled],
       ['auto.cache.title', 'cache', claude],
       ['settings.router', 'router', true],
     ] as const) {

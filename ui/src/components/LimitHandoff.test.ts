@@ -38,8 +38,11 @@ const info = (over: Partial<HandoffInfo> = {}): HandoffInfo => ({
 })
 
 let done: (() => void)[] = []
+// both tools read, Claude Code on a plan
+const inUse = { enabled_sources: ['claude_code', 'codex'], plans: { anthropic: 'max5' } }
+
 beforeEach(() => {
-  app.settings = { limit_handoff: true, codex_handoff: true } as unknown as Settings
+  app.settings = { ...inUse, limit_handoff: true, codex_handoff: true } as unknown as Settings
 })
 afterEach(() => {
   done.forEach((d) => d())
@@ -75,7 +78,7 @@ const confirm = (t: HTMLElement) => [...t.querySelectorAll<HTMLButtonElement>('.
 
 describe('the handoff note', () => {
   it('names both hooks, their files and the folders before adding them', async () => {
-    app.settings = { limit_handoff: false, codex_handoff: false } as unknown as Settings
+    app.settings = { ...inUse, limit_handoff: false, codex_handoff: false } as unknown as Settings
     const target = await render(info({ installed: false, codex_installed: false, notes: [] }))
     header(target).click()
     flushSync()
@@ -95,7 +98,7 @@ describe('the handoff note', () => {
   })
 
   it('takes the error away with the question when the user cancels', async () => {
-    app.settings = { limit_handoff: false, codex_handoff: false } as unknown as Settings
+    app.settings = { ...inUse, limit_handoff: false, codex_handoff: false } as unknown as Settings
     const target = await render(info({ installed: false, codex_installed: false, notes: [] }))
     header(target).click()
     flushSync()
@@ -111,7 +114,7 @@ describe('the handoff note', () => {
   })
 
   it('says in words why a hook could not be added', async () => {
-    app.settings = { limit_handoff: false, codex_handoff: false } as unknown as Settings
+    app.settings = { ...inUse, limit_handoff: false, codex_handoff: false } as unknown as Settings
     const target = await render(info({ installed: false, codex_installed: false, notes: [] }))
     header(target).click()
     flushSync()
@@ -130,7 +133,7 @@ describe('the handoff note', () => {
   })
 
   it('keeps what turning it on returned over an older read that comes back later', async () => {
-    app.settings = { limit_handoff: false, codex_handoff: false } as unknown as Settings
+    app.settings = { ...inUse, limit_handoff: false, codex_handoff: false } as unknown as Settings
     const off = info({ installed: false, codex_installed: false, codex_here: false, notes: [] })
     const target = await render(off)
     let late: (i: HandoffInfo) => void = () => {}
@@ -149,7 +152,7 @@ describe('the handoff note', () => {
   })
 
   it('asks only about Claude when Codex is not on this computer', async () => {
-    app.settings = { limit_handoff: false, codex_handoff: false } as unknown as Settings
+    app.settings = { ...inUse, limit_handoff: false, codex_handoff: false } as unknown as Settings
     const target = await render(info({ installed: false, codex_installed: false, codex_here: false, notes: [] }))
     header(target).click()
     flushSync()
@@ -157,8 +160,19 @@ describe('the handoff note', () => {
     expect(target.querySelector('.ask .codex')).toBeNull()
   })
 
+  it('asks only about Codex when Claude Code is not read or is on an API plan', async () => {
+    for (const s of [{ enabled_sources: ['codex'], plans: {} }, { enabled_sources: ['claude_code', 'codex'], plans: { anthropic: 'api' } }]) {
+      app.settings = { ...s, limit_handoff: false, codex_handoff: false } as unknown as Settings
+      const target = await render(info({ installed: false, codex_installed: false, codex_here: true, notes: [] }))
+      header(target).click()
+      flushSync()
+      expect(target.querySelector('.ask .codex')).not.toBeNull()
+      expect(target.querySelector('.ask .claude')).toBeNull()
+    }
+  })
+
   it('turns Codex on by itself after asking about Codex alone, and says when Codex has not run the hook yet', async () => {
-    app.settings = { limit_handoff: true, codex_handoff: false } as unknown as Settings
+    app.settings = { ...inUse, limit_handoff: true, codex_handoff: false } as unknown as Settings
     const target = await render(info({ codex_installed: false, codex_seen: false }))
     expect(target.querySelector('.tools [aria-label="Codex"]')?.getAttribute('aria-checked')).toBe('false')
     button(target, 'Codex').focus()

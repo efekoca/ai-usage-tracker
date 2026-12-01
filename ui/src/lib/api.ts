@@ -95,6 +95,8 @@ export interface PanelUsage {
   sessions: number
   prompt: number
   cache_read: number
+  /** Some requests have no price, so `cost_usd` is a floor. */
+  unpriced?: boolean
 }
 export interface PanelLimit {
   provider: Provider
@@ -211,6 +213,8 @@ export interface DayPoint {
   tokens: number
   cost_usd: number
   events: number
+  /** Requests without a price, which `cost_usd` leaves out. */
+  unpriced_events?: number
   by_tool: Record<string, number>
   cost_by_tool: Record<string, number>
   prompt_tokens: number
@@ -1196,6 +1200,8 @@ export interface Tips {
   requests: number
   cost_usd: number
   tool_calls: number
+  /** The cost findings together, each request counted once (surcharges that multiply are not added twice). */
+  avoidable_usd: number
 }
 
 export interface WindowRecord {

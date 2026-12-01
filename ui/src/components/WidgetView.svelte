@@ -33,7 +33,7 @@
   const showOpencode = $derived(on('opencode') && !!data?.opencode)
   const statKinds = $derived(order.filter((k) => !limitKinds.includes(k) && k !== 'opencode'))
   const limitOrder = $derived(order.filter((k) => limitKinds.includes(k)))
-  const rowKinds = $derived(order.filter((k) => (k === limitOrder[0] && (on('limit_five_hour') || on('limit_seven_day'))) || (k === 'opencode' && showOpencode)))
+  const rowKinds = $derived(order.filter((k) => (k === limitOrder[0] && providers.length > 0 && (on('limit_five_hour') || on('limit_seven_day'))) || (k === 'opencode' && showOpencode)))
 
   const period = $derived(data ? data[ws.primary_period] : null)
   const rankOf = (p: Provider) => {
@@ -276,7 +276,8 @@
 >
   {#if !data}
     <span class="sub">…</span>
-  {:else if providers.length === 0 && !showOpencode}
+  <!-- nothing is read at all; a pick of providers that are no longer read still shows the figures -->
+  {:else if (data.providers ?? []).length === 0 && !showOpencode}
     <span class="sub">{t('widget.noSources')}</span>
   {:else if ws.layout === 'line'}
     {#each order as kind (kind)}

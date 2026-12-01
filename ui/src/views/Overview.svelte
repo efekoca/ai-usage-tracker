@@ -172,10 +172,16 @@
 
 <LiveCaches strip />
 
-{#if !r}
-  <p class="muted">{t('common.loading')}</p>
-{:else if r.totals.events === 0}
-  <EmptyState />
+{#if !r || r.totals.events === 0}
+  <!-- a report that failed leaves the banner's error, not an endless wait -->
+  {#if !r && app.loading}
+    <p class="muted">{t('common.loading')}</p>
+  {:else}
+    {#if r}<div class="empty-period"><EmptyState /></div>{/if}
+    <!-- these read their own 30 days and month, so an empty or unread period does not hide them -->
+    <PlanValue compact />
+    {#if (app.settings?.monthly_budget_usd ?? 0) > 0}<BudgetCard />{/if}
+  {/if}
 {:else}
   <section class="tiles card">
     <StatTile hero label={t('overview.totalTokens')} hint={hasClaude ? t('overview.excludesAux') : ''} value={fmtCompact(r.totals.total_tokens)} current={r.totals.total_tokens} previous={r.previous.total_tokens}>
@@ -255,6 +261,9 @@
 {/if}
 
 <style>
+  .empty-period {
+    margin-bottom: 16px;
+  }
   section,
   .tip-card {
     margin-bottom: 16px;

@@ -292,10 +292,20 @@ pub fn statusline_value(command: &str) -> Value {
     serde_json::json!({ "type": "command", "command": command, "padding": 0 })
 }
 
+/// Ours while it runs our command, as with hooks: a padding or key the user changed keeps it ours.
+fn same_statusline(v: &Value, ours: &Value) -> bool {
+    v.get("command").and_then(Value::as_str).is_some_and(|c| !c.is_empty() && Some(c) == ours.get("command").and_then(Value::as_str))
+}
+
 pub fn install_statusline(st: &mut CaptureState, data_dir: &Path, settings_file: &Path, command: &str, now_ms: i64) -> Result<StatuslineChange, SettingsError> {
     let (mut doc, original) = read_doc(settings_file)?;
     let installed = statusline_value(command);
-    let previous = doc.get("statusLine").cloned().filter(|v| v != &installed);
+    // our own line is never the user's previous one: the record's previous stays
+    let ours = |v: &Value| same_statusline(v, &installed) || st.statusline.as_ref().is_some_and(|c| same_statusline(v, &c.installed));
+    let previous = match doc.get("statusLine") {
+        Some(v) if ours(v) => st.statusline.as_ref().and_then(|c| c.previous.clone()),
+        v => v.cloned(),
+    };
     let backup = backup(settings_file, data_dir, now_ms)?;
     doc.insert("statusLine".into(), installed.clone());
     let change = StatuslineChange { settings_file: settings_file.to_owned(), previous, installed, backup: backup.clone(), installed_at_ms: now_ms };
@@ -305,13 +315,13 @@ pub fn install_statusline(st: &mut CaptureState, data_dir: &Path, settings_file:
 /// Whether Claude Code's settings still run our status line (the user or `/statusline` may have
 /// replaced it since).
 pub fn statusline_in_place(change: &StatuslineChange) -> bool {
-    read_doc(&change.settings_file).is_ok_and(|(doc, _)| doc.get("statusLine") == Some(&change.installed))
+    read_doc(&change.settings_file).is_ok_and(|(doc, _)| doc.get("statusLine").is_some_and(|v| same_statusline(v, &change.installed)))
 }
 
 pub fn revert_statusline(change: &StatuslineChange) -> Result<RevertOutcome, SettingsError> {
     let (mut doc, original) = read_doc(&change.settings_file)?;
     match doc.get("statusLine") {
-        Some(v) if v == &change.installed => {}
+        Some(v) if same_statusline(v, &change.installed) => {}
         Some(_) => return Ok(RevertOutcome::LeftUserValue),
         None => return Ok(RevertOutcome::NothingToDo),
     }
@@ -331,14 +341,12 @@ pub fn revert_statusline(change: &StatuslineChange) -> Result<RevertOutcome, Set
 /// one and the backup. A value the user edited meanwhile is left as is. Returns whether it rewrote.
 pub fn refresh_statusline(st: &mut CaptureState, data_dir: &Path, command: &str) -> Result<bool, SettingsError> {
     let Some(old) = st.statusline.clone() else { return Ok(false) };
-    let wanted = statusline_value(command);
-    if old.installed == wanted {
+    if old.installed.get("command").and_then(Value::as_str) == Some(command) {
         return Ok(false);
     }
     let (mut doc, original) = read_doc(&old.settings_file)?;
-    if doc.get("statusLine") != Some(&old.installed) {
-        return Ok(false);
-    }
+    let Some(mut wanted) = doc.get("statusLine").filter(|v| same_statusline(v, &old.installed)).cloned() else { return Ok(false) };
+    wanted["command"] = Value::from(command);
     doc.insert("statusLine".into(), wanted.clone());
     st.statusline = Some(StatuslineChange { installed: wanted, ..old.clone() });
     // the record goes first, so a revert never meets a value it does not know
@@ -1016,6 +1024,27 @@ mod tests {
         let now = read_state(&data).unwrap().statusline.unwrap();
         assert_eq!((now.previous, now.backup.clone()), (ch.previous.clone(), ch.backup.clone()));
 
+        assert_eq!(uninstall_statusline(&mut st, &data).unwrap(), RevertOutcome::Restored);
+        assert_eq!(read(&file), json!({"statusLine": user_sl}));
+    }
+
+    #[test]
+    fn a_status_line_the_user_tweaked_is_still_ours_and_gives_back_their_own() {
+        let user_sl = json!({"type": "command", "command": "~/.claude/mine.sh"});
+        let (_d, file, data) = setup(Some(&json!({"statusLine": user_sl}).to_string()));
+        let mut st = CaptureState::default();
+        let ch = install_statusline(&mut st, &data, &file, "aiut --statusline", 1).unwrap();
+        let mut doc = read(&file);
+        doc["statusLine"]["padding"] = json!(1);
+        fs::write(&file, doc.to_string()).unwrap();
+        assert!(statusline_in_place(&ch));
+        // turned on again, the record keeps the user's line rather than our tweaked one
+        let again = install_statusline(&mut st, &data, &file, "aiut --statusline", 2).unwrap();
+        assert_eq!(again.previous, Some(user_sl.clone()));
+        doc["statusLine"]["padding"] = json!(2);
+        fs::write(&file, doc.to_string()).unwrap();
+        assert!(refresh_statusline(&mut st, &data, "'/new/aiut' --statusline").unwrap());
+        assert_eq!(read(&file)["statusLine"], json!({"type": "command", "command": "'/new/aiut' --statusline", "padding": 2}));
         assert_eq!(uninstall_statusline(&mut st, &data).unwrap(), RevertOutcome::Restored);
         assert_eq!(read(&file), json!({"statusLine": user_sl}));
     }

@@ -152,7 +152,7 @@ pub fn query(bin: &Path, work_dir: &Path, timeout: Duration, now_ms: i64) -> Res
         let _ = err_tx.send(buf);
     });
     let out = rx.recv_timeout(timeout + Duration::from_secs(5));
-    super::kill_tree(&mut child);
+    super::stop_tree(&mut child, None, super::EXIT_GRACE);
     let out = out.map_err(|_| "agy did not answer in time".to_string())?;
     let errors = err_rx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
     read_output(&String::from_utf8_lossy(&out), &String::from_utf8_lossy(&errors), now_ms)

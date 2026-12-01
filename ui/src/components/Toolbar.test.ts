@@ -24,6 +24,7 @@ beforeEach(() => {
   app.view = 'overview'
   app.today = '2026-11-28'
   app.period = { kind: 'days7' }
+  app.periodPreset = null
   app.filter = {}
   app.accounts = []
   app.settings = { onboarded: false, language: 'en', hide_project_names: false } as unknown as Settings
@@ -55,6 +56,7 @@ async function render() {
 describe('the Toolbar', () => {
   it('starts Custom from a range that moved on while the window was open', async () => {
     app.period = { kind: 'custom', from: '2026-11-16', to: '2026-11-22' }
+    app.periodPreset = 'lastWeek'
     const t = await render()
     // what the store does for "last week" at midnight
     app.today = '2026-11-30'
@@ -81,6 +83,22 @@ describe('the Toolbar', () => {
     flushSync()
     expect(app.period).toEqual({ kind: 'custom', from: '2026-11-16', to: '2026-11-22' })
     expect(t.querySelector('.more-btn')?.textContent?.trim()).toBe('Last week')
+  })
+
+  it('names a typed range by its kind, not by dates that match last week', async () => {
+    app.period = { kind: 'custom', from: '2026-11-16', to: '2026-11-22' }
+    const t = await render()
+    expect(t.querySelector('.more-btn')?.textContent?.trim()).toBe('Custom')
+  })
+
+  it('closes the custom range when the period is set from elsewhere', async () => {
+    app.period = { kind: 'custom', from: '2026-11-10', to: '2026-11-12' }
+    const t = await render()
+    expect(t.querySelector('input[type="date"]')).not.toBeNull()
+    app.period = { kind: 'all' }
+    flushSync()
+    expect(t.querySelector('input[type="date"]')).toBeNull()
+    expect(t.querySelector('.more-btn')?.textContent?.trim()).toBe('All')
   })
 
   it('shows each filter as a removable chip that names its kind, and Clear all, while the filter panel is closed', async () => {

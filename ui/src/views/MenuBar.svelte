@@ -19,8 +19,8 @@
   const mac = $derived(platform === 'macos')
 
   // only what is edited here is saved, so a stale copy never overwrites newer settings
-  let tray = $state<TraySettings>(structuredClone($state.snapshot(app.settings!.tray)) as TraySettings)
-  let modules = $state<PanelModule[]>(structuredClone($state.snapshot(app.settings!.panel.modules)) as PanelModule[])
+  let tray = $state<TraySettings>($state.snapshot(app.settings!.tray) as TraySettings)
+  let modules = $state<PanelModule[]>($state.snapshot(app.settings!.panel.modules) as PanelModule[])
   type Key = keyof TraySettings
   const PANEL = 'panel'
   const pending = new Map<Key | typeof PANEL, number>()
@@ -31,8 +31,8 @@
     const saved = $state.snapshot(s.tray) as TraySettings
     const savedModules = $state.snapshot(s.panel.modules) as PanelModule[]
     untrack(() => {
-      for (const k of Object.keys(saved) as Key[]) if (!pending.has(k)) (tray as Record<Key, unknown>)[k] = structuredClone(saved[k])
-      if (!pending.has(PANEL)) modules = structuredClone(savedModules)
+      for (const k of Object.keys(saved) as Key[]) if (!pending.has(k)) (tray as Record<Key, unknown>)[k] = $state.snapshot(saved[k])
+      if (!pending.has(PANEL)) modules = $state.snapshot(savedModules)
     })
   })
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -251,22 +251,25 @@
       drag.y = ev.clientY
       retarget(drag)
     }
-    const onUp = () => {
+    // a drag the system cancels changes nothing: only a release drops the tile
+    const end = (commit: boolean) => () => {
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
+      window.removeEventListener('pointercancel', onCancel)
       cancelAnimationFrame(raf)
       document.documentElement.classList.remove('dragging-tile')
       if (!drag) return
       // the click that ends a drag must not also select or add
       dragged = true
       setTimeout(() => (dragged = false))
-      drop(drag)
+      if (commit) drop(drag)
       drag = null
     }
+    const onUp = end(true)
+    const onCancel = end(false)
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
+    window.addEventListener('pointercancel', onCancel)
   }
   function drop(d: Drag) {
     if (d.over === 'gallery' && d.from === 'panel') return remove(modules.findIndex((x) => moduleKey(x) === moduleKey(d.m)))

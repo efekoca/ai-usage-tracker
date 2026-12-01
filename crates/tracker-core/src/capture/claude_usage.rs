@@ -245,8 +245,7 @@ pub fn open_window(bin: &Path, work_dir: &Path, config_dir: Option<&Path>, timeo
             }
         }
     })();
-    drop(stdin);
-    super::kill_tree(&mut child);
+    super::stop_tree(&mut child, Some(stdin), super::EXIT_GRACE);
     result
 }
 
@@ -275,8 +274,7 @@ pub fn query(bin: &Path, work_dir: &Path, config_dir: Option<&Path>, timeout: Du
             return parse_response(r.get("response").unwrap_or(&Value::Null), now_ms);
         }
     })();
-    drop(stdin);
-    super::kill_tree(&mut child);
+    super::stop_tree(&mut child, Some(stdin), super::EXIT_GRACE);
     result
 }
 

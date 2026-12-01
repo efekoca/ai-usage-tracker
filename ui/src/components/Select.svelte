@@ -187,8 +187,13 @@
       window.removeEventListener('resize', resize)
     }
   })
+  // typing starts again from the first match, as in the command palette
+  let searched = ''
   $effect(() => {
-    void query
+    if (query !== searched) {
+      searched = query
+      if (query.trim()) active = Math.max(0, shown.findIndex((o) => !o.disabled))
+    }
     if (active >= shown.length) active = Math.max(0, shown.length - 1)
   })
 </script>

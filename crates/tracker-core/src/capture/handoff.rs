@@ -87,16 +87,15 @@ fn rule_path(p: &Path) -> String {
 /// One note per project folder: its name, then a hash of the whole path, so two folders of the
 /// same name keep their own.
 pub fn note_key(cwd: &Path) -> String {
-    let name: String = cwd
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
+    // Windows spells one folder several ways (`C:\Code` and `c:\code`): the key follows the folder
+    let path = crate::store::normalize_project_path(&cwd.to_string_lossy());
+    let name: String = if path.is_empty() { String::new() } else { crate::store::project_name(&path) }
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
         .take(40)
         .collect();
     let name = if name.trim_matches('-').is_empty() { "project".to_owned() } else { name };
-    format!("{name}-{:08x}", fnv1a(cwd.to_string_lossy().as_bytes()) as u32)
+    format!("{name}-{:08x}", fnv1a(path.as_bytes()) as u32)
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -673,6 +672,7 @@ mod tests {
         assert!(a.starts_with("site-") && valid_key(&a));
         assert!(valid_key(&note_key(Path::new("/work/Çok güzel proje!"))));
         assert!(note_key(Path::new("/")).starts_with("project-"));
+        assert_eq!(note_key(Path::new(r"C:\Code\Proj")), note_key(Path::new(r"c:\code\proj\")));
     }
 
     #[test]

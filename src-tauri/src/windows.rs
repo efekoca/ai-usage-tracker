@@ -238,6 +238,15 @@ pub fn ensure_widget(app: &AppHandle, s: &Settings) -> Option<WebviewWindow> {
             }
             let handle = app.clone();
             win.on_window_event(move |e| {
+                // Alt+F4 on the focused widget (Windows, Linux) hides it the way its menu does, so the
+                // setting, the hotkey and the panel's switch still say what is on screen
+                if let tauri::WindowEvent::CloseRequested { api, .. } = e
+                    && !handle.state::<AppState>().quitting.load(Ordering::SeqCst)
+                {
+                    api.prevent_close();
+                    handle_menu(&handle, "w:hide");
+                    return;
+                }
                 if let tauri::WindowEvent::Moved(p) = e {
                     // in points on macOS, where each screen can have a scale of its own
                     #[cfg(target_os = "macos")]
@@ -430,7 +439,15 @@ pub fn popup_widget_menu(app: &AppHandle) {
         let customize = MenuItem::with_id(app, "w:customize", t("Customize widget…", "Widget'ı özelleştir…"), true, None::<&str>)?;
         let op = |v: f64, label: &str| CheckMenuItem::with_id(app, format!("w:opacity:{v}"), label, true, (s.widget.opacity - v).abs() < 0.01, None::<&str>);
         let opacity = Submenu::with_items(app, t("Opacity", "Saydamlık"), true, &[&op(1.0, "100%")?, &op(0.85, "85%")?, &op(0.7, "70%")?, &op(0.55, "55%")?])?;
-        let sz = |v: &str, label: &str| CheckMenuItem::with_id(app, format!("w:size:{v}"), label, true, s.widget.size == v, None::<&str>);
+        // the scale slider in Widget settings changes the scale, not the size: the mark follows the scale
+        let sz = |v: &str, label: &str| {
+            let scale = match v {
+                "s" => 0.85,
+                "l" => 1.25,
+                _ => 1.0,
+            };
+            CheckMenuItem::with_id(app, format!("w:size:{v}"), label, true, (s.widget.scale - scale).abs() < 0.01, None::<&str>)
+        };
         let size = Submenu::with_items(app, t("Size", "Boyut"), true, &[&sz("s", t("Small", "Küçük"))?, &sz("m", t("Medium", "Orta"))?, &sz("l", t("Large", "Büyük"))?])?;
         let pos = |v: &str, label: &str| MenuItem::with_id(app, format!("w:pos:{v}"), label, true, None::<&str>);
         let position = Submenu::with_items(
@@ -464,6 +481,16 @@ pub fn system_is_turkish() -> bool {
     return user_locale().starts_with("tr");
     #[cfg(any(windows, target_os = "macos"))]
     return std::env::var("LANG").map(|l| l.starts_with("tr")).unwrap_or(false) || user_locale().starts_with("tr");
+}
+
+/// Whether English times read "04:00 PM", as the app's pages show them for the same language.
+pub fn hour12() -> bool {
+    hour12_in(&user_locale())
+}
+
+fn hour12_in(locale: &str) -> bool {
+    let tag = locale.split('.').next().unwrap_or_default().replace('_', "-").to_ascii_uppercase();
+    ["EN-US", "EN-CA", "EN-AU", "EN-NZ", "EN-IN", "EN-PH"].iter().any(|t| tag == *t || tag.starts_with(&format!("{t}-")))
 }
 
 /// The first display language, as the panel's `navigator.languages` has it; the regional format
@@ -781,6 +808,8 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                 }
                 let s = state.settings.read().unwrap().clone();
                 if !s.widget.visible || !s.onboarded {
+                    // nothing is kept hidden while the widget is off, so showing it again is not refused
+                    FULLSCREEN_HIDDEN.store(false, Ordering::SeqCst);
                     continue;
                 }
                 // with a Dock icon macOS keeps the widget off full-screen Spaces by itself
@@ -931,6 +960,12 @@ fn fullscreen_app_active(_: &AppHandle) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn english_in_the_us_reads_twelve_hour_times_and_in_britain_does_not() {
+        assert!(super::hour12_in("en-US") && super::hour12_in("en_US.UTF-8") && super::hour12_in("en-AU"));
+        assert!(!super::hour12_in("en-GB") && !super::hour12_in("tr-TR") && !super::hour12_in("") && !super::hour12_in("en"));
+    }
+
 
     #[test]
     fn windows_open_only_the_apps_own_pages() {

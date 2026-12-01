@@ -87,7 +87,9 @@
       clearTimers()
       pinned = false
       hovered = false
-      button?.focus()
+      // the keyboard comes back from inside the note or from nowhere, never from another open menu
+      const at = document.activeElement
+      if (!at || at === document.body || root?.contains(at)) button?.focus()
     }
   }
 </script>

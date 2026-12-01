@@ -634,7 +634,8 @@ function mockTips(p?: Period, f?: Filter) {
     })
   }
 
-  return { tips, requests, cost_usd: costUsd, tool_calls: toolCalls }
+  const avoidable = tips.reduce((sum, x) => sum + ('extra_usd' in x ? x.extra_usd : 0), 0)
+  return { tips, requests, cost_usd: costUsd, tool_calls: toolCalls, avoidable_usd: round2(avoidable) }
 }
 
 function mockHistory() {

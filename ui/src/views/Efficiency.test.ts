@@ -41,7 +41,7 @@ beforeEach(() => {
     by_project: [],
   } as unknown as Report
   mocks.plans.mockResolvedValue({ providers: {}, notes: { en: '', tr: '' } })
-  mocks.tips.mockResolvedValue({ requests: 10, tool_calls: 2, cost_usd: 0.7, tips: [] } satisfies Tips)
+  mocks.tips.mockResolvedValue({ requests: 10, tool_calls: 2, cost_usd: 0.7, tips: [], avoidable_usd: 0 } satisfies Tips)
   mocks.limitHistory.mockResolvedValue({ advice: [], rows: [] })
   mocks.subagentCache.mockResolvedValue({
     main: totals,

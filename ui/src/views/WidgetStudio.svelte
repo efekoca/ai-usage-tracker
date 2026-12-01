@@ -20,7 +20,7 @@
       : (['visible', 'always_on_top', 'lock_position'] as const),
   )
 
-  let ws = $state<WidgetSettings>(structuredClone($state.snapshot(app.settings!.widget)) as WidgetSettings)
+  let ws = $state<WidgetSettings>($state.snapshot(app.settings!.widget) as WidgetSettings)
   let data = $state<WidgetData | null>(null)
   let backdrop: 'light' | 'dark' | 'photo' = $state('photo')
   // a wide widget (single line, large scale) is shrunk to fit the preview instead of being cut off
@@ -132,7 +132,7 @@
   const pending = new Map<Key, number>()
   let edits = 0
   function sync(saved: WidgetSettings) {
-    for (const k of Object.keys(saved) as Key[]) if (!pending.has(k)) (ws as Record<Key, unknown>)[k] = structuredClone(saved[k])
+    for (const k of Object.keys(saved) as Key[]) if (!pending.has(k)) (ws as Record<Key, unknown>)[k] = $state.snapshot(saved[k])
   }
   $effect(() => {
     const saved = app.settings?.widget

@@ -106,8 +106,9 @@ fn save_settings_inner(app: &AppHandle, state: &AppState, make: impl FnOnce(&Set
         return Err(e);
     }
     *state.settings.write().unwrap() = settings.clone();
-    drop(store);
+    // under the store lock, as in `update_settings`, so an older save never writes its options last
     crate::capture::write_statusline_options(&state.data_dir, &settings);
+    drop(store);
 
     if old.enabled_sources != settings.enabled_sources
         || serde_json::to_string(&old.extra_paths).ok() != serde_json::to_string(&settings.extra_paths).ok()
@@ -1284,7 +1285,12 @@ pub async fn get_limit_history(app: AppHandle, days: Option<i64>) -> Res<LimitHi
     let store = state.db();
     let book = state.book.read().unwrap();
     let now = now_ms();
-    let mut history = tracker_core::history::limit_history(&store, now, days.unwrap_or(56).clamp(1, 3660)).map_err(err)?;
+    // "All history" (3650 days or more) reaches back to the first reading, however old
+    let days = match days.unwrap_or(56) {
+        d if d >= 3650 => 36_500,
+        d => d.clamp(1, 3660),
+    };
+    let mut history = tracker_core::history::limit_history(&store, now, days).map_err(err)?;
     history.series.retain(|s| providers.contains(&s.provider));
     tracker_core::history::add_local_usage(&mut history, &store, &book).map_err(err)?;
     let advice_history = tracker_core::history::limit_history(&store, now, tracker_core::history::ADVICE_DAYS).map_err(err)?;

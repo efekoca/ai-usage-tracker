@@ -195,11 +195,13 @@
         <span><i class="sw full"></i>{t('history.legend.full')}</span>
         <span><i class="sw running"></i>{t('history.legend.running')}</span>
       </div>
-      {#if series.length === 0}
-        <p class="muted empty">{t('history.empty')}</p>
+      <!-- the status filter applies to the charts too: no matching window, no empty chart -->
+      {#if rows.length === 0}
+        <p class="muted empty">{t(series.length ? 'history.none' : 'history.empty')}</p>
       {/if}
       {#each series as s (s.provider + (s.account ?? '') + s.limit_id)}
         {@const shownW = s.windows.filter((w) => kept.has(keyOf(s, w)))}
+        {#if shownW.length}
         <div class="chart">
           {#if series.length > 1}<h3 class="brandname"><BrandIcon provider={s.provider} color={markTint(s.provider)} />{nameOf(s)}</h3>{/if}
           <WindowHistory
@@ -210,6 +212,7 @@
             ariaLabel={limitWindow(nameOf(s), win)}
           />
         </div>
+        {/if}
       {/each}
     </section>
     <section class="card">

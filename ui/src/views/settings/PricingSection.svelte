@@ -36,11 +36,21 @@
   let own = $state({ model: '', input: '', output: '', cache_read: '', cache_write_5m: '' })
   let ownError = $state('')
   let query = $state('')
+  let cellError = $state('')
+  // the cell the message is about, so a screen reader hears it there
+  let cellBad = $state('')
   /** The missing-price row opened to type a price in or to pick a model whose price it takes. */
   let open = $state<{ id: string; mode: 'price' | 'alias' } | null>(null)
 
-  async function loadPricing() {
+  /** `keepDraft`: a read that comes back after the user edited the list only updates the status. */
+  async function loadPricing(keepDraft = false) {
     const p = await api.pricing()
+    if (keepDraft && pricingDirty) {
+      priceStatus = p.status
+      return
+    }
+    cellError = ''
+    cellBad = ''
     pricing = p.file
     loaded = JSON.stringify(p.file)
     pricingOrigin = p.origin
@@ -186,24 +196,30 @@
     result = { text, error }
     resultTimer = setTimeout(() => (result = null), error ? 8000 : 4000)
   }
+  /** While a save or a reset runs the list takes no edits, so the file read back after it cannot drop one. */
+  let saving = $state(false)
   async function savePricing() {
-    if (!pricing) return
+    if (!pricing || saving) return
+    saving = true
     const failed = await guard(async () => {
       const file = $state.snapshot(pricing) as PricingFile
       await api.savePricing({ ...file, models: editedModels(file.models, $state.snapshot(priceBase)) })
       await loadPricing()
       await refresh()
     })
+    saving = false
     show(failed || t('settings.data.done'), !!failed)
   }
   // own prices, changed prices and matches all go, so it asks first
   async function resetPricing() {
-    if (!(await ask(t('settings.pricing.resetConfirm'), { title: t('settings.pricing.reset'), kind: 'warning' }))) return
+    if (saving || !(await ask(t('settings.pricing.resetConfirm'), { title: t('settings.pricing.reset'), kind: 'warning' }))) return
+    saving = true
     const failed = await guard(async () => {
       await api.resetPricing()
       await loadPricing()
       await refresh()
     })
+    saving = false
     show(failed || t('settings.data.done'), !!failed)
   }
   async function checkPrices() {
@@ -217,8 +233,7 @@
       // the status line below gives the reason
     } finally {
       checkingPrices = false
-      if (!pricingDirty) await loadPricing()
-      else priceStatus = (await api.pricing()).status
+      await loadPricing(true)
     }
   }
 </script>
@@ -226,7 +241,7 @@
 {#if loadFailed}
   <div class="banner failed error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: loadFailed })}</div>
 {:else if pricing}
-  <section class="card group" id="settings-pricing">
+  <section class="card group" id="settings-pricing" aria-busy={saving}>
     <div class="head">
       <h2>{t('settings.pricing')}</h2>
       <span class="spacer"></span>
@@ -281,7 +296,7 @@
       {/if}
       <input class="field search" type="search" placeholder={t('settings.pricing.search')} aria-label={t('settings.pricing.search')} bind:value={query} />
     </div>
-    <div class="box table-wrap">
+    <div class="box table-wrap" inert={saving}>
       <table class="prices">
         <thead>
           <!-- the three cache prices sit under one heading, so each column's own heading fits on one line -->
@@ -316,14 +331,21 @@
                     class:edited={cellChanged(m, k)}
                     inputmode="decimal"
                     aria-label="{m.id}: {priceLabel[k]}"
+                    aria-invalid={cellBad === `${m.id}:${k}` || undefined}
+                    aria-describedby={cellBad === `${m.id}:${k}` ? 'price-cell-error' : undefined}
                     value={fmtInput(m[k])}
                     onchange={(e) => {
                       const raw = e.currentTarget.value
                       const v = num(raw)
                       if (v === null && (raw.trim() !== '' || k === 'input' || k === 'output')) {
+                        // the cell goes back to its price, and the line under the list says why
                         e.currentTarget.value = fmtInput(m[k])
+                        cellError = t('settings.pricing.cellInvalid', { model: m.id, field: priceLabel[k] })
+                        cellBad = `${m.id}:${k}`
                         return
                       }
+                      cellError = ''
+                      cellBad = ''
                       m[k] = v as number
                     }}
                   />
@@ -342,6 +364,7 @@
       </table>
       {#if !listed.length}<p class="empty">{t('settings.pricing.noMatch')}</p>{/if}
     </div>
+    {#if cellError}<p class="bad small cell-error" id="price-cell-error" role="alert">{cellError}</p>{/if}
     <p class="note">{t('settings.pricing.editHint')}</p>
 
     {#if offList.length || Object.keys(pricing.user_aliases ?? {}).length}
@@ -349,7 +372,7 @@
         <h3 bind:this={offHead} tabindex="-1">{t('settings.pricing.offList')}</h3>
         {#if noPrice}<span class="count bad">{t('settings.pricing.noPriceN', { n: fmtInt(noPrice) })}</span>{/if}
       </div>
-      <div class="box">
+      <div class="box" inert={saving}>
         {#each offList as { id, catalog } (id)}
           {@const here = open?.id === id}
           <div class="miss" class:open={here}>
@@ -420,8 +443,8 @@
       {#if result}<span class="bar-note" class:bad={result.error} role={result.error ? undefined : 'status'}>{result.text}</span>
       {:else if pricingDirty}<span class="bar-note">{t('settings.pricing.unsaved')}</span>{/if}
       <span class="spacer"></span>
-      <button type="button" class="txt" onclick={resetPricing} disabled={pricingOrigin !== 'user' && !pricingDirty}>{t('settings.pricing.reset')}</button>
-      <button type="button" class="btn primary" onclick={savePricing} disabled={!pricingDirty}>{t('settings.pricing.save')}</button>
+      <button type="button" class="txt" onclick={resetPricing} disabled={saving || (pricingOrigin !== 'user' && !pricingDirty)}>{t('settings.pricing.reset')}</button>
+      <button type="button" class="btn primary" onclick={savePricing} disabled={saving || !pricingDirty}>{t('settings.pricing.save')}</button>
     </div>
   </section>
 {:else}
@@ -795,7 +818,11 @@
     font-size: 12.5px;
     color: var(--ink-2);
   }
-  .bar-note.bad {
+  .bar-note.bad,
+  .cell-error {
     color: var(--bad-ink);
+  }
+  .cell-error {
+    margin: 8px 0 0;
   }
 </style>

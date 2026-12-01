@@ -41,27 +41,33 @@
 
   // the user's own Codex hooks that moved up when ours went: Codex asks about them again
   let moved = $state(0)
+  // each tool on its own: Claude failing to turn off does not keep Codex on
   async function apply(change: Partial<Record<HandoffAgent, boolean>>) {
     busy = true
     error = ''
     moved = 0
-    try {
-      if (change.claude !== undefined) {
+    const failures: string[] = []
+    if (change.claude !== undefined) {
+      try {
         took(await api.setLimitHandoff(change.claude))
         if (app.settings) app.settings.limit_handoff = change.claude
+      } catch (e) {
+        failures.push(String(e))
       }
-      if (change.codex !== undefined) {
+    }
+    if (change.codex !== undefined) {
+      try {
         const changed = await api.setCodexHandoff(change.codex)
         took(changed)
         moved = changed.codex_moved
         if (app.settings) app.settings.codex_handoff = change.codex
+      } catch (e) {
+        failures.push(String(e))
       }
-      asking = []
-    } catch (e) {
-      error = String(e)
-    } finally {
-      busy = false
     }
+    if (failures.length) error = failures.join(' ')
+    else asking = []
+    busy = false
   }
   // the hooks and the write rule are added only once the user agrees
   // the switch the question came from gets the keyboard back
@@ -73,7 +79,17 @@
       asking = tools
     } else apply(Object.fromEntries(tools.map((tool) => [tool, true])))
   }
-  const toggleAll = (v: boolean) => (v ? ask(info?.codex_here ? ['claude', 'codex'] : ['claude']) : apply({ claude: false, codex: false }))
+  // the main switch turns on only the tools that are read here: Claude Code on a plan, and Codex when it is installed
+  const claudeFits = $derived(!!app.settings?.enabled_sources.includes('claude_code') && app.settings?.plans.anthropic !== 'api')
+  const codexFits = $derived(!!app.settings?.enabled_sources.includes('codex') && !!info?.codex_here)
+  // nothing here can be turned on: the switch says why instead of doing nothing
+  const noTool = $derived(!!info && !on && !claudeFits && !codexFits)
+  function toggleAll(v: boolean) {
+    // off: only the tools that are on, so a tool that never was cannot fail the rest
+    if (!v) return apply({ ...(app.settings?.limit_handoff || info?.installed ? { claude: false } : {}), ...(app.settings?.codex_handoff || info?.codex_installed ? { codex: false } : {}) })
+    const tools: HandoffAgent[] = [...(claudeFits ? (['claude'] as const) : []), ...(codexFits ? (['codex'] as const) : [])]
+    if (tools.length) ask(tools)
+  }
   const toggleTool = (tool: HandoffAgent, v: boolean) => (v ? ask([tool]) : apply({ [tool]: false }))
 
   async function run(id: string, job: (id: string) => Promise<void>) {
@@ -122,7 +138,7 @@
 {/snippet}
 
 {#if info}
-  <AutoCard id="automations-handoff" title={t('limits.handoff.title')} help={t('limits.handoff.help')} {tag} {on} disabled={busy} onchange={toggleAll} {icon} {about} attention={asking.length > 0 || !!error || moved > 0 || (claudeOn && !!info.hooks_off) || (on && info.notes.length > 0)}>
+  <AutoCard id="automations-handoff" title={t('limits.handoff.title')} help={t('limits.handoff.help')} {tag} {on} disabled={busy || noTool} onchange={toggleAll} {icon} {about} attention={noTool || asking.length > 0 || !!error || moved > 0 || (claudeOn && !!info.hooks_off) || (on && info.notes.length > 0)}>
     {#if asking.length}
       {@const both = asking.includes('claude') && asking.includes('codex')}
       <ConsentPanel
@@ -161,20 +177,26 @@
     {:else if error}
       <p class="error small" role="alert">{t('common.error', { e: hookError(error) })}</p>
     {/if}
+    {#if noTool}<p class="subtle small">{t('limits.handoff.noTool')}</p>{/if}
     {#if moved}<p class="moved subtle small" role="status">{t('limits.handoff.codexMoved', { n: moved })}</p>{/if}
     {#if claudeOn}<HooksOff setting={info.hooks_off} />{/if}
     {#if on}
       <div class="inset tools" role="group" aria-label={t('limits.handoff.tools')}>
         <!-- the switch says on or off itself; a word is added only when Codex needs something -->
-        <div class="row tool">
-          <span class="tool-name"><BrandIcon provider="anthropic" size={14} color={markTint('anthropic')} />Claude Code</span>
-          <Toggle small checked={claudeOn} disabled={busy} label="Claude Code" onchange={(v) => toggleTool('claude', v)} />
-        </div>
+        <!-- a tool that is not read here shows only while it is on, so it can be turned off -->
+        {#if claudeFits || claudeOn}
+          <div class="row tool">
+            <span class="tool-name"><BrandIcon provider="anthropic" size={14} color={markTint('anthropic')} />Claude Code</span>
+            <Toggle small checked={claudeOn} disabled={busy} label="Claude Code" onchange={(v) => toggleTool('claude', v)} />
+          </div>
+        {/if}
+        {#if !!app.settings?.enabled_sources.includes('codex') || codexOn}
         <div class="row tool">
           <span class="tool-name"><BrandIcon provider="openai" size={14} color={markTint('openai')} />Codex</span>
           {#if codexState === 'waiting' || codexState === 'missing'}<span class="tool-note">{t(`limits.handoff.tool.${codexState}`)}</span>{/if}
           <Toggle small checked={codexOn} disabled={busy || !info.codex_here} label="Codex" onchange={(v) => toggleTool('codex', v)} />
         </div>
+        {/if}
       </div>
       <div class="inset">
         {#each info.notes as n (n.id)}
