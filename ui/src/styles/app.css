@@ -442,3 +442,38 @@ h3:has(> .explain) {
 .trail {
   margin-left: 0.5em;
 }
+
+/* a details fold that opens like the app's other folds, with its own arrow instead of the browser's triangle */
+summary.fold {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  margin: 0 -8px;
+  border-radius: 8px;
+  list-style: none;
+  cursor: default;
+  transition: background var(--dur) var(--ease);
+}
+summary.fold::-webkit-details-marker {
+  display: none;
+}
+summary.fold:hover {
+  background: var(--surface-hover);
+}
+.fold-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.fold-chev {
+  display: inline-flex;
+  color: var(--ink-3);
+  transform: rotate(90deg);
+  transition: transform var(--dur) var(--ease);
+}
+details[open] > summary.fold .fold-chev {
+  transform: rotate(-90deg);
+}

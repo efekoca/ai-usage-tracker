@@ -67,7 +67,7 @@ describe('the Onboarding page', () => {
     ])
     expect(t.querySelector('h1')?.textContent).toBe('Choose the tools to track')
     expect(t.querySelector('details.others')?.hasAttribute('open')).toBe(false)
-    expect(t.querySelector('details.others summary')?.textContent).toBe('Other tools (2)')
+    expect(t.querySelector('details.others .fold-title')?.textContent).toBe('Other tools (2)')
 
     const start = t.querySelector<HTMLButtonElement>('footer button.primary')!
     expect(start.textContent?.trim()).toBe('Start tracking (2 tools)')
