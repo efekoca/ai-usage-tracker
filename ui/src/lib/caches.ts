@@ -30,7 +30,9 @@ export const cacheName = (c: Pick<LiveCache, 'project' | 'title'>) => c.title ||
 /** A long name cut to `max` characters, so what follows it on the line stays in sight. */
 export function clip(name: string, max: number): string {
   const chars = [...name]
-  return chars.length <= max ? name : `${chars.slice(0, max - 1).join('').replace(/[\s\-_.]+$/, '')}…`
+  if (chars.length <= max) return name
+  const head = chars.slice(0, max - 1).join('')
+  return `${head.replace(/[\s\-_.]+$/, '') || head}…`
 }
 
 /** The project, shown beside a conversation named by its own title. */

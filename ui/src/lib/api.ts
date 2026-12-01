@@ -474,6 +474,8 @@ export interface Route {
   /** Its week started again since its last reading. */
   renewed: boolean
   observed_ms: number | null
+  /** It made requests after its reading, so it may hold less room than read. */
+  behind: boolean
 }
 
 export interface Threshold {

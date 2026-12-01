@@ -61,7 +61,7 @@
     const up = below < 220 && above > below
     const width = Math.max(r.width, minWidth, 180)
     pos = {
-      left: Math.min(r.left, window.innerWidth - width - 8),
+      left: Math.max(8, Math.min(r.left, window.innerWidth - width - 8)),
       top: up ? r.top - 4 : r.bottom + 4,
       width,
       maxHeight: Math.max(140, Math.min(320, up ? above : below)),
@@ -93,14 +93,20 @@
   function choose(o: SelectOption | undefined) {
     if (!o || o.disabled) return
     if (o.value !== value) {
-      value = o.value
-      onchange?.(o.value)
+      // with a handler the owner's value decides, so a pick it refuses or a failed save never shows as chosen
+      if (onchange) onchange(o.value)
+      else value = o.value
     }
     hide()
   }
   async function scrollActive() {
     await tick()
     list?.querySelector<HTMLElement>(`#${uid}-o${active}`)?.scrollIntoView({ block: 'nearest' })
+  }
+  /** The first option from `i` on in the direction of `step` that can be picked. */
+  function usable(i: number, step: number) {
+    for (; i >= 0 && i < shown.length; i += step) if (!shown[i].disabled) return i
+    return active
   }
   function move(step: number) {
     if (!shown.length) return
@@ -116,6 +122,8 @@
   let typed = ''
   let typedAt = 0
   function onListKey(e: KeyboardEvent) {
+    // keys that finish an IME composition belong to the input method
+    if (e.isComposing) return
     switch (e.key) {
       case 'ArrowDown':
         e.preventDefault()
@@ -128,13 +136,13 @@
       case 'Home':
         if (withSearch && e.target === search) return
         e.preventDefault()
-        active = 0
+        active = usable(0, 1)
         scrollActive()
         break
       case 'End':
         if (withSearch && e.target === search) return
         e.preventDefault()
-        active = shown.length - 1
+        active = usable(shown.length - 1, -1)
         scrollActive()
         break
       case 'Enter':
@@ -154,7 +162,7 @@
           const now = Date.now()
           typed = now - typedAt > 700 ? e.key : typed + e.key
           typedAt = now
-          const i = shown.findIndex((o) => searchKey(o.label).startsWith(searchKey(typed)))
+          const i = shown.findIndex((o) => !o.disabled && searchKey(o.label).startsWith(searchKey(typed)))
           if (i >= 0) {
             active = i
             scrollActive()
@@ -178,12 +186,19 @@
       if (!document.getElementById(`${uid}-pop`)?.contains(e.target as Node)) hide(false)
     }
     const resize = () => hide(false)
+    // the keyboard going elsewhere (a dialog that opens over the page) takes the list away with it
+    const focusAway = (e: FocusEvent) => {
+      const el = e.target as Node
+      if (!trigger?.contains(el) && !document.getElementById(`${uid}-pop`)?.contains(el)) hide(false)
+    }
     document.addEventListener('pointerdown', outside, true)
     document.addEventListener('scroll', away, true)
+    document.addEventListener('focusin', focusAway)
     window.addEventListener('resize', resize)
     return () => {
       document.removeEventListener('pointerdown', outside, true)
       document.removeEventListener('scroll', away, true)
+      document.removeEventListener('focusin', focusAway)
       window.removeEventListener('resize', resize)
     }
   })
@@ -235,6 +250,9 @@
           bind:value={query}
           type="text"
           placeholder={t('common.search')}
+          role="combobox"
+          aria-expanded="true"
+          aria-autocomplete="list"
           aria-label={t('common.search')}
           aria-controls="{uid}-list"
           aria-activedescendant={shown.length ? `${uid}-o${active}` : undefined}
@@ -264,7 +282,7 @@
           class:active={i === active}
           class:selected={o.value === value}
           class:disabled={o.disabled}
-          onpointerenter={() => (active = i)}
+          onpointerenter={() => !o.disabled && (active = i)}
           onpointerdown={(e) => e.preventDefault()}
           onclick={() => choose(o)}
         >
@@ -340,7 +358,8 @@
     position: fixed;
     width: max-content;
     max-width: min(420px, calc(100vw - 16px));
-    z-index: 100;
+    /* above the page's own menus, below the dialogs */
+    z-index: 40;
     display: flex;
     flex-direction: column;
     background: var(--surface);
@@ -418,7 +437,7 @@
     flex: none;
     display: grid;
     place-items: center;
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .txt {
     display: flex;

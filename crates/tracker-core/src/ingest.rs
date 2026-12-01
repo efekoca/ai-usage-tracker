@@ -84,7 +84,7 @@ pub fn ingest(store: &mut Store, files: &[DiscoveredFile], mut on_progress: impl
 }
 
 /// A record dated further ahead than this is damaged, not from a clock that ran fast.
-const HOLD_AHEAD_MS: i64 = 30 * 86_400_000;
+pub(crate) const HOLD_AHEAD_MS: i64 = 30 * 86_400_000;
 
 fn size_and_mtime(path: &std::path::Path) -> std::io::Result<(u64, i64)> {
     let meta = std::fs::metadata(path)?;

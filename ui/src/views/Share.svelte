@@ -9,8 +9,12 @@
 
 <header class="bar">
   <h1>{t('nav.share')}</h1>
+</header>
+<!-- the tabs sit under the title, as on the pages with a period bar -->
+<div class="tabs">
   <Segmented
     tabs
+    id="share"
     label={t('nav.share')}
     bind:value={app.shareTab}
     options={[
@@ -19,9 +23,9 @@
       { value: 'export', label: t('share.tab.export') },
     ]}
   />
-</header>
+</div>
 
-<div role="tabpanel">
+<div role="tabpanel" id="share-panel" aria-labelledby="share-tab-{app.shareTab}">
   {#if app.shareTab === 'pdf'}
     <ReportCard />
   {:else if app.shareTab === 'export'}
@@ -38,6 +42,9 @@
     justify-content: space-between;
     gap: 12px;
     flex-wrap: wrap;
-    padding: 16px 0 14px;
+    padding: 12px 0 16px;
+  }
+  .tabs {
+    margin-bottom: 16px;
   }
 </style>

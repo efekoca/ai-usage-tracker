@@ -59,7 +59,7 @@
       <div class="tiles">
         <StatTile label={t('subcache.subHit')} hint={t('cache.hitRate.help')} value={pct(subHit)} current={subHit} previous={shareHit(data.previous_subagents)} points />
         <StatTile label={t('subcache.mainHit')} hint={t('cache.hitRate.help')} value={pct(mainHit)} current={mainHit} previous={shareHit(data.previous_main)} points />
-        <StatTile label={t('subcache.writeShare')} hint={t('subcache.writeShare.help')} value={priced(data.subagents) ? pct(writeShare) : '—'}>
+        <StatTile label={t('subcache.writeShare')} hint={t('subcache.writeShare.help')} value={priced(data.subagents) && (data.main.events === 0 || priced(data.main)) ? pct(writeShare) : '—'}>
           {#if priced(data.subagents)}<span class="subtle">{fmtMoney(data.subagents.cost.cache_write)}</span>{/if}
         </StatTile>
         <StatTile label={t('subcache.runs')} value={fmtInt(data.runs)}>

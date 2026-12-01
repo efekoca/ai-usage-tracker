@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { app, back, goBack, init, navLabel, navigate, type View } from './lib/store.svelte'
+  import { app, back, goBack, init, navLabel, navigate, type Trip, type View } from './lib/store.svelte'
   import { refresh as consent } from './lib/refresh.svelte'
   import { t } from './lib/i18n.svelte'
   import Icon from './components/Icon.svelte'
@@ -70,14 +70,36 @@
   const update = $derived(app.update?.available && app.update.available.version !== updateDismissed ? app.update.available : null)
   // a message of its own: a data reload clears the shared error, and this one stays until it is read
   let updateFailed = $state('')
+  // one question at a time; a dialog that fails says so like an install that fails
+  let askingUpdate = $state(false)
   async function installUpdate(v: string) {
-    if (!(await ask(t('settings.updates.confirm', { v }), { title: t('settings.updates'), kind: 'info' }))) return
+    if (askingUpdate) return
+    askingUpdate = true
     updateFailed = ''
     try {
-      await api.installUpdate()
+      if (await ask(t('settings.updates.confirm', { v }), { title: t('settings.updates'), kind: 'info' })) await api.installUpdate()
     } catch (e) {
       updateFailed = String(e) === 'update_install_manual' ? t('settings.updates.manual') : t('common.error', { e: String(e) })
+    } finally {
+      askingUpdate = false
     }
+  }
+
+  const SETTINGS_TABS: Record<string, string> = { general: 'settings.general', appearance: 'settings.appearance', notify: 'settings.notify.title', pricing: 'settings.pricing', data: 'settings.data', about: 'settings.about' }
+  function tabLabel(view: View, tab: string): string {
+    if (view === 'settings') return t(SETTINGS_TABS[tab] ?? 'nav.settings')
+    if (view === 'widget') return t(tab === 'menubar' ? (app.info?.platform === 'macos' ? 'nav.menubar' : 'nav.taskbar') : 'nav.widget')
+    return t(`${view}.tab.${tab}`)
+  }
+  // a way back to another tab of the page that is open names the tab
+  const backTo = (trip: Trip) => (trip.view === app.view && trip.tab ? t('nav.backTab', { tab: tabLabel(trip.view, trip.tab) }) : t('nav.back', { page: navLabel(trip.view) }))
+  const lastTrip = $derived(back.trail.at(-1))
+
+  // the page that is open stays on its tab when its sidebar item is pressed again
+  function openPage(view: View) {
+    if (view !== app.view) return navigate(view)
+    back.trail = []
+    page?.scrollTo({ top: 0 })
   }
 
   function navKey(e: KeyboardEvent) {
@@ -126,7 +148,7 @@
                 aria-current={app.view === item.id ? 'page' : undefined}
                 tabindex={app.view === item.id ? 0 : -1}
                 title={navLabel(item.id)}
-                onclick={() => navigate(item.id)}
+                onclick={() => openPage(item.id)}
                 onkeydown={navKey}
               >
                 <Icon name={item.icon} size={17} />
@@ -146,7 +168,7 @@
       <!-- stays until the update is installed, unlike the banner, and on every page -->
       {#if app.update?.available}
         {@const v = app.update.available.version}
-        <button class="update-pill" disabled={app.update.installing} title={t('update.sidebar.title', { v })} onclick={() => installUpdate(v)}>
+        <button class="update-pill" disabled={app.update.installing || askingUpdate} title={t('update.sidebar.title', { v })} onclick={() => installUpdate(v)}>
           <span class="mark"><Icon name="download" size={16} /><i class="dot" aria-hidden="true"></i></span>
           <span class="label">
             <b>{app.update.installing ? t('update.sidebar.installing') : t('update.sidebar')}</b>
@@ -156,9 +178,9 @@
       {/if}
     </nav>
     <main class="content">
-      {#if back.view && back.view !== app.view}
+      {#if lastTrip}
         <div class="back">
-          <button onclick={goBack}><Icon name="chevron" size={12} />{t('nav.back', { page: navLabel(back.view) })}</button>
+          <button onclick={goBack}><Icon name="chevron" size={12} />{backTo(lastTrip)}</button>
         </div>
       {/if}
       {#if showToolbar}
@@ -178,7 +200,7 @@
           <div class="banner update" role="status">
             <span class="icon-text"><Icon name="download" size={16} /><span>{t('update.banner', { v: update.version })}</span></span>
             <button class="btn ghost small" onclick={() => navigate('settings:updates', { from: true })}>{t('update.banner.details')}</button>
-            <button class="btn primary small" disabled={app.update?.installing} onclick={() => installUpdate(update.version)}>{t('update.banner.install')}</button>
+            <button class="btn primary small" disabled={app.update?.installing || askingUpdate} onclick={() => installUpdate(update.version)}>{t('update.banner.install')}</button>
             <button class="btn ghost small" aria-label={t('common.close')} onclick={() => (updateDismissed = update.version)}><Icon name="close" size={14} /></button>
           </div>
         {/if}

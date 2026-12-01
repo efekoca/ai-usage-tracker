@@ -18,37 +18,41 @@
     api.cliCommand().then((command) => (cli = { command }), (e) => (cli = { error: String(e) }))
   })
 
-  async function doBackup() {
-    const path = await saveAs(`ai-usage-tracker-${localDate()}.db`, 'SQLite', 'db')
-    if (!path) return
-    await guard(async () => {
+  // one dialog at a time: a second click while one is open asks nothing, and a dialog that fails says so
+  let busy = $state(false)
+  async function once(fn: () => Promise<void>) {
+    if (busy) return
+    busy = true
+    await guard(fn)
+    busy = false
+  }
+  const doBackup = () =>
+    once(async () => {
+      const path = await saveAs(`ai-usage-tracker-${localDate()}.db`, 'SQLite', 'db')
+      if (!path) return
       await api.backup(path)
       flash(t('settings.data.done'))
     })
-  }
-  async function doImport() {
-    const path = await open({ multiple: false, filters: [{ name: 'SQLite', extensions: ['db', 'sqlite'] }] })
-    if (typeof path !== 'string') return
-    await guard(async () => {
+  const doImport = () =>
+    once(async () => {
+      const path = await open({ multiple: false, filters: [{ name: 'SQLite', extensions: ['db', 'sqlite'] }] })
+      if (typeof path !== 'string') return
       const r = await api.importDb(path)
       const added = r.events + r.limits
       flash(added ? t('settings.data.imported', { n: fmtInt(added) }) : t('settings.data.importedNone'))
     })
-  }
-  async function doWipe() {
-    const ok = await ask(t('settings.data.wipe.confirm'), { title: t('settings.data.wipe'), kind: 'warning' })
-    if (ok)
-      await guard(async () => {
-        app.wipeLeft = await api.wipe()
-      })
-  }
+  const doWipe = () =>
+    once(async () => {
+      if (!(await ask(t('settings.data.wipe.confirm'), { title: t('settings.data.wipe'), kind: 'warning' }))) return
+      app.wipeLeft = await api.wipe()
+    })
 </script>
 
 <section class="card group" id="settings-privacy">
   <h2>{t('settings.privacy')}</h2>
   <div class="item">
     <span>{t('settings.hideProjects')}</span>
-    <Toggle checked={s.hide_project_names} label={t('settings.hideProjects')} onchange={(v) => saveSettings({ hide_project_names: v }).then(refresh)} />
+    <Toggle checked={s.hide_project_names} label={t('settings.hideProjects')} onchange={(v) => guard(() => saveSettings({ hide_project_names: v }).then(refresh))} />
   </div>
   <p class="subtle small prose">{t('settings.privacy.text', { dir: app.info?.data_dir ?? '' })}</p>
   <div class="item">
@@ -60,15 +64,15 @@
   <h2>{t('settings.data.section')}</h2>
   <div class="item">
     <div><span>{t('settings.data.backupLabel')}</span><div class="subtle small">{t('settings.data.backup.help')}</div></div>
-    <button class="btn" onclick={doBackup}><Icon name="download" size={15} />{t('settings.data.backup')}</button>
+    <button class="btn" disabled={busy} onclick={doBackup}><Icon name="download" size={15} />{t('settings.data.backup')}</button>
   </div>
   <div class="item">
     <div><span>{t('settings.data.importLabel')}</span><div class="subtle small">{t('settings.data.import.help')}</div></div>
-    <button class="btn" onclick={doImport}><Icon name="upload" size={15} />{t('settings.data.import')}</button>
+    <button class="btn" disabled={busy} onclick={doImport}><Icon name="upload" size={15} />{t('settings.data.import')}</button>
   </div>
   <div class="item">
     <div><span>{t('settings.data.folderLabel')}</span><div class="subtle small path">{app.info?.data_dir}</div></div>
-    <button class="btn" onclick={() => api.openDataFolder()}><Icon name="folder" size={15} />{t('settings.data.openFolder')}</button>
+    <button class="btn" onclick={() => guard(() => api.openDataFolder())}><Icon name="folder" size={15} />{t('settings.data.openFolder')}</button>
   </div>
   <div class="item">
     <div class="cli">
@@ -79,7 +83,7 @@
   </div>
   <div class="item">
     <div><span class="danger-text">{t('settings.data.wipeLabel')}</span><div class="subtle small">{t('settings.data.wipe.help')}</div></div>
-    <button class="btn danger" onclick={doWipe}><Icon name="trash" size={15} />{t('settings.data.wipe')}</button>
+    <button class="btn danger" disabled={busy} onclick={doWipe}><Icon name="trash" size={15} />{t('settings.data.wipe')}</button>
   </div>
 </section>
 

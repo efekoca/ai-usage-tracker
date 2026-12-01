@@ -11,6 +11,7 @@
 <header class="bar">
   <Segmented
     tabs
+    id="efficiency"
     label={t('nav.efficiency')}
     bind:value={app.efficiencyTab}
     options={[
@@ -22,7 +23,7 @@
   />
 </header>
 
-<div role="tabpanel">
+<div role="tabpanel" id="efficiency-panel" aria-labelledby="efficiency-tab-{app.efficiencyTab}">
   {#if app.efficiencyTab === 'tips'}
     <Tips />
   {:else if app.efficiencyTab === 'cache'}

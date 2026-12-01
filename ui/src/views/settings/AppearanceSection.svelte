@@ -11,6 +11,9 @@
 
   const s = $derived(app.settings!)
   const barKey = $derived(app.info?.platform === 'macos' ? 'settings.cacheTimer.menubar' : 'settings.cacheTimer.taskbar')
+  // Windows shows no text beside a tray icon, only its tooltip
+  const barHelp = $derived(app.info?.platform === 'windows' ? 'settings.cacheTimer.taskbar.help' : 'settings.cacheTimer.menubar.help')
+  const tinted = $derived(providersOf(s.enabled_sources))
   const TOOL_SWATCHES: Swatch[] = [['#d97757', 'orange'], ['#10a37f', 'green'], ['#4285f4', 'blue'], ['#8b5cf6', 'purple'], ['#e87ba4', 'pink'], ['#52514e', 'gray']]
 
   function setTint(p: Provider, color: string) {
@@ -42,10 +45,12 @@
 
 <section class="card group" id="settings-appearance">
   <h2>{t('settings.appearance')}</h2>
+  <!-- OpenCode alone has no limits of its own to color -->
+  {#if tinted.length}
   <div class="item">
     <div><span>{t('settings.toolColors')}</span><div class="subtle small">{t('settings.toolColors.help')}</div></div>
     <div class="tints">
-      {#each providersOf(s.enabled_sources) as p (p)}
+      {#each tinted as p (p)}
         <div class="tint">
           <span class="brandname tname"><BrandIcon provider={p} color={s.tint_icons ? s.provider_colors?.[p] || null : null} />{t(`provider.${p}`)}</span>
           <ColorPick value={s.provider_colors?.[p] ?? ''} label={t(`provider.${p}`)} defaultLabel={t('settings.toolColors.accent')} customLabel={t('ws.accent.custom')} swatches={TOOL_SWATCHES} onchange={(v) => setTint(p, v)} />
@@ -53,6 +58,7 @@
       {/each}
     </div>
   </div>
+  {/if}
   <div class="item">
     <div><span>{t('settings.showIcons')}</span><div class="subtle small">{t('settings.showIcons.help')}</div></div>
     <Toggle checked={s.show_icons} label={t('settings.showIcons')} onchange={(v) => saveSettings({ show_icons: v })} />
@@ -84,7 +90,7 @@
         </div>
         <div class="choice">
           <span class="glyph"><Icon name="menubar" size={16} /></span>
-          <span class="label">{t(barKey)}<span class="subtle small">{t('settings.cacheTimer.menubar.help')}</span></span>
+          <span class="label">{t(barKey)}<span class="subtle small">{t(barHelp)}</span></span>
           <Toggle small checked={s.cache_menubar} label="{t('settings.cacheTimer')}: {t(barKey)}" onchange={(v) => saveSettings({ cache_menubar: v })} />
         </div>
         <div class="choice">

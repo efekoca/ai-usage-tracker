@@ -48,7 +48,7 @@ fn own_session(path: &Path) -> Option<String> {
 }
 
 /// `C:\Users\me\app` → `C--Users-me-app` (Claude Code's project folder naming).
-fn encode_dir(p: &str) -> String {
+pub fn encode_dir(p: &str) -> String {
     p.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
@@ -98,8 +98,9 @@ pub fn conversation_title(path: &Path) -> Option<Option<String>> {
 }
 
 fn tidy_title(s: &str) -> String {
-    let one_line = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let clean: String = one_line.chars().filter(|c| !c.is_control()).collect();
+    // control characters go before the spaces are joined, so none leaves a double space behind
+    let printable: String = s.chars().filter(|c| !c.is_control() || c.is_whitespace()).collect();
+    let clean = printable.split_whitespace().collect::<Vec<_>>().join(" ");
     if clean.chars().count() <= TITLE_MAX {
         return clean;
     }
@@ -518,6 +519,8 @@ mod tests {
         assert_eq!(name().as_deref(), Some("Fix the login"));
         write(&[given("Release notes"), made("Fix the login"), given("Release  notes\n1.7.4")], 0);
         assert_eq!(name().as_deref(), Some("Release notes 1.7.4"), "the latest name given, on one line");
+        write(&[given("\u{7} Fix \u{7} the\u{1b}  bug \u{7}")], 0);
+        assert_eq!(name().as_deref(), Some("Fix the bug"), "control characters leave no extra space");
         write(&[given("Release notes"), given(" ")], 0);
         assert_eq!(conversation_title(&path), Some(None), "a name taken away");
         write(std::slice::from_ref(&user), 0);

@@ -119,17 +119,21 @@ describe('the handoff note', () => {
     header(target).click()
     flushSync()
     mocks.setLimitHandoff.mockRejectedValueOnce('app_not_installed')
+    mocks.setCodexHandoff.mockResolvedValueOnce(info({ installed: false, notes: [] }))
     confirm(target).click()
     await settle()
     const alert = target.querySelector('[role=alert]')?.textContent ?? ''
     expect(alert).toContain('Move it to the Applications folder')
     expect(alert).not.toContain('app_not_installed')
+    // Codex went on, so the question stays only for Claude
+    expect(target.querySelector('.ask .claude')).not.toBeNull()
+    expect(target.querySelector('.ask .codex')).toBeNull()
 
-    mocks.setLimitHandoff.mockResolvedValueOnce(info({ codex_installed: false, notes: [] }))
-    mocks.setCodexHandoff.mockRejectedValueOnce('codex_hooks_unparseable:expected value at line 1 column 1')
+    mocks.setLimitHandoff.mockRejectedValueOnce('settings_unparseable:expected value at line 1 column 1')
     confirm(target).click()
     await settle()
-    expect(target.querySelector('[role=alert]')?.textContent).toContain("Codex's hooks.json is not valid JSON (expected value at line 1 column 1)")
+    expect(mocks.setCodexHandoff).toHaveBeenCalledTimes(1)
+    expect(target.querySelector('[role=alert]')?.textContent).toContain('settings.json is not valid JSON (expected value at line 1 column 1)')
   })
 
   it('keeps what turning it on returned over an older read that comes back later', async () => {

@@ -14,17 +14,27 @@
   let loaded = $state(false)
   let loadError = $state('')
   let saveError = $state('')
+  let detecting = $state(false)
+  /** Tools switched by hand, which a new look keeps as they were set. */
+  const touched = new Set<string>()
 
   async function detect() {
     loadError = ''
+    detecting = true
     try {
       const found = await api.detectSources()
-      enabled = Object.fromEntries(found.map((s) => [s.id, s.supported && s.found]))
+      enabled = Object.fromEntries(found.map((s) => [s.id, s.supported && (touched.has(s.id) ? !!enabled[s.id] : s.found)]))
       sources = found
       loaded = true
     } catch (e) {
       loadError = String(e)
+    } finally {
+      detecting = false
     }
+  }
+  function pick(id: string, on: boolean) {
+    touched.add(id)
+    enabled[id] = on
   }
   onMount(detect)
 
@@ -87,7 +97,7 @@
           <div class="none">
             <p class="muted small">{t('onb.none')}</p>
             <div class="none-acts">
-              <button class="btn" onclick={detect}><Icon name="refresh" size={14} />{t('onb.rescan')}</button>
+              <button class="btn" disabled={detecting} onclick={detect}><Icon name="refresh" size={14} />{detecting ? t('common.loading') : t('onb.rescan')}</button>
               <button class="btn ghost" disabled={busy} onclick={() => finish('sources:extra')}><Icon name="folder" size={14} />{t('onb.addFolder')}</button>
             </div>
           </div>
@@ -98,12 +108,12 @@
               <div class="body">
                 <b>{t(`source.${s.id}`)}</b><span class="subtle small">: {shortDesc(s)}</span>
               </div>
-              <Toggle bind:checked={enabled[s.id]} label={t(`source.${s.id}`)} />
+              <Toggle checked={!!enabled[s.id]} label={t(`source.${s.id}`)} onchange={(v) => pick(s.id, v)} />
             </div>
           {/each}
         {/if}
 
-        {#if loaded && otherList.length}
+        {#if loaded && !loadError && otherList.length}
           <details class="others">
             <summary class="fold">
               <span class="fold-title">{t('onb.otherTools', { n: otherList.length })}</span>
@@ -116,7 +126,7 @@
                   <b>{t(`source.${s.id}`)}</b><span class="subtle small">: {shortDesc(s)}</span>
                 </div>
                 {#if s.supported}
-                  <Toggle bind:checked={enabled[s.id]} label={t(`source.${s.id}`)} />
+                  <Toggle checked={!!enabled[s.id]} label={t(`source.${s.id}`)} onchange={(v) => pick(s.id, v)} />
                 {/if}
               </div>
             {/each}
@@ -256,7 +266,7 @@
     justify-content: center;
     padding: 12px 24px;
     border-top: 0.5px solid var(--hairline);
-    background: var(--bg);
+    background: var(--window);
   }
   .footer-inner {
     width: min(640px, 100%);

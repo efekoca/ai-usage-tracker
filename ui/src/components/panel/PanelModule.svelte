@@ -139,7 +139,8 @@
     if (edit) return
     // the hook is added from the app, which asks first
     if (!data?.cache_refresh) return onaction?.('cache')
-    if (!c.refreshable) return
+    // a second press while one is under way would send a second request
+    if (!c.refreshable || c.refreshing || asked.includes(c.session_id)) return
     asked = [...asked, c.session_id]
     api
       .refreshCache(c.session_id)
@@ -431,10 +432,10 @@
     font-size: 13px;
   }
   .ctime.soon {
-    color: color-mix(in srgb, var(--warning) 72%, var(--ink));
+    color: var(--warn-ink);
   }
   .ctime.urgent {
-    color: color-mix(in srgb, var(--critical) 82%, var(--ink));
+    color: var(--bad-ink);
   }
   .more {
     display: inline-flex;

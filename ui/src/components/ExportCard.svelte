@@ -3,8 +3,8 @@
   import { saveAs } from '../lib/dialogs'
   import { accountKey, app, providerAccount } from '../lib/store.svelte'
   import { api, type Filter, type Period, type ProjectRow, type Provider, type Tool } from '../lib/api'
-  import { fmtDate, fmtInt, i18n, listText, localDate, t, toolLabel } from '../lib/i18n.svelte'
-  import { lastMonthRange, lastWeekRange, periodChoice, type PeriodChoice } from '../lib/periods'
+  import { fmtDate, fmtInt, listText, localDate, t, toolLabel } from '../lib/i18n.svelte'
+  import { lastMonthRange, lastWeekRange, type PeriodChoice } from '../lib/periods'
   import Segmented from './Segmented.svelte'
   import Select from './Select.svelte'
   import Icon from './Icon.svelte'
@@ -15,7 +15,7 @@
   let filter = $state<Filter>($state.snapshot(app.filter))
   let exportFormat = $state<'csv' | 'csv_semicolon' | 'json'>('csv')
   let exportGran = $state<'events' | 'daily'>('daily')
-  let projects = $state<ProjectRow[]>([])
+  let projects = $state<ProjectRow[] | null>(null)
   let models = $state<string[]>([])
   let busy = $state(false)
   let status = $state<{ ok: boolean; text: string } | null>(null)
@@ -26,21 +26,24 @@
   })
 
   const PERIOD_OPTIONS: PeriodChoice[] = ['today', 'days7', 'month1', 'lastWeek', 'lastMonth', 'months3', 'months6', 'year1', 'all', 'custom']
-  const choice = $derived(periodChoice(period, app.today))
+  // as in the toolbar, a range is last week or last month only when it was picked as one, and it follows the date
+  let choice = $state<PeriodChoice>(app.period.kind === 'custom' ? (app.periodPreset ?? 'custom') : app.period.kind)
+  const chosen = $derived<Period>(
+    choice === 'lastWeek' ? { kind: 'custom', ...lastWeekRange(app.today) } : choice === 'lastMonth' ? { kind: 'custom', ...lastMonthRange(app.today) } : period,
+  )
 
   function pickPeriod(v: string) {
     const c = v as PeriodChoice
     emptied = { from: false, to: false }
-    if (c === 'lastWeek') period = { kind: 'custom', ...lastWeekRange(app.today) }
-    else if (c === 'lastMonth') period = { kind: 'custom', ...lastMonthRange(app.today) }
-    else if (c === 'custom') {
+    if (c === 'custom') {
       const to = app.today
       const d = new Date(`${to}T12:00:00`)
       d.setDate(d.getDate() - 13)
-      period = period.kind === 'custom' ? period : { kind: 'custom', from: localDate(d), to }
-    } else {
+      period = chosen.kind === 'custom' ? chosen : { kind: 'custom', from: localDate(d), to }
+    } else if (c !== 'lastWeek' && c !== 'lastMonth') {
       period = { kind: c }
     }
+    choice = c
   }
 
   // an emptied date field holds the export, rather than sending the range it showed before; each field on its own
@@ -57,7 +60,8 @@
     period = next
   }
 
-  const tools = $derived<Tool[]>(['claude_code', 'codex', 'claude_desktop', 'antigravity', 'opencode'])
+  // as in the toolbar: Claude desktop leaves no token counts of its own
+  const tools: Tool[] = ['claude_code', 'codex', 'antigravity', 'opencode']
   function pickTool(v: string) {
     const next = { ...filter }
     if (v) next.tools = [v as Tool]
@@ -95,12 +99,12 @@
 
   const hasFilters = $derived(!!(filter.tools?.length || filter.models?.length || filter.projects?.length || filter.accounts?.length || filter.clients?.length))
   const periodText = $derived(
-    choice === 'lastWeek'
-      ? t('period.lastWeek')
-      : choice === 'lastMonth'
-        ? t('period.lastMonth')
-        : period.kind === 'custom'
-          ? `${fmtDate(period.from, 'medium')} – ${fmtDate(period.to, 'medium')}`
+    choice === 'lastWeek' || choice === 'lastMonth'
+      ? t(`period.${choice}`)
+      : period.kind === 'custom'
+        ? t('cards.detail.span', { from: fmtDate(period.from, 'medium'), to: fmtDate(period.to, 'medium') })
+        : period.kind === 'all'
+          ? t('share.export.allTime')
           : t(`period.${period.kind}`),
   )
   const filterText = $derived.by(() => {
@@ -108,8 +112,9 @@
     for (const tl of filter.tools ?? []) parts.push(toolLabel(tl))
     for (const m of filter.models ?? []) parts.push(m)
     for (const id of filter.projects ?? []) {
-      const p = projects.find((x) => x.id === id)
-      parts.push(!p || p.hidden || s?.hide_project_names ? `${t('projects.hidden')} #${id}` : p.name)
+      const p = projects?.find((x) => x.id === id)
+      // until the list arrives only the number shows, not "hidden"
+      parts.push(!projects ? `#${id}` : !p || p.hidden || s?.hide_project_names ? `${t('projects.hidden')} #${id}` : p.name)
     }
     // an account no longer listed still narrows the export, so it is still named
     for (const ak of filter.accounts ?? []) {
@@ -119,7 +124,7 @@
     return listText(parts)
   })
   const formatText = $derived(exportFormat === 'json' ? 'JSON' : exportFormat === 'csv_semicolon' ? t('settings.data.csvSemicolon') : 'CSV')
-  const granText = $derived(t(exportGran === 'daily' ? 'settings.data.exportDaily' : 'settings.data.exportEvents').toLocaleLowerCase(i18n.lang))
+  const granText = $derived(t(exportGran === 'daily' ? 'share.export.rowsDaily' : 'share.export.rowsEvents'))
   const exportScope = $derived(
     filterText
       ? t('settings.data.exportScope', { period: periodText, filter: filterText, gran: granText, format: formatText })
@@ -127,13 +132,16 @@
   )
 
   async function doExport() {
-    const ext = exportFormat === 'json' ? 'json' : 'csv'
-    const path = await saveAs(`ai-usage-${exportGran}.${ext}`, ext.toUpperCase(), ext)
-    if (!path) return
+    if (busy) return
     busy = true
     status = null
+    // the choices on screen when the button is pressed, not after the dialog
+    const [p, f, gran, format] = [$state.snapshot(chosen), $state.snapshot(filter), exportGran, exportFormat]
+    const ext = format === 'json' ? 'json' : 'csv'
     try {
-      const n = await api.exportData(path, $state.snapshot(period), $state.snapshot(filter), exportGran, exportFormat)
+      const path = await saveAs(`ai-usage-${gran}.${ext}`, ext.toUpperCase(), ext)
+      if (!path) return
+      const n = await api.exportData(path, p, f, gran, format)
       status = { ok: true, text: t('settings.data.exported', { n: fmtInt(n) }) }
     } catch (e) {
       status = { ok: false, text: t('common.error', { e: String(e) }) }
@@ -157,7 +165,7 @@
         options={PERIOD_OPTIONS.map((c) => ({ value: c, label: t(`period.${c}`) }))}
         onchange={pickPeriod}
       />
-      {#if period.kind === 'custom'}
+      {#if choice === 'custom' && period.kind === 'custom'}
         <input class="field" type="date" aria-label={t('period.from')} value={period.from} max={app.today} onchange={(e) => setCustom('from', e.currentTarget.value)} />
         <input class="field" type="date" aria-label={t('period.to')} value={period.to} max={app.today} onchange={(e) => setCustom('to', e.currentTarget.value)} />
       {/if}
@@ -174,7 +182,7 @@
         options={[{ value: '', label: t('share.export.allTools') }, ...tools.map((tl) => ({ value: tl, label: toolLabel(tl) }))]}
         onchange={pickTool}
       />
-      {#if projects.length}
+      {#if projects?.length}
         <Select
           label={t('common.project')}
           value={filter.projects?.length === 1 ? String(filter.projects[0]) : ''}
@@ -221,8 +229,8 @@
   </div>
 
   <div class="item foot">
-    {#if emptyDate && period.kind === 'custom'}<span class="subtle small">{t('period.invalid.empty')}</span>{/if}
-    <button class="btn primary" disabled={busy || (emptyDate && period.kind === 'custom')} onclick={doExport}><Icon name="download" size={15} />{t('settings.data.export')}</button>
+    {#if emptyDate && choice === 'custom'}<span class="subtle small">{t('period.invalid.empty')}</span>{/if}
+    <button class="btn primary" disabled={busy || (emptyDate && choice === 'custom')} onclick={doExport}><Icon name="download" size={15} />{t('settings.data.export')}</button>
   </div>
 
   {#if status}

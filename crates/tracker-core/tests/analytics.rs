@@ -440,6 +440,12 @@ fn the_router_suggests_the_account_with_clearly_more_room() {
     assert!(at(pair("team", true, 10.0, 99.6, fresh), pair("home", false, 0.0, 10.0, LimitState::Stale)).is_empty(), "no reading, no suggestion");
     assert!(at(pair("team", true, 10.0, 100.0, fresh), pair("home", false, 100.0, 10.0, fresh)).is_empty(), "both full");
     assert!(at(pair("team", true, 10.0, 90.0, LimitState::Stale), pair("home", false, 0.0, 10.0, fresh)).is_empty(), "the account in use might have room");
+
+    // a reading with requests after it says so, and one without goes first
+    let behind = at(pair("team", true, 40.0, 100.0, fresh), pair("home", false, 0.0, 10.0, LimitState::Behind));
+    assert!(behind[0].behind && !r[0].behind, "{behind:?}");
+    let three = route(&[pair("team", true, 40.0, 100.0, fresh), pair("home", false, 0.0, 10.0, LimitState::Behind), pair("side", false, 0.0, 30.0, fresh)].concat());
+    assert_eq!((three[0].to.as_str(), three[0].behind), ("side", false));
 }
 
 #[test]
@@ -1069,6 +1075,29 @@ fn cache_reuse_counts_codex_models_that_log_their_writes() {
     for t in [&day.totals, &sub.main, &sub.rows[0].totals] {
         assert_eq!((t.cache_read_with_writes, t.cache_write_with_reads), (4_000, 1_000));
     }
+}
+
+#[test]
+fn another_tools_cache_writes_do_not_count_old_codex_reads() {
+    let mut store = Store::open_in_memory().unwrap();
+    let now = ms(2026, 10, 2, 12, 0);
+    let cached = |key: &str, tool: Tool, read: u64, write: u64| {
+        let mut e = ev(key, now - 3_600_000, tool, "gpt-5.3-codex", r"C:\p\a", 100, 10);
+        e.tokens.cache_read = read;
+        e.tokens.cache_write = write;
+        e
+    };
+    {
+        let mut tx = store.transaction().unwrap();
+        tx.upsert_events(&[cached("old", Tool::Codex, 9_000, 0), cached("oc", Tool::OpenCode, 0, 1_000)]).unwrap();
+        tx.commit().unwrap();
+    }
+    let range = Range { from_ms: now - 86_400_000, to_ms: now };
+    let book = PriceBook::default_book();
+    let all = report(&store, &book, range, &Filter::default(), &tz(), i64::MAX).unwrap();
+    assert_eq!((all.totals.cache_read_with_writes, all.totals.cache_write_with_reads), (0, 1_000), "the Codex reads stay out, as with Codex alone");
+    let codex = report(&store, &book, range, &Filter { tools: vec![Tool::Codex], ..Filter::default() }, &tz(), i64::MAX).unwrap();
+    assert_eq!(codex.totals.cache_read_with_writes, 0);
 }
 
 #[test]

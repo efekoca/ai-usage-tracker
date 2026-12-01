@@ -10,7 +10,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tracker_core::capture::claude_usage;
-use tracker_core::discovery::Env;
+use tracker_core::discovery::{Env, SourceId};
 use tracker_core::model::{LimitSnapshot, Provider};
 
 const LOG_KEY: &str = "window_opener_runs";
@@ -194,13 +194,20 @@ fn run(app: &AppHandle, day: Option<String>, earlier: &[Run]) -> Run {
     }
 }
 
+/// A day's run goes ahead only while the setup is done, the opener is on and Claude Code is read,
+/// as the app's other background Claude requests do.
+fn may_run(s: &Settings) -> bool {
+    s.window_opener.enabled && crate::capture::reads_allowed(s, &[SourceId::ClaudeCode])
+}
+
 /// One run at a time; its outcome is kept and the limits are read again.
 fn run_and_keep(app: &AppHandle, day: Option<String>) -> Option<Run> {
     let state = app.state::<AppState>();
     let earlier = {
         let mut b = BOOK.lock().unwrap();
         load(&state, &mut b);
-        if b.running {
+        // a day's run that waited is checked again: the opener, the source or the data may be gone
+        if b.running || (day.is_some() && !may_run(&state.settings.read().unwrap())) {
             return None;
         }
         b.running = true;
@@ -224,7 +231,7 @@ fn run_and_keep(app: &AppHandle, day: Option<String>) -> Option<Run> {
 
 /// Called with every tray refresh: starts the day's run when its time has come.
 pub fn tick(app: &AppHandle, s: &Settings, _now: i64) {
-    if !s.onboarded || !s.window_opener.enabled {
+    if !may_run(s) {
         return;
     }
     let state = app.state::<AppState>();
@@ -248,7 +255,7 @@ pub struct OpenerInfo {
     /// Claude Code was found, so a request can be sent.
     available: bool,
     running: bool,
-    /// The next time it runs; `None` while it is off.
+    /// The next time it runs; `None` while it is off or Claude Code is not read.
     next_ms: Option<i64>,
     /// The latest runs, the newest first.
     runs: Vec<Run>,
@@ -267,7 +274,7 @@ fn info(state: &AppState) -> OpenerInfo {
     OpenerInfo {
         available: crate::capture::claude_binary(&s).is_some(),
         running,
-        next_ms: s.window_opener.enabled.then(|| next_ms(&s.window_opener, &runs, &Local::now())).flatten(),
+        next_ms: may_run(&s).then(|| next_ms(&s.window_opener, &runs, &Local::now())).flatten(),
         runs: runs.iter().rev().take(5).cloned().collect(),
         day: tracker_core::insights::working_day(&state.db(), Local::now().timestamp_millis(), &Local, &s.window_opener.days).ok().flatten(),
     }

@@ -326,16 +326,16 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
     let _one_at_a_time = crate::capture::state_lock();
     let state = app.state::<AppState>();
     let s = state.settings.read().unwrap().clone();
-    let mut st = cs::read_state(&state.data_dir).map_err(|e| e.to_string())?;
+    let mut st = cs::read_state(&state.data_dir).map_err(crate::capture::code)?;
     let command = crate::capture::cache_hook_command(&crate::app_path()?);
     let file = crate::capture::claude_settings_file(&s);
     if st.refresh.as_ref().is_some_and(|c| c.settings_file != file || !cs::refresh_hook_in_place(c)) {
-        cs::uninstall_refresh_hook(&mut st, &state.data_dir).map_err(|e| e.to_string())?;
+        cs::uninstall_refresh_hook(&mut st, &state.data_dir).map_err(crate::capture::code)?;
     }
     if st.refresh.is_none() {
-        cs::install_refresh_hook(&mut st, &state.data_dir, &file, &command, now_ms()).map_err(|e| e.to_string())?;
+        cs::install_refresh_hook(&mut st, &state.data_dir, &file, &command, now_ms()).map_err(crate::capture::code)?;
     } else {
-        cs::refresh_refresh_hook(&mut st, &state.data_dir, &command).map_err(|e| e.to_string())?;
+        cs::refresh_refresh_hook(&mut st, &state.data_dir, &command).map_err(crate::capture::code)?;
     }
     Ok(())
 }
@@ -353,8 +353,8 @@ pub async fn set_cache_refresh(window: WebviewWindow, app: AppHandle, on: bool) 
         install(&app)?;
     } else {
         let guard = crate::capture::state_lock();
-        let mut st = cs::read_state(&state.data_dir).map_err(|e| e.to_string())?;
-        cs::uninstall_refresh_hook(&mut st, &state.data_dir).map_err(|e| e.to_string())?;
+        let mut st = cs::read_state(&state.data_dir).map_err(crate::capture::code)?;
+        cs::uninstall_refresh_hook(&mut st, &state.data_dir).map_err(crate::capture::code)?;
         drop(guard);
         // switched by hand for one conversation: gone with the hook too
         BOOK.lock().unwrap().auto.clear();

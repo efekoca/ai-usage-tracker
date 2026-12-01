@@ -94,11 +94,11 @@
   }
   .pct.warn,
   .warn {
-    color: var(--serious);
+    color: var(--warn-ink);
   }
   .pct.high,
   .high {
-    color: var(--critical);
+    color: var(--bad-ink);
   }
   .track {
     position: relative;

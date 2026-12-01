@@ -15,6 +15,8 @@
   let error = $state('')
 
   const o = $derived(app.settings?.window_opener)
+  // the scheduler skips its runs while Claude Code is not read here, so the card says why nothing runs
+  const paused = $derived(!!o?.enabled && !!app.settings?.enabled_sources && !app.settings.enabled_sources.includes('claude_code'))
   // a read that comes back after a newer read or a run is dropped
   let seq = 0
   const load = () => {
@@ -85,6 +87,8 @@
       : [],
   )
   const near = (minute: number) => marks.some((m) => Math.abs(m.at - minute) < 110)
+  // a label near either end of the line lines up with that end instead of running past it
+  const edge = (minute: number) => (minute < 120 ? 'start' : minute > DAY - 120 ? 'end' : '')
 
   const why = (code: string) => (has(`opener.error.${code}`) ? t(`opener.error.${code}`) : code)
   const window = (r: OpenerRun) => (r.resets_ms === null ? '' : t(r.resets_ms > Date.now() ? 'opener.run.resets' : 'opener.run.reset', { at: clockCase(r.resets_ms, 'at') }))
@@ -125,7 +129,7 @@
 {/snippet}
 
 {#if info && o}
-  <AutoCard id="automations-opener" title={t('opener.title')} help={t('opener.help')} {tag} on={o.enabled} onchange={toggle} {icon} {about} attention={asking || !!error}>
+  <AutoCard id="automations-opener" title={t('opener.title')} help={t('opener.help')} {tag} on={o.enabled} disabled={busy} onchange={toggle} {icon} {about} attention={asking || !!error || paused}>
     {#if asking}
       <ConsentPanel
         title={t('opener.ask.title')}
@@ -144,7 +148,7 @@
     {#if o.enabled}
       <div class="inset line" role="img" aria-label={t('opener.line', { opens: hm(o.minute), resets: hm(o.minute + WINDOW), ends: hm(o.minute + 2 * WINDOW) })}>
         <div class="workday" style={info.day ? `--from: ${pct(info.day.first_minute)}%; --to: ${pct(info.day.last_minute)}%` : undefined}>
-          <span>{info.day ? t('opener.line.yourDay', { from: hm(info.day.first_minute), to: hm(info.day.last_minute) }) : t('opener.line.workday')}</span>
+          <span class={info.day ? edge((info.day.first_minute + info.day.last_minute) / 2) : ''}>{info.day ? t('opener.line.yourDay', { from: hm(info.day.first_minute), to: hm(info.day.last_minute) }) : t('opener.line.workday')}</span>
         </div>
         <div class="track">
           {#each bands as b (`${b.n}-${b.left}`)}
@@ -154,7 +158,7 @@
         <div class="scale num">
           {#if !near(0)}<span class="edge">00:00</span>{/if}
           {#each marks as m (m.label)}
-            <span class="mark" style="left: {pct(m.at)}%"><b>{hm(m.at)}</b><span>{m.label}</span></span>
+            <span class="mark {edge(m.at)}" style="left: {pct(m.at)}%"><b>{hm(m.at)}</b><span>{m.label}</span></span>
           {/each}
           {#if !near(DAY)}<span class="edge end">24:00</span>{/if}
         </div>
@@ -186,7 +190,8 @@
           <button class="btn small" onclick={() => save({ minute: suggest })}>{t('opener.suggest.use', { open: hm(suggest) })}</button>
         </div>
       {/if}
-      {#if !info.available}<p class="subtle small plain">{t('opener.unavailable')}</p>{/if}
+      {#if !info.available}<p class="subtle small plain">{t('opener.unavailable')}</p>
+      {:else if paused}<p class="subtle small plain" role="status">{t('opener.paused')}</p>{/if}
       {#if error}<p class="error small plain" role="alert">{t('common.error', { e: why(error) })}</p>{/if}
 
       {#if info.runs.length}
@@ -251,6 +256,15 @@
     top: 0;
     transform: translateX(-50%);
     white-space: nowrap;
+  }
+  .workday span.start {
+    left: var(--from);
+    transform: none;
+  }
+  .workday span.end {
+    left: auto;
+    right: calc(100% - var(--to));
+    transform: none;
   }
   .suggest {
     display: flex;
@@ -317,6 +331,14 @@
     justify-items: center;
     transform: translateX(-50%);
     white-space: nowrap;
+  }
+  .mark.start {
+    justify-items: start;
+    transform: none;
+  }
+  .mark.end {
+    justify-items: end;
+    transform: translateX(-100%);
   }
   .mark b {
     font-weight: 600;

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app, markTint } from '../lib/store.svelte'
+  import { onSubscription } from '../lib/plans'
   import { api, type HandoffAgent, type HandoffInfo } from '../lib/api'
   import { backToSwitch } from '../lib/focus'
   import { fmtClock, fmtWhen, has, hookError, t } from '../lib/i18n.svelte'
@@ -47,10 +48,12 @@
     error = ''
     moved = 0
     const failures: string[] = []
+    const done: HandoffAgent[] = []
     if (change.claude !== undefined) {
       try {
         took(await api.setLimitHandoff(change.claude))
         if (app.settings) app.settings.limit_handoff = change.claude
+        done.push('claude')
       } catch (e) {
         failures.push(String(e))
       }
@@ -61,26 +64,31 @@
         took(changed)
         moved = changed.codex_moved
         if (app.settings) app.settings.codex_handoff = change.codex
+        done.push('codex')
       } catch (e) {
         failures.push(String(e))
       }
     }
-    if (failures.length) error = failures.join(' ')
-    else asking = []
+    // each tool's reason in words, also when both failed
+    error = failures.map(hookError).join(' ')
+    // a tool that went on leaves the question; the one that failed stays with its reason
+    asking = failures.length ? asking.filter((tool) => !done.includes(tool)) : []
     busy = false
   }
   // the hooks and the write rule are added only once the user agrees
   // the switch the question came from gets the keyboard back
   let opener: HTMLElement | null = null
-  function ask(tools: HandoffAgent[]) {
+  // by its name: a click does not focus a button in every web view
+  const switchNamed = (name: string) => document.querySelector<HTMLElement>(`#automations-handoff button[role=switch][aria-label="${name}"]`)
+  function ask(tools: HandoffAgent[], from: string) {
     if (tools.some(needs)) {
       error = ''
-      opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      opener = switchNamed(from)
       asking = tools
     } else apply(Object.fromEntries(tools.map((tool) => [tool, true])))
   }
   // the main switch turns on only the tools that are read here: Claude Code on a plan, and Codex when it is installed
-  const claudeFits = $derived(!!app.settings?.enabled_sources.includes('claude_code') && app.settings?.plans.anthropic !== 'api')
+  const claudeFits = $derived(!!app.settings?.enabled_sources.includes('claude_code') && onSubscription(app.settings, app.accounts, 'anthropic'))
   const codexFits = $derived(!!app.settings?.enabled_sources.includes('codex') && !!info?.codex_here)
   // nothing here can be turned on: the switch says why instead of doing nothing
   const noTool = $derived(!!info && !on && !claudeFits && !codexFits)
@@ -88,9 +96,9 @@
     // off: only the tools that are on, so a tool that never was cannot fail the rest
     if (!v) return apply({ ...(app.settings?.limit_handoff || info?.installed ? { claude: false } : {}), ...(app.settings?.codex_handoff || info?.codex_installed ? { codex: false } : {}) })
     const tools: HandoffAgent[] = [...(claudeFits ? (['claude'] as const) : []), ...(codexFits ? (['codex'] as const) : [])]
-    if (tools.length) ask(tools)
+    if (tools.length) ask(tools, t('limits.handoff.title'))
   }
-  const toggleTool = (tool: HandoffAgent, v: boolean) => (v ? ask([tool]) : apply({ [tool]: false }))
+  const toggleTool = (tool: HandoffAgent, v: boolean) => (v ? ask([tool], tool === 'claude' ? 'Claude Code' : 'Codex') : apply({ [tool]: false }))
 
   async function run(id: string, job: (id: string) => Promise<void>) {
     failed = null

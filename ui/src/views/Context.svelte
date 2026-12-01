@@ -59,7 +59,7 @@
 <p class="subtle small lead">{t('context.lead')}</p>
 
 {#if failed}
-  <div class="banner error"><Icon name="warning" size={16} />{t('common.error', { e: failed })}</div>
+  <div class="banner error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: failed })}</div>
 {:else if !c}
   <p class="muted">{t('common.loading')}</p>
 {:else if c.requests === 0}
@@ -195,9 +195,14 @@
   .cell + .cell {
     border-left: 0.5px solid var(--hairline);
   }
+  /* two by two: the second row is set off by a line too, as in the shared figure strip */
   @container main (max-width: 640px) {
     .cell:nth-child(3) {
       border-left: 0;
+    }
+    .cell:nth-child(n + 3) {
+      border-top: 0.5px solid var(--hairline);
+      padding-top: 14px;
     }
   }
   .val {

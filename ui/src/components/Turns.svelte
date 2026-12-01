@@ -93,8 +93,8 @@
     {:else}
       <dl class="facts">
         <div><dt>{t('turns.count')}</dt><dd class="num">{fmtInt(summary.n)}</dd></div>
-        <div title={t('turns.median.help')}><dt>{t('turns.median')}</dt><dd class="num">{summary.median === null ? '—' : fmtMoney(summary.median)}</dd></div>
-        <div title={t('turns.top.help')}><dt>{t('turns.top')}</dt><dd class="num">{summary.topShare === null ? '—' : fmtPct(summary.topShare)}</dd></div>
+        <div><dt class="with-help">{t('turns.median')}<Explain text={t('turns.median.help')} /></dt><dd class="num">{summary.median === null ? '—' : fmtMoney(summary.median)}</dd></div>
+        <div><dt class="with-help">{t('turns.top')}<Explain text={t('turns.top.help')} /></dt><dd class="num">{summary.topShare === null ? '—' : fmtPct(summary.topShare)}</dd></div>
       </dl>
       <div class="scroll">
         <table>
@@ -136,7 +136,8 @@
                 <td class="num cost">
                   <b>{priced(x) ? fmtMoney(x.cost_usd) : '—'}</b>
                   {#if x.agents && x.cost_usd > 0}
-                    <span class="split" role="img" aria-label={t('turns.split', { main: fmtMoney(x.cost_usd - agentsCost(x)), agents: fmtMoney(agentsCost(x)) })} title={t('turns.split', { main: fmtMoney(x.cost_usd - agentsCost(x)), agents: fmtMoney(agentsCost(x)) })}>
+                    {@const split = t('turns.split', { main: fmtMoney(Math.max(0, x.cost_usd - agentsCost(x))), agents: fmtMoney(agentsCost(x)) })}
+                    <span class="split" role="img" aria-label={split} title={split}>
                       <i style:width="{agentShare(x)}%"></i>
                     </span>
                   {/if}
@@ -186,7 +187,7 @@
     {#if data.requests_outside > 0}<p class="subtle small pad note">{t('turns.outside', { n: fmtInt(data.requests_outside) })}</p>{/if}
   </section>
 {:else if always && failed}
-  <div class="banner error"><Icon name="warning" size={16} />{t('common.error', { e: failed })}</div>
+  <div class="banner error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: failed })}</div>
 {:else if always && !data}
   <p class="muted">{t('common.loading')}</p>
 {/if}

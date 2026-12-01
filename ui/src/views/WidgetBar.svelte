@@ -10,8 +10,12 @@
 
 <header class="bar">
   <h1>{navLabel('widget')}</h1>
+</header>
+<!-- the tabs sit under the title, as on the pages with a period bar -->
+<div class="tabs">
   <Segmented
     tabs
+    id="widgets"
     label={navLabel('widget')}
     bind:value={app.widgetTab}
     options={[
@@ -19,9 +23,9 @@
       { value: 'menubar', label: barLabel },
     ]}
   />
-</header>
+</div>
 
-<div role="tabpanel">
+<div role="tabpanel" id="widgets-panel" aria-labelledby="widgets-tab-{app.widgetTab}">
   {#if app.widgetTab === 'menubar'}
     <MenuBar embedded />
   {:else}
@@ -36,6 +40,9 @@
     justify-content: space-between;
     gap: 12px;
     flex-wrap: wrap;
-    padding: 16px 0 14px;
+    padding: 12px 0 16px;
+  }
+  .tabs {
+    margin-bottom: 16px;
   }
 </style>

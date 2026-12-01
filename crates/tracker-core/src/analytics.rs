@@ -297,11 +297,12 @@ fn savings_of(book: &PriceBook, e: &EventRow) -> f64 {
     book.cache_savings(&input_of(e)).unwrap_or(0.0)
 }
 
-/// Which requests count toward cache reuse: Claude's, and those of a model whose requests among
-/// `events` log any cache write (older Codex logs carry reads only).
+/// Which requests count toward cache reuse: Claude's, and those of a tool and model whose requests
+/// among `events` log any cache write (older Codex logs carry reads only, whatever another tool
+/// logs for the same model).
 pub(crate) fn cache_writers<'a>(events: impl Iterator<Item = &'a EventRow>) -> impl Fn(&EventRow) -> bool {
-    let models: HashSet<String> = events.filter(|e| e.tokens.cache_write > 0).map(|e| e.model.clone()).collect();
-    move |e| e.tool.provider() == Some(Provider::Anthropic) || models.contains(&e.model)
+    let models: HashSet<(Tool, String)> = events.filter(|e| e.tokens.cache_write > 0).map(|e| (e.tool, e.model.clone())).collect();
+    move |e| e.tool.provider() == Some(Provider::Anthropic) || models.contains(&(e.tool, e.model.clone()))
 }
 
 fn sorted_groups(map: HashMap<String, (String, bool, Totals)>) -> Vec<Group> {
@@ -830,11 +831,13 @@ pub struct Route {
     /// reading's room or more.
     pub renewed: bool,
     pub observed_ms: Option<i64>,
+    /// The suggested account made requests after its reading, so it may hold less room than read.
+    pub behind: bool,
 }
 
 /// An account's room, its five-hour and weekly use, whether its week started again since its
-/// reading, and when that was taken.
-type Room = (f64, Option<f64>, f64, bool, Option<i64>);
+/// reading, when that was taken, and whether it made requests after it.
+type Room = (f64, Option<f64>, f64, bool, Option<i64>, bool);
 
 /// The most room an account needs over the one in use before it is suggested; a full account
 /// in use takes any account with room.
@@ -845,7 +848,8 @@ const ROUTE_MARGIN: f64 = 25.0;
 /// readings count: an account without one for each window, or with a stale one, is never
 /// suggested, and a window that started again since its reading counts as empty. Nor is one
 /// suggested while the account in use has no current reading: it might have room. A plan
-/// without a five-hour window (ChatGPT Pro) is weighed on its week alone.
+/// without a five-hour window (ChatGPT Pro) is weighed on its week alone. An account whose
+/// reading has requests after it goes after those without, and the route says so.
 pub fn route(views: &[LimitView]) -> Vec<Route> {
     let plans = crate::plans::PlansFile::bundled();
     let mut out = Vec::new();
@@ -857,11 +861,12 @@ pub fn route(views: &[LimitView]) -> Vec<Route> {
         if accounts.len() < 2 {
             continue;
         }
-        let read = |account: Option<&str>, window: &str| -> Option<(f64, bool, Option<i64>)> {
+        let read = |account: Option<&str>, window: &str| -> Option<(f64, bool, Option<i64>, bool)> {
             let v = mine.iter().find(|v| v.account.as_deref() == account && v.window == window)?;
             match v.state {
-                LimitState::Fresh | LimitState::Behind => Some((v.used_pct?, false, v.observed_ms)),
-                LimitState::Reset => Some((0.0, true, v.observed_ms)),
+                LimitState::Fresh => Some((v.used_pct?, false, v.observed_ms, false)),
+                LimitState::Behind => Some((v.used_pct?, false, v.observed_ms, true)),
+                LimitState::Reset => Some((0.0, true, v.observed_ms, false)),
                 LimitState::Stale => None,
             }
         };
@@ -872,14 +877,14 @@ pub fn route(views: &[LimitView]) -> Vec<Route> {
                 && of(account, "seven_day").and_then(|v| v.plan.as_deref()).and_then(|p| plans.find(provider, p)).is_some_and(|p| !p.windows.iter().any(|w| w == "five_hour"))
         };
         let room = |account: Option<&str>| -> Option<Room> {
-            let five = match read(account, "five_hour") {
-                Some((five, _, _)) => Some(five),
-                None if no_five_hour(account) => None,
+            let (five, five_behind) = match read(account, "five_hour") {
+                Some((five, _, _, behind)) => (Some(five), behind),
+                None if no_five_hour(account) => (None, false),
                 None => return None,
             };
-            let (week, renewed, seen) = read(account, "seven_day")?;
+            let (week, renewed, seen, week_behind) = read(account, "seven_day")?;
             let fuller = five.unwrap_or(0.0).max(week);
-            Some((if fuller >= 99.5 { 0.0 } else { 100.0 - fuller }, five, week, renewed, seen))
+            Some((if fuller >= 99.5 { 0.0 } else { 100.0 - fuller }, five, week, renewed, seen, five_behind || week_behind))
         };
         let Some(active) = mine.iter().find(|v| v.active).map(|v| v.account.as_deref()) else { continue };
         let Some((from_room, ..)) = room(active) else { continue };
@@ -887,12 +892,10 @@ pub fn route(views: &[LimitView]) -> Vec<Route> {
             .iter()
             .filter(|a| **a != active)
             .filter_map(|a| Some((*a, room(*a)?)))
-            .filter(|(a, r)| a.is_some() && r.0 > 0.0)
-            .max_by(|x, y| x.1 .0.total_cmp(&y.1 .0));
-        if let Some((Some(to), (to_room, five, week, renewed, seen))) = best
-            && (from_room <= 0.0 || to_room - from_room >= ROUTE_MARGIN)
-        {
-            out.push(Route { provider, from: active.map(str::to_owned), from_room, to: to.to_owned(), to_room, five_hour: five, seven_day: week, renewed, observed_ms: seen });
+            .filter(|(a, r)| a.is_some() && r.0 > 0.0 && (from_room <= 0.0 || r.0 - from_room >= ROUTE_MARGIN))
+            .max_by(|x, y| (!x.1 .5).cmp(&!y.1 .5).then(x.1 .0.total_cmp(&y.1 .0)));
+        if let Some((Some(to), (to_room, five, week, renewed, seen, behind))) = best {
+            out.push(Route { provider, from: active.map(str::to_owned), from_room, to: to.to_owned(), to_room, five_hour: five, seven_day: week, renewed, observed_ms: seen, behind });
         }
     }
     out

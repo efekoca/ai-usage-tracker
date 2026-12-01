@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onDestroy, onMount, untrack } from 'svelte'
+  import { onDestroy, onMount, tick, untrack } from 'svelte'
+  import { ask } from '@tauri-apps/plugin-dialog'
   import { accountName, app, latest, navigate, saveSettings } from '../lib/store.svelte'
   import { api, on, PROVIDERS, type AntigravityPool, type HotkeyStatus, type Provider, type WidgetData, type WidgetItemKind, type WidgetSettings } from '../lib/api'
   import { fmtPct, searchKey, t } from '../lib/i18n.svelte'
@@ -59,13 +60,23 @@
     const rank = (k: string) => (MAC_ORDER.includes(k) ? MAC_ORDER.indexOf(k) : MAC_ORDER.length)
     return [...parts].sort((a, b) => rank(a) - rank(b)).map((k) => MAC_KEYS[k] ?? k)
   }
+  let changeBtn: HTMLButtonElement | undefined = $state()
+  // the recorder, Clear or Default goes away once used: the focus goes to Change instead of the page
+  async function stopRecording() {
+    const had = document.activeElement
+    recording = false
+    await tick()
+    if (had && !had.isConnected) changeBtn?.focus()
+  }
   function onRecordKey(e: KeyboardEvent) {
+    // Tab is no shortcut key, so it moves on as anywhere else
+    if (e.key === 'Tab') return
     e.preventDefault()
     e.stopPropagation()
     const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Super'].filter(Boolean) as string[]
     if (e.key === 'Escape' && mods.length === 0) {
-      recording = false
       hkError = ''
+      stopRecording()
       return
     }
     if (['Control', 'Alt', 'Shift', 'Meta', 'AltGraph'].includes(e.key)) return
@@ -83,7 +94,7 @@
       ws.hotkey = hk.hotkey
       if (app.settings) app.settings = { ...app.settings, widget: { ...app.settings.widget, hotkey: hk.hotkey } }
       hkError = ''
-      recording = false
+      stopRecording()
     } catch (e) {
       hkError = String(e) === 'hotkey_needs_modifier' ? needsModifier() : t(String(e) === 'hotkey_unknown_key' ? 'settings.hotkey.err.unknown' : 'settings.hotkey.err.taken')
     }
@@ -143,6 +154,8 @@
   })
 
   let timer: ReturnType<typeof setTimeout> | undefined
+  // a refused save says why, and the sync below brings the saved values back
+  let saveError = $state('')
   function flush() {
     clearTimeout(timer)
     timer = undefined
@@ -150,7 +163,8 @@
     const marks = [...pending]
     const patch = Object.fromEntries(marks.map(([k]) => [k, $state.snapshot(ws[k])])) as Partial<WidgetSettings>
     saveSettings((c) => ({ widget: { ...c.widget, ...patch } }))
-      .catch(() => {})
+      .then(() => (saveError = ''))
+      .catch((e) => (saveError = t('common.saveFailed', { e: String(e) })))
       .finally(() => {
         for (const [k, n] of marks) if (pending.get(k) === n) pending.delete(k)
         if (app.settings) sync($state.snapshot(app.settings.widget) as WidgetSettings)
@@ -188,7 +202,12 @@
     ws.providers = all.every((x) => next.includes(x)) ? [] : next
     commit('providers')
   }
-  const ordered = $derived([...PROVIDERS].sort((a, b) => (ws.provider_order ?? []).indexOf(a) - (ws.provider_order ?? []).indexOf(b)))
+  // a provider missing from the saved order comes last, as on the widget
+  const rankOf = (p: Provider) => {
+    const i = (ws.provider_order ?? []).indexOf(p)
+    return i < 0 ? 99 : i
+  }
+  const ordered = $derived([...PROVIDERS].sort((a, b) => rankOf(a) - rankOf(b)))
   // only the providers of the tools that are read: the widget shows no other, so a switch for one would do nothing
   const listedProviders = $derived(ordered.filter((p) => ((data?.providers ?? PROVIDERS) as Provider[]).includes(p)))
   function moveProvider(i: number, d: -1 | 1) {
@@ -202,7 +221,7 @@
   }
   const providerOn = (p: Provider) => ws.providers.length === 0 || ws.providers.includes(p)
   // each provider whose accounts are told apart, in the widget's order
-  const accountGroups = $derived(ordered.map((p) => ({ p, list: app.accounts.filter((a) => a.provider === p && a.id !== null) })).filter((g) => g.list.length > 0))
+  const accountGroups = $derived(listedProviders.map((p) => ({ p, list: app.accounts.filter((a) => a.provider === p && a.id !== null) })).filter((g) => g.list.length > 0))
   function toggleAccount(id: string, v: boolean) {
     set('accounts', v ? [...ws.accounts, id] : ws.accounts.filter((x) => x !== id))
   }
@@ -211,6 +230,7 @@
     return all.includes(p) && providerOn(p) && all.filter(providerOn).length === 1
   }
   async function reset() {
+    if (!(await ask(t('ws.resetConfirm'), { title: t('ws.reset'), kind: 'warning' }).catch(() => false))) return
     const d: WidgetSettings = {
       visible: ws.visible, opacity: 0.85, size: 'm', scale: 1, x: ws.x, y: ws.y, points: ws.points, anchor: 'bottom-right', auto_hide_fullscreen: true,
       layout: 'horizontal',
@@ -223,7 +243,7 @@
     }
     ws = d
     commit(...(Object.keys(d) as Key[]).filter((k) => !['visible', 'x', 'y', 'points', 'anchor', 'hotkey', 'warn_at', 'high_at'].includes(k)))
-    api.placeWidget('bottom-right')
+    api.placeWidget('bottom-right').catch(() => {})
   }
   const providers: Provider[] = PROVIDERS
 </script>
@@ -235,6 +255,7 @@
     <button class="btn" onclick={reset}><Icon name="refresh" size={14} />{t('ws.reset')}</button>
   </header>
 {/if}
+{#if saveError}<p class="small err save-err" role="alert">{saveError}</p>{/if}
 
 <div class="studio">
   <section class="preview card">
@@ -288,20 +309,22 @@
         <span>{t('ws.cache')}<span class="subtle small block">{t(cacheShown('cache_widget') ? 'settings.on' : 'settings.off')}</span></span>
         <button class="btn ghost small" onclick={() => navigate('settings:cache', { from: true })}>{t('settings.change')}</button>
       </div>
-      <div class="item stack">
-        <span>{t('ws.providers')}<span class="subtle small block">{t('ws.providers.help')}</span></span>
-        <ul class="items" aria-label={t('ws.providers')}>
-          {#each listedProviders as p, i (p)}
-            <li class:off={!providerOn(p)}>
-              <Toggle checked={providerOn(p)} disabled={lastOn(p)} label={t(`provider.${p}`)} onchange={(v) => toggleProvider(p, v)} />
-              <span class="iname">{t(`provider.${p}`)}</span>
-              <span class="spacer"></span>
-              <button class="btn ghost icon" aria-label="{t(`provider.${p}`)}: {t('ws.up')}" disabled={i === 0} onclick={() => moveProvider(i, -1)}><Icon name="up" size={14} /></button>
-              <button class="btn ghost icon" aria-label="{t(`provider.${p}`)}: {t('ws.down')}" disabled={i === listedProviders.length - 1} onclick={() => moveProvider(i, 1)}><Icon name="down" size={14} /></button>
-            </li>
-          {/each}
-        </ul>
-      </div>
+      {#if listedProviders.length}
+        <div class="item stack">
+          <span>{t('ws.providers')}<span class="subtle small block">{t('ws.providers.help')}</span></span>
+          <ul class="items" aria-label={t('ws.providers')}>
+            {#each listedProviders as p, i (p)}
+              <li class:off={!providerOn(p)}>
+                <Toggle checked={providerOn(p)} disabled={lastOn(p)} label={t(`provider.${p}`)} onchange={(v) => toggleProvider(p, v)} />
+                <span class="iname">{t(`provider.${p}`)}</span>
+                <span class="spacer"></span>
+                <button class="btn ghost icon" aria-label="{t(`provider.${p}`)}: {t('ws.up')}" disabled={i === 0} onclick={() => moveProvider(i, -1)}><Icon name="up" size={14} /></button>
+                <button class="btn ghost icon" aria-label="{t(`provider.${p}`)}: {t('ws.down')}" disabled={i === listedProviders.length - 1} onclick={() => moveProvider(i, 1)}><Icon name="down" size={14} /></button>
+              </li>
+            {/each}
+          </ul>
+        </div>
+      {/if}
       {#if listedProviders.includes('google') && providerOn('google')}
         <div class="item">
           <span>{t('ws.agPool')}<span class="subtle small block">{t('ws.agPool.help')}</span></span>
@@ -353,7 +376,7 @@
         <div class="item">
           <span>{t(`ws.${key}`)}</span>
           <div class="row slider">
-            <input type="range" {min} {max} {step} value={ws[key]} aria-label={t(`ws.${key}`)} oninput={(e) => set(key, Number(e.currentTarget.value))} />
+            <input type="range" {min} {max} {step} value={ws[key]} aria-label={t(`ws.${key}`)} aria-valuetext={fmt(ws[key])} oninput={(e) => set(key, Number(e.currentTarget.value))} />
             <span class="num val">{fmt(ws[key])}</span>
           </div>
         </div>
@@ -368,7 +391,7 @@
       <div class="item">
         <span>{t('ws.corner_radius')}</span>
         <div class="row slider">
-          <input type="range" min={0} max={28} step={1} value={ws.corner_radius} aria-label={t('ws.corner_radius')} oninput={(e) => set('corner_radius', Number(e.currentTarget.value))} />
+          <input type="range" min={0} max={28} step={1} value={ws.corner_radius} aria-label={t('ws.corner_radius')} aria-valuetext="{ws.corner_radius}px" oninput={(e) => set('corner_radius', Number(e.currentTarget.value))} />
           <span class="num val">{ws.corner_radius}px</span>
         </div>
       </div>
@@ -386,7 +409,7 @@
         <input type="search" class="field" placeholder={t('ws.font.search')} aria-label={t('ws.font.search')} bind:value={fontQuery} onkeydown={searchKeyDown} />
         <div class="fontlist" role="listbox" aria-label={t('ws.font')} tabindex="-1" bind:this={fontList} onkeydown={fontKey}>
           {#snippet fontOption(name: string, label: string, first = true)}
-            <button role="option" aria-selected={ws.font_family === name} tabindex={first && name === fontStop ? 0 : -1} class:sel={ws.font_family === name} style="font-family:{name ? `'${name}', var(--font)` : 'var(--font)'}" onclick={() => set('font_family', name)}>
+            <button role="option" aria-selected={ws.font_family === name && first} tabindex={first && name === fontStop ? 0 : -1} class:sel={ws.font_family === name} style="font-family:{name ? `'${name}', var(--font)` : 'var(--font)'}" onclick={() => set('font_family', name)}>
               <span>{label}</span>
               {#if ws.font_family === name}<Icon name="check" size={14} />{/if}
             </button>
@@ -407,7 +430,7 @@
         <div class="item">
           <span>{t(`ws.${key}`)}</span>
           <div class="row slider">
-            <input type="range" {min} {max} {step} value={ws[key]} aria-label={t(`ws.${key}`)} oninput={(e) => set(key, Number(e.currentTarget.value))} />
+            <input type="range" {min} {max} {step} value={ws[key]} aria-label={t(`ws.${key}`)} aria-valuetext={fmtPct(ws[key] * 100)} oninput={(e) => set(key, Number(e.currentTarget.value))} />
             <span class="num val">{fmtPct(ws[key] * 100)}</span>
           </div>
         </div>
@@ -452,7 +475,7 @@
             <span class="subtle small">{t('settings.hotkey.none')}</span>
           {/if}
           {#if !recording}
-            <button class="btn small" onclick={() => { hkError = ''; recording = true }}><Icon name="keyboard" size={14} />{t('settings.hotkey.change')}</button>
+            <button class="btn small" bind:this={changeBtn} onclick={() => { hkError = ''; recording = true }}><Icon name="keyboard" size={14} />{t('settings.hotkey.change')}</button>
             {#if ws.hotkey}<button class="btn ghost small" onclick={() => setHotkey('')}>{t('settings.hotkey.clear')}</button>{/if}
             {#if ws.hotkey !== DEFAULT_HOTKEY}<button class="btn ghost small" onclick={() => setHotkey(DEFAULT_HOTKEY)}>{t('settings.hotkey.reset')}</button>{/if}
           {/if}
@@ -470,7 +493,7 @@
         <span>{t('ws.position')}</span>
         <div class="corners" role="group" aria-label={t('ws.position')}>
           {#each [['top-left', '↖'], ['top-right', '↗'], ['bottom-left', '↙'], ['bottom-right', '↘']] as [c, g] (c)}
-            <button class="btn" aria-label={t(`ws.corner.${c}`)} title={t(`ws.corner.${c}`)} onclick={() => { ws.anchor = c; api.placeWidget(c) }}>{g}</button>
+            <button class="btn" aria-label={t(`ws.corner.${c}`)} title={t(`ws.corner.${c}`)} aria-pressed={ws.anchor === c} onclick={() => { ws.anchor = c; api.placeWidget(c).catch(() => (ws.anchor = app.settings?.widget.anchor ?? '')) }}>{g}</button>
           {/each}
         </div>
       </div>
@@ -494,6 +517,9 @@
   }
   .group-head h2 {
     margin: 0;
+  }
+  .err.save-err {
+    margin: 0 0 12px;
   }
   /* the fold is the card's own heading */
   .advanced .fold-title {
@@ -523,6 +549,12 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
+  }
+  /* above the settings in one column it would cover them while scrolling */
+  @container main (max-width: 1040px) {
+    .preview {
+      position: static;
+    }
   }
   .ph {
     display: flex;
@@ -723,7 +755,6 @@
     border-radius: 8px;
     border: 1px dashed var(--accent);
     color: var(--ink-2);
-    outline: none;
   }
   .corners {
     display: grid;
@@ -734,5 +765,9 @@
     padding: 0;
     justify-content: center;
     font-size: 15px;
+  }
+  .corners .btn[aria-pressed='true'] {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
   }
 </style>

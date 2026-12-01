@@ -2,9 +2,9 @@
   // Rendered in a hidden window and saved as a PDF by the app.
   import { onMount, tick } from 'svelte'
   import { invoke } from '@tauri-apps/api/core'
-  import { accountKey, applyAppearance, toolColor } from './lib/store.svelte'
-  import { api, providerOfSource, providersOf, type Account, type ContextStats, type LimitView, type PlansFile, type Provider, type Report, type Sessions, type Settings } from './lib/api'
-  import { accountPlan, planPrice } from './lib/plans'
+  import { applyAppearance, nameAccount, toolColor } from './lib/store.svelte'
+  import { api, providersOf, type Account, type ContextStats, type LimitView, type PlansFile, type PlanValue, type Provider, type Report, type Sessions, type Settings, type Totals } from './lib/api'
+  import { valueRow, valueSplit } from './lib/plans'
   import { lastWeekRange } from './lib/periods'
   import { fmtCompact, fmtDate, fmtDateTime, fmtDec, fmtInt, fmtLimit, fmtMoney, fmtPct, fmtSpan, limitName, limitWindow, listText, localDate, t, toolLabel } from './lib/i18n.svelte'
   import Columns from './components/charts/Columns.svelte'
@@ -17,15 +17,16 @@
 
   let s = $state<Settings | null>(null)
   let r = $state<Report | null>(null)
+  // each part beside the usage report is `null` when it could not be read: the rest still prints, and that part says so
   let sessions = $state<Sessions | null>(null)
   let ctx = $state<ContextStats | null>(null)
-  /** `null` when the limits could not be read: the rest of the report still prints. */
   let limits = $state<LimitView[] | null>([])
   let plans = $state<PlansFile | null>(null)
-  let accounts = $state<Account[]>([])
-  /** Per provider, the cost of its accounts on a free or API plan in the period; `null` when it could not be read. */
-  let unpaidCost = $state<Partial<Record<Provider, number>> | null>({})
+  let accounts = $state<Account[] | null>([])
+  /** Only the use that goes through a plan, as the Plans page counts it. */
+  let worth = $state<PlanValue | null>(null)
   let failed = $state('')
+  const part = <T,>(p: Promise<T>) => p.catch(() => null)
 
   onMount(async () => {
     // a page that fails while drawing must not be saved as a report either
@@ -39,22 +40,15 @@
       // paper is always light
       document.documentElement.dataset.theme = 'light'
       const period = { kind: 'custom' as const, from, to }
-      ;[r, sessions, ctx, limits, plans, accounts] = await Promise.all([api.report(period), api.sessions(period), api.contextStats(period), api.limits().catch(() => null), api.plans(), api.accounts()])
-      const unpaid = (['anthropic', 'openai'] as Provider[]).flatMap((p) => seen(p).filter((x) => x.unpaid).map((x) => accountKey(p, x.id)))
-      if (unpaid.length) {
-        try {
-          const u = await api.report(period, { accounts: unpaid })
-          const cost: Partial<Record<Provider, number>> = {}
-          for (const key of unpaid) cost[key.split(':')[0] as Provider] = 0
-          for (const g of u.by_tool) {
-            const p = providerOfSource(g.key)
-            if (p && p in cost) cost[p] = (cost[p] ?? 0) + g.totals.cost_usd
-          }
-          unpaidCost = cost
-        } catch {
-          unpaidCost = null
-        }
-      }
+      ;[r, sessions, ctx, limits, plans, accounts, worth] = await Promise.all([
+        api.report(period),
+        part(api.sessions(period)),
+        part(api.contextStats(period)),
+        part(api.limits()),
+        part(api.plans()),
+        part(api.accounts()),
+        part(api.planValue(period)),
+      ])
     } catch (e) {
       failed = String(e)
     }
@@ -95,46 +89,34 @@
   const projectLabel = (name: string, hidden: boolean, id: string | number | null) =>
     hideAll || hidden ? `${t('projects.hidden')}${id !== null ? ` #${id}` : ''}` : name || t('projects.noProject')
 
+  // the use and prices are the Plans page's: a model of another provider used through a tool is no plan's use. The plan is paid for every day of the period.
   const days = $derived(r ? r.days_in_range : 7)
-  /** A provider's accounts seen in the period, each on its own plan; several accounts only. */
-  function seen(p: Provider) {
-    const start = from ? new Date(`${from}T00:00:00`).getTime() : 0
-    const [y, mo, d] = to.split('-').map(Number)
-    const end = to ? new Date(y, mo - 1, d + 1).getTime() : Infinity
-    return accounts
-      .filter((a) => a.provider === p && a.id !== null && a.last_ms >= start && a.first_ms < end)
-      .map((a) => {
-        const plan = accountPlan(plans, s, a)
-        const usd = planPrice(s, p, plan, a.id).usd
-        return { id: a.id as string, plan, usd, unpaid: plan?.id === 'api' || usd === 0 }
-      })
-  }
+  const shareOf = (usd: number | null) => (usd !== null && usd > 0 ? (usd * days) / (365.25 / 12) : null)
+  const valueIn = $derived({ plans, settings: s, accounts: accounts ?? [], value: worth })
   function value(p: Provider) {
-    const total = (r?.by_tool ?? []).filter((g) => providerOfSource(g.key) === p).reduce((a, g) => a + g.totals.cost_usd, 0)
-    const shareOf = (usd: number | null) => (usd !== null && usd > 0 ? (usd * days) / (365.25 / 12) : null)
-    const list = seen(p)
-    if (list.length) {
+    const m = (accounts ?? []).some((a) => a.provider === p) ? valueSplit(valueIn, p) : null
+    if (m && m.parts.length) {
       // use on a free or API plan is not paid for by the plans counted here
-      const paid = list.filter((x) => !x.unpaid)
-      const left = list.length > paid.length ? unpaidCost?.[p] : 0
-      const cost = total - (left ?? 0)
+      const paid = m.parts.filter((x) => x.plan?.id !== 'api' && x.price.usd !== 0)
       const names = [...new Set(paid.map((x) => x.plan?.name).filter(Boolean))].join(' + ')
       const label = listText([names, paid.length > 1 && t('value.accounts', { n: paid.length })])
-      const missing = paid.some((x) => !x.plan || x.usd === null)
-      const share = missing || left === undefined ? null : shareOf(paid.reduce((t, x) => t + (x.usd ?? 0), 0))
-      const note = paid.some((x) => !x.plan) ? t('rep.noPlan') : missing ? t('value.enterPrice') : left === undefined ? t('rep.valueUnpaid') : list.every((x) => x.plan?.id === 'api') ? t('value.api') : t('value.free')
-      return { label, cost, share, ratio: share ? cost / share : null, note }
+      const share = m.missing ? null : shareOf(m.monthly)
+      const note = paid.some((x) => !x.plan) ? t('rep.noPlan') : m.missing ? t('value.enterPrice') : m.parts.every((x) => x.plan?.id === 'api') ? t('value.api') : t('value.free')
+      return { label, cost: m.cost, share, ratio: share ? m.cost / share : null, note }
     }
-    const planId = s?.plans[p]
-    const plan = planId ? plans?.providers[p]?.plans.find((x) => x.id === planId) : undefined
-    const share = shareOf(planPrice(s, p, plan).usd)
-    const note = !plan ? t('rep.noPlan') : plan.id === 'api' ? t('value.api') : plan.monthly_usd === 0 ? t('value.free') : t('value.enterPrice')
-    return { label: plan?.name ?? '', cost: total, share, ratio: share ? total / share : null, note }
+    const row = valueRow(valueIn, p)
+    const share = shareOf(row.price.usd)
+    const note = !row.plan ? t('rep.noPlan') : row.plan.id === 'api' ? t('value.api') : row.plan.monthly_usd === 0 ? t('value.free') : t('value.enterPrice')
+    return { label: row.plan?.name ?? '', cost: row.cost, share, ratio: share ? row.cost / share : null, note }
   }
-  const providers = $derived(
-    providersOf((r?.by_tool ?? []).map((g) => g.key)),
-  )
+  const providers = $derived(providersOf((r?.by_tool ?? []).map((g) => g.key)))
+  const valued = $derived(providers.filter((p) => (worth?.providers.find((x) => x.provider === p)?.events ?? 0) > 0))
   const currentLimits = $derived((limits ?? []).filter((l) => l.active && (l.window === 'five_hour' || l.window === 'seven_day')))
+  // several accounts of a provider are told apart, as in the app
+  const accountOf = (l: LimitView) =>
+    (accounts ?? []).some((a) => a.provider === l.provider) ? (l.account === null ? t('accounts.unknown') : nameAccount(l.account, l.provider, accounts ?? [], s?.account_names, true)) : ''
+  /** A cost with nothing priced has no figure, and one with part of it unpriced is at least this much. */
+  const cost = (x: Totals, usd = x.cost_usd) => (x.events > 0 && x.unpriced_events === x.events ? '—' : `${x.unpriced_events > 0 ? '≥ ' : ''}${fmtMoney(usd)}`)
 </script>
 
 <main class="page">
@@ -159,8 +141,8 @@
       <p class="muted">{t('rep.none')}</p>
     {:else}
       {@const ct = change(r.totals.total_tokens, r.previous.total_tokens)}
-      <!-- with no request priced, a fall to $0 is no change in cost -->
-      {@const cc = r.totals.unpriced_events === r.totals.events ? null : change(r.totals.cost_usd, r.previous.cost_usd)}
+      <!-- a cost that leaves unpriced requests out in either period would compare different scopes -->
+      {@const cc = r.totals.unpriced_events > 0 || r.previous.unpriced_events > 0 ? null : change(r.totals.cost_usd, r.previous.cost_usd)}
       <section class="kpis block">
         <div class="kpi">
           <span class="lab">{t('rep.tokens')}</span>
@@ -169,7 +151,7 @@
         </div>
         <div class="kpi">
           <span class="lab">{t('rep.cost')}</span>
-          <b class="num">{fmtMoney(r.totals.cost_usd)}</b>
+          <b class="num">{cost(r.totals)}</b>
           <span class="muted small">{#if cc !== null}{cc >= 0 ? '+' : ''}{fmtPct(cc)} {t('rep.vsPrev')}{/if}</span>
         </div>
         <div class="kpi">
@@ -180,7 +162,7 @@
         <div class="kpi">
           <span class="lab">{t('rep.cacheHit')}</span>
           <b class="num">{prompt > 0 ? fmtPct((r.totals.tokens.cache_read / prompt) * 100, 1) : '—'}</b>
-          <span class="muted small">{t('rep.cacheSaved', { v: fmtMoney(r.totals.cache_savings_usd) })}</span>
+          <span class="muted small">{r.totals.unpriced_events < r.totals.events ? t('rep.cacheSaved', { v: cost(r.totals, r.totals.cache_savings_usd) }) : ''}</span>
         </div>
       </section>
 
@@ -207,25 +189,30 @@
                 <tr>
                   <th scope="row"><i class="sw" style="background:{toolColor[g.key]}"></i>{toolLabel(g.key)}</th>
                   <td class="num">{fmtCompact(g.totals.total_tokens)}</td>
-                  <td class="num">{g.totals.unpriced_events === g.totals.events ? '—' : fmtMoney(g.totals.cost_usd)}</td>
+                  <td class="num">{cost(g.totals)}</td>
                 </tr>
               {/each}
             </tbody>
           </table>
 
-          <h2 class="gap">{t('rep.value')}</h2>
-          {#each providers as p (p)}
-            {@const v = value(p)}
-            <p class="line">
-              <b>{t(`provider.${p}`)}</b>{#if v.label}{' '}<span class="muted trail">{v.label}</span>{/if}<br />
-              {#if v.share !== null}
-                <span class="big num">{fmtDec(v.ratio ?? 0, (v.ratio ?? 0) < 10 ? 1 : 0)}×</span>
-                <span class="muted small">{t('rep.valueLine', { c: fmtMoney(v.cost), n: days, s: fmtMoney(v.share) })}</span>
-              {:else}
-                <span class="muted small">{v.note}</span>
-              {/if}
-            </p>
-          {/each}
+          {#if !worth || !plans || !accounts}
+            <h2 class="gap">{t('rep.value')}</h2>
+            <p class="muted small">{t('rep.partFailed')}</p>
+          {:else if valued.length}
+            <h2 class="gap">{t('rep.value')}</h2>
+            {#each valued as p (p)}
+              {@const v = value(p)}
+              <p class="line">
+                <b>{t(`provider.${p}`)}</b>{#if v.label}{' '}<span class="muted trail">{v.label}</span>{/if}<br />
+                {#if v.share !== null}
+                  <span class="big num">{fmtDec(v.ratio ?? 0, (v.ratio ?? 0) < 10 ? 1 : 0)}×</span>
+                  <span class="muted small">{t('rep.valueLine', { c: fmtMoney(v.cost), n: days, s: fmtMoney(v.share) })}</span>
+                {:else}
+                  <span class="muted small">{v.note}</span>
+                {/if}
+              </p>
+            {/each}
+          {/if}
         </section>
 
         <section class="block">
@@ -237,9 +224,9 @@
           {:else}
             <table>
               <tbody>
-                {#each currentLimits as l (l.provider + l.limit_id + l.window + l.source)}
+                {#each currentLimits as l (l.provider + (l.account ?? '') + l.limit_id + l.window + l.source)}
                   <tr>
-                    <th scope="row">{limitWindow(limitName(l.provider, l.limit_id), l.window)}</th>
+                    <th scope="row">{limitWindow(limitName(l.provider, l.limit_id, accountOf(l)), l.window)}</th>
                     <td class="num">
                       <!-- a five-hour window its full week locks, as every other view shows it -->
                       {#if l.blocked && (l.state === 'fresh' || l.state === 'behind')}{t('limits.status.locked')}
@@ -260,7 +247,10 @@
             </table>
           {/if}
 
-          {#if ctx && ctx.requests > 0}
+          {#if !ctx}
+            <h2 class="gap">{t('rep.context')}</h2>
+            <p class="muted small">{t('rep.partFailed')}</p>
+          {:else if ctx.requests > 0}
             <h2 class="gap">{t('rep.context')}</h2>
             <p class="small">{t('rep.contextLine', { avg: fmtCompact(ctx.avg), p90: fmtCompact(ctx.p90), max: fmtCompact(ctx.max), extra: fmtMoney(ctx.long_context_extra_usd), n: fmtInt(ctx.long_context_requests) })}</p>
           {/if}
@@ -304,7 +294,7 @@
                 <tr>
                   <th scope="row" class="ell">{g.key === 'none' ? t('projects.noProject') : projectLabel(g.label, g.hidden, g.key)}</th>
                   <td class="num">{fmtCompact(g.totals.total_tokens)}</td>
-                  <td class="num">{g.totals.unpriced_events === g.totals.events ? '—' : fmtMoney(g.totals.cost_usd)}</td>
+                  <td class="num">{cost(g.totals)}</td>
                 </tr>
               {/each}
             </tbody>
@@ -312,6 +302,7 @@
         </section>
         <section class="block">
           <h2>{t('rep.sessions')}</h2>
+          {#if !sessions}<p class="muted small">{t('rep.partFailed')}</p>{/if}
           <table>
             <tbody>
               {#each topSessions as x (x.tool + x.session_id)}
@@ -321,7 +312,7 @@
                     <span class="muted trail">{projectLabel(x.project, x.hidden, x.project_id)}</span>
                   </th>
                   <td class="num">{fmtSpan(x.ended_ms - x.started_ms)}</td>
-                  <td class="num">{x.totals.unpriced_events === x.totals.events ? '—' : fmtMoney(x.totals.cost_usd)}</td>
+                  <td class="num">{cost(x.totals)}</td>
                 </tr>
               {/each}
             </tbody>

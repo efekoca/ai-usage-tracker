@@ -1,9 +1,13 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, unmount } from 'svelte'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LiveCache, PanelData, PanelModule, Settings } from '../../lib/api'
-import PanelGrid from './PanelGrid.svelte'
-import { tileWindows } from '../../lib/panelLimits'
+
+const refreshCache = vi.hoisted(() => vi.fn(() => new Promise<void>(() => {})))
+vi.mock('../../lib/api', async (orig) => ({ ...(await orig<typeof import('../../lib/api')>()), api: { refreshCache } }))
+
+const { default: PanelGrid } = await import('./PanelGrid.svelte')
+const { tileWindows } = await import('../../lib/panelLimits')
 
 let done: (() => void)[] = []
 afterEach(() => {
@@ -41,6 +45,16 @@ describe('the tall Live caches tile', () => {
 
   it('takes one row while cache time left is off', () => {
     expect(render(4, false)).toEqual({ span: 'span 1', tall: false, rows: 0 })
+  })
+
+  it('sends one refresh for a row while the first is under way', () => {
+    render(1)
+    const button = document.querySelector<HTMLButtonElement>('.crow .rf')!
+    button.click()
+    flushSync()
+    button.click()
+    flushSync()
+    expect(refreshCache).toHaveBeenCalledTimes(1)
   })
 })
 

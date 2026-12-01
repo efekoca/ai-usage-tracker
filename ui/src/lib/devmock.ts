@@ -1,4 +1,5 @@
 // Dev-only IPC mock for running the UI in a plain browser; never in production builds (see main.ts).
+import { emit } from '@tauri-apps/api/event'
 import { mockIPC } from '@tauri-apps/api/mocks'
 import plansJson from '../../../config/plans.json'
 import type { DayPoint, Filter, Group, HourPoint, LimitView, Period, Provider, Report, Settings, Tip, Totals, PanelModule, TimelineRequest, TrayItem, TraySettings } from './api'
@@ -111,8 +112,8 @@ const settings: Settings = {
   codex_handoff: scenario.get('handoff') === '1',
   window_opener: { enabled: scenario.get('opener') === '1', minute: 360, days: [1, 2, 3, 4, 5] },
   markers: [
-    { id: 'm1', at_ms: new Date().setHours(0, 0, 0, 0) - 9 * 86_400_000, label: 'CLAUDE.md kısaltıldı', project_id: 3 as number | null, project_path: null as string | null, tool: 'claude_code' as string | null, days: 7 },
-    { id: 'm2', at_ms: new Date().setHours(0, 0, 0, 0) - 2 * 86_400_000, label: 'Yeni MCP sunucusu eklendi', project_id: null as number | null, project_path: null as string | null, tool: null as string | null, days: 7 },
+    { id: 'm1', at_ms: new Date().setHours(0, 0, 0, 0) - 9 * 86_400_000, label: scenario.get('lang') === 'en' ? 'Shortened CLAUDE.md' : 'CLAUDE.md kısaltıldı', project_id: 3 as number | null, project_path: null as string | null, tool: 'claude_code' as string | null, days: 7 },
+    { id: 'm2', at_ms: new Date().setHours(0, 0, 0, 0) - 2 * 86_400_000, label: scenario.get('lang') === 'en' ? 'Added a new MCP server' : 'Yeni MCP sunucusu eklendi', project_id: null as number | null, project_path: null as string | null, tool: null as string | null, days: 7 },
   ],
   provider_colors: {},
   tint_icons: false,
@@ -212,7 +213,11 @@ function report(p: Period): Report {
     by_tool: [g('claude_code', 'claude_code', cc / total), g('codex', 'codex', 1 - (cc + ag + oc) / total), ...(ag ? [g('antigravity', 'antigravity', ag / total)] : []), ...(oc ? [g('opencode', 'opencode', oc / total)] : [])],
     by_client: [g('claude_code:claude-desktop', 'claude-desktop', 0.57), g('claude_code:cowork', 'cowork', 0.14), g('codex:Codex Desktop', 'Codex Desktop', 0.21), g('antigravity:antigravity_ide', 'antigravity_ide', 0.04), g('antigravity:antigravity_cli', 'antigravity_cli', 0.02), ...(ocMissing ? [] : [g('opencode:openrouter', 'openrouter', 0.008), g('opencode:github-copilot', 'github-copilot', 0.005), g('opencode:opencode', 'opencode', 0.004, true), g('opencode:anthropic', 'anthropic', 0.002), g('opencode:amazon-bedrock', 'amazon-bedrock', 0.001)])],
     by_model: models.filter(([, t]) => !(ocMissing && t === 'opencode')).map(([m, , s]) => g(m, m, s, m === 'codex-auto-review' || m === 'big-pickle')),
-    by_project: projects.map((p, i) => ({ ...g(String(i + 1), p, [0.4, 0.25, 0.15, 0.12, 0.08][i]), hidden: i === 4 })),
+    // masked as the app masks them: a hidden project has no name
+    by_project: projects.map((p, i) => {
+      const hidden = i === 4 || settings.hide_project_names
+      return { ...g(String(i + 1), hidden ? '' : p, [0.4, 0.25, 0.15, 0.12, 0.08][i]), hidden }
+    }),
     daily,
     hourly: n === 1 ? mockHours(daily[0]) : [],
     heatmap: heat,
@@ -752,7 +757,7 @@ function mockDay(date: string) {
     hourly,
     by_tool: [g('claude_code', 'claude_code', ocMissing ? 0.86 : 0.83), g('codex', 'codex', 0.14), ...(ocMissing ? [] : [g('opencode', 'opencode', 0.03)])],
     by_model: [g('claude-opus-5-5', 'claude-opus-5-5', 0.62), g('claude-sonnet-5', 'claude-sonnet-5', 0.24), g('gpt-5.6-terra', 'gpt-5.6-terra', 0.14)],
-    by_project: [g('1', 'demo-app', 0.55), g('2', 'website', 0.3), g('5', '', 0.15, true)],
+    by_project: [g('1', 'demo-app', 0.55), g('2', 'website', 0.3), g('5', '', 0.15, true)].map((p) => (settings.hide_project_names ? { ...p, label: '', hidden: true } : p)),
     sessions: 6,
     first_ms: new Date(date + 'T09:12:00').getTime(),
     last_ms: new Date(date + 'T23:41:00').getTime(),
@@ -870,6 +875,14 @@ function trayCatalog(): TrayItem[] {
 }
 
 let mockScanning = false
+/** A scan that ends as the worker's does, so the panel's check mark shows in the preview. */
+function mockScan() {
+  mockScanning = true
+  setTimeout(() => {
+    mockScanning = false
+    emit('scan-finished', { running: false, done: 0, total: 0, last_scan_ms: Date.now(), last_new_events: 0, files_seen: 122, warnings: 0, errors: 0 })
+  }, 2500)
+}
 
 // conversations keep working in the preview: each cache starts again once it runs out
 const cacheStart = Date.now()
@@ -1093,10 +1106,20 @@ export function installMock() {
           return (a.options as { directory?: boolean } | undefined)?.directory ? '/Users/you/Desktop' : null
         case 'plugin:dialog|save':
           return `/Users/you/Desktop/${(a.options as { defaultPath?: string } | undefined)?.defaultPath ?? 'file'}`
+        case 'plugin:dialog|message': {
+          // the browser's own dialogs stand in for the system's; `ask` and `confirm` compare the label returned
+          const b = a.buttons as string | { OkCancelCustom?: [string, string]; OkCustom?: string } | undefined
+          const text = String(a.message)
+          if (b === 'YesNo') return window.confirm(text) ? 'Yes' : 'No'
+          if (b === 'OkCancel') return window.confirm(text) ? 'Ok' : 'Cancel'
+          if (typeof b === 'object' && b.OkCancelCustom) return window.confirm(text) ? b.OkCancelCustom[0] : b.OkCancelCustom[1]
+          window.alert(text)
+          return typeof b === 'object' && b.OkCustom ? b.OkCustom : 'Ok'
+        }
         case 'get_limits':
           return limits()
         case 'account_routes':
-          return twoAccounts ? [{ provider: 'anthropic', from: CLAUDE_B, from_room: 0, to: CLAUDE_A, to_room: 88, five_hour: 0, seven_day: 12, renewed: false, observed_ms: Date.now() - 2 * 3600e3 }] : []
+          return twoAccounts ? [{ provider: 'anthropic', from: CLAUDE_B, from_room: 0, to: CLAUDE_A, to_room: 88, five_hour: 0, seven_day: 12, renewed: false, observed_ms: Date.now() - 2 * 3600e3, behind: false }] : []
         case 'get_accounts':
           return mockAccounts()
         case 'tray_preview':
@@ -1107,15 +1130,11 @@ export function installMock() {
           settings.widget.visible = !!a.visible
           return null
         case 'rescan':
-          mockScanning = true
-          setTimeout(() => (mockScanning = false), 2500)
+          mockScan()
           return null
         case 'panel_action':
           if (a.action === 'widget') settings.widget.visible = !settings.widget.visible
-          if (a.action === 'rescan') {
-            mockScanning = true
-            setTimeout(() => (mockScanning = false), 2500)
-          }
+          if (a.action === 'rescan') mockScan()
           console.info('panel action', a.action)
           return null
         case 'get_widget_data': {
@@ -1256,6 +1275,10 @@ export function installMock() {
         case 'parser_warnings':
           return ocMissing ? [] : [{ path: 'C:\\Users\\you\\.local\\share\\opencode\\opencode.db', parser: 'opencode_db', count: 1, last: 'opencode_old_sessions:3' }]
         case 'list_projects':
+          return projects.map((p, i) => {
+            const hidden = settings.hide_project_names || hiddenProjects.has(i + 1)
+            return { id: i + 1, name: hidden ? '' : p, path: hidden ? '' : `C:\\Projects\\${p}`, hidden }
+          })
         case 'list_projects_for_settings':
           return projects.map((p, i) => ({ id: i + 1, name: p, path: `C:\\Projects\\${p}`, hidden: hiddenProjects.has(i + 1) }))
         case 'set_project_hidden':

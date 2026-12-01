@@ -24,13 +24,18 @@
 
   let error = $state('')
   let unread = $state('')
+  // the empty note waits for the first answer, so it does not flash before the markers come
+  let loaded = $state(false)
+  // the markers themselves, so saving another setting does not read them again
+  const markerKey = $derived(app.settings?.markers.map((m) => m.id).join() ?? '')
   $effect(() => {
-    void [app.tick, app.settings?.markers.length]
+    void [app.tick, markerKey]
     return latest(
       () => api.experiments(),
       (d) => {
         rows = d
         unread = ''
+        loaded = true
       },
       (e) => (unread = String(e)),
     )
@@ -214,7 +219,7 @@
     {#if muchUnpriced(m)}<p class="subtle small thin"><Icon name="info" size={13} />{t('experiment.unpriced', { n: fmtInt(unpriced(m)) })}</p>{/if}
   </article>
 {:else}
-  {#if !unread}
+  {#if loaded && !unread}
     <div class="none">
       <span class="tile" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21V4M5 4h11l-2 4 2 4H5" /></svg></span>
       <b>{t('experiment.none')}</b>
@@ -476,8 +481,16 @@
     max-width: 520px;
   }
   @container main (max-width: 860px) {
+    .head {
+      flex-wrap: wrap;
+      row-gap: 8px;
+    }
+    .what {
+      flex-basis: 220px;
+    }
+    /* before and after side by side, the change at the end */
     .row {
-      grid-template-columns: minmax(0, 1fr) auto auto;
+      grid-template-columns: auto auto minmax(0, 1fr);
       row-gap: 7px;
     }
     .name {

@@ -189,8 +189,8 @@ pub fn limit_history(store: &Store, now_ms: i64, days: i64) -> Result<LimitHisto
 /// 3. The rest are split where the value drops (a reset happened in between) or a window's
 ///    length has passed; their reset time stays unknown.
 ///
-/// A window ends at its reset, or earlier when readings of a newer window (a later reset)
-/// begin before it: the provider then reset it early (Codex does this).
+/// A window ends at its reset, or earlier when a newer window (a later reset) began or was read
+/// before it: the provider then reset it early (Codex does this).
 pub fn build_windows(readings: &[Reading], dur_ms: i64, now_ms: i64) -> Vec<WindowRecord> {
     struct Known<'a> {
         reset: i64,
@@ -211,10 +211,15 @@ pub fn build_windows(readings: &[Reading], dur_ms: i64, now_ms: i64) -> Vec<Wind
             _ => known.push(Known { reset, last_reset: reset, items: vec![r] }),
         }
     }
-    // the first reading of any later window cuts an earlier window short
+    // a later window cuts an earlier one short at its first reading, or where it began (its reset
+    // less its length) when that is after the earlier one's own readings: a reset moved later by
+    // hours is the same window
     let ends: Vec<i64> = (0..known.len())
         .map(|i| {
-            let next = known[i + 1..].iter().filter_map(|k| k.items.iter().map(|r| r.ts_ms).min()).min();
+            let own_last = known[i].items.iter().map(|r| r.ts_ms).max().unwrap_or(i64::MIN);
+            let read = known[i + 1..].iter().filter_map(|k| k.items.iter().map(|r| r.ts_ms).min());
+            let began = known[i + 1..].iter().map(|k| k.reset - dur_ms).filter(|&b| b >= own_last);
+            let next = read.chain(began).min();
             // a reading that contradicts the reset times cannot end a window before it starts
             next.map_or(known[i].reset, |n| n.min(known[i].reset)).max(known[i].reset - dur_ms)
         })
@@ -392,10 +397,12 @@ pub fn early_restart(h: &LimitHistory, provider: Provider, since_ms: i64) -> Opt
     for s in h.series.iter().filter(|s| s.provider == provider && s.window == "seven_day" && !s.by_account) {
         for (i, w) in s.windows.iter().enumerate() {
             let (Some(end), Some(reset)) = (w.end_ms, w.resets_at_ms) else { continue };
+            let Some(next) = s.windows[i + 1..].iter().min_by_key(|n| n.first_ms) else { continue };
+            // the window ends where the newer one began, which may be before it was first read
+            let at = next.first_ms.max(end);
             // a reset moved by hours is the same account's window
-            let next = s.windows[i + 1..].iter().min_by_key(|n| n.first_ms).and_then(|n| n.resets_at_ms);
-            if reset - end >= DAY_MS && end >= since_ms && next.is_some_and(|r| r - reset >= DAY_MS) && found.as_ref().is_none_or(|f| end > f.at_ms) {
-                found = Some(EarlyRestart { at_ms: end, resets_at_ms: reset, peak_pct: w.peak_pct });
+            if reset - at >= DAY_MS && at >= since_ms && next.resets_at_ms.is_some_and(|r| r - reset >= DAY_MS) && found.as_ref().is_none_or(|f| at > f.at_ms) {
+                found = Some(EarlyRestart { at_ms: at, resets_at_ms: reset, peak_pct: w.peak_pct });
             }
         }
     }

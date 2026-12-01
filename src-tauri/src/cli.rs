@@ -60,9 +60,11 @@ pub fn json_main() -> i32 {
     match build(&store, &book, &settings, period, now_ms(), &chrono::Local) {
         Ok(v) => {
             let mut out = std::io::stdout();
-            let _ = writeln!(out, "{}", serde_json::to_string_pretty(&v).unwrap_or_default());
-            let _ = out.flush();
-            0
+            // a script that stopped reading must not take the run for a success
+            match writeln!(out, "{}", serde_json::to_string_pretty(&v).unwrap_or_default()).and_then(|()| out.flush()) {
+                Ok(()) => 0,
+                Err(e) => fail(&e.to_string()),
+            }
         }
         Err(e) => fail(&e.to_string()),
     }

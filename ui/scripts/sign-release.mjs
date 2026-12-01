@@ -23,13 +23,16 @@ const version = conf.version
 const lines = (b64) => Buffer.from(b64, 'base64').toString('utf8').split('\n')
 const pub = Buffer.from(lines(conf.plugins.updater.pubkey)[1], 'base64')
 const publicKey = createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), pub.subarray(10, 42)]), format: 'der', type: 'spki' })
+/** The key and the trusted comment; the file itself only when it is given (`file` null: built elsewhere). */
 function signatureProblem(file, signature) {
   const [, sigLine = '', trustedLine = '', globalLine = ''] = lines(signature)
   const sig = Buffer.from(sigLine, 'base64')
   if (sig.length !== 74 || !sig.subarray(2, 10).equals(pub.subarray(2, 10))) return 'is not made with the key the app trusts'
-  const data = readFileSync(file)
-  const signed = sig.subarray(0, 2).toString() === 'ED' ? createHash('blake2b512').update(data).digest() : data
-  if (!verify(null, signed, publicKey, sig.subarray(10))) return 'does not match the file (was the file changed after signing?)'
+  if (file) {
+    const data = readFileSync(file)
+    const signed = sig.subarray(0, 2).toString() === 'ED' ? createHash('blake2b512').update(data).digest() : data
+    if (!verify(null, signed, publicKey, sig.subarray(10))) return 'does not match the file (was the file changed after signing?)'
+  }
   const trusted = Buffer.from(trustedLine.replace(/^trusted comment: /, ''), 'utf8')
   if (!verify(null, Buffer.concat([sig.subarray(10), trusted]), publicKey, Buffer.from(globalLine, 'base64'))) return 'has an altered trusted comment'
   return null
@@ -102,6 +105,23 @@ const other = existsSync(existing) ? JSON.parse(readFileSync(existing, 'utf8')) 
 if (other && other.version !== version) {
   console.error(`${existing} is for v${other.version}, not v${version}`)
   process.exit(1)
+}
+// a platform this folder does not build is carried over only when it points at this version's file
+// at the release location and its signature is the app's key over this version
+for (const [key, entry] of Object.entries(other?.platforms ?? {})) {
+  if (platforms[key]) continue
+  const url = String(entry?.url ?? '')
+  const file = url.split('/').pop() ?? ''
+  const signature = String(entry?.signature ?? '')
+  const trusted = Buffer.from(signature, 'base64').toString('utf8').split('\n').find((l) => l.startsWith('trusted comment:')) ?? ''
+  const problem = !url.startsWith(`${base}/`) || !file.includes(`_${version}_`)
+    ? `points to ${url || 'nothing'}, not a v${version} file at ${base}`
+    : signatureProblem(existsSync(join(dir, file)) ? join(dir, file) : null, signature) ?? (trusted.split('\t').includes(`version:${version}`) ? null : `is not bound to v${version}`)
+  if (problem) {
+    console.error(`${existing}: ${key} ${problem}, so installed apps would reject the update. Fix or remove that entry and run this again.`)
+    process.exit(1)
+  }
+  console.log(`Kept ${key} from ${existing} (signature checked)`)
 }
 const manifest = {
   version,

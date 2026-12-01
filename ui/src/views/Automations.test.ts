@@ -93,4 +93,16 @@ describe('the Automations page', () => {
     expect(mocks.setCacheRefresh).toHaveBeenCalledWith(true)
     expect(target.querySelector('#automations-cache .ask')).toBeNull()
   })
+
+  it('counts a plan given to one Claude account when Claude as a whole is set to the API', async () => {
+    app.settings = { ...app.settings!, enabled_sources: ['claude_code'], plans: { anthropic: 'api' }, account_plans: {} } as unknown as Settings
+    app.accounts = [{ provider: 'anthropic', id: 'a1', read_plan: null }] as unknown as typeof app.accounts
+    let target = await render()
+    expect(target.querySelector('#automations-resume')).toBeNull()
+    app.settings = { ...app.settings!, account_plans: { a1: 'max5x' } } as unknown as Settings
+    target = await render()
+    expect(target.querySelector('#automations-resume')).not.toBeNull()
+    expect(target.querySelector('#automations-opener')).not.toBeNull()
+    app.accounts = []
+  })
 })

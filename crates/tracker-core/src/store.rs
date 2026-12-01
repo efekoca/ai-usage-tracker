@@ -793,12 +793,17 @@ impl Store {
 
     /// The transcript a Claude Code conversation is logged to; the latest written if there are several.
     pub fn claude_transcript(&self, session_id: &str) -> Result<Option<PathBuf>> {
+        Ok(self.claude_transcripts(session_id)?.into_iter().next())
+    }
+
+    /// Every transcript a Claude Code conversation was seen logged to, the latest written first.
+    pub fn claude_transcripts(&self, session_id: &str) -> Result<Vec<PathBuf>> {
         let name = format!("{session_id}.jsonl");
         let mut st = self.conn.prepare_cached(
             "SELECT path FROM file_checkpoint WHERE parser = 'claude_code_jsonl' AND typeof(path) = 'text' AND instr(path, ?1) > 0 ORDER BY mtime_ms DESC",
         )?;
         let paths = st.query_map(params![name], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>>>()?;
-        Ok(paths.into_iter().map(PathBuf::from).find(|p| p.file_name().is_some_and(|f| f == name.as_str())))
+        Ok(paths.into_iter().map(PathBuf::from).filter(|p| p.file_name().is_some_and(|f| f == name.as_str())).collect())
     }
 
     /// When a session's first request was made.
@@ -1546,7 +1551,8 @@ impl StoreTx<'_> {
                  used_pct = COALESCE(used_pct, excluded.used_pct),
                  resets_at = COALESCE(resets_at, excluded.resets_at)",
         )?;
-        let now = chrono::Utc::now().timestamp_millis();
+        // the clock the other records go by
+        let now = latest_accepted_ms() - MAX_CLOCK_SKEW_MS;
         for l in limits {
             if l.is_damaged(now) {
                 log::warn!("{} reading skipped: impossible time or window", l.source);

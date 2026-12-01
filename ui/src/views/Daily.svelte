@@ -32,21 +32,26 @@
   const selected = $derived(picked && days.some((d) => d.date === picked) ? picked : (active.at(-1)?.date ?? null))
   let detail = $state<DayDetail | null>(null)
   let detailFailed = $state('')
-  // another day's read starts without the last day's error
-  let detailDay = ''
+  // another day or filter starts without the last read's figures or error
+  let detailKey = ''
   $effect(() => {
     void app.tick
     const d = selected
+    const filter = $state.snapshot(app.filter)
     if (!d) {
       detail = null
+      detailFailed = ''
+      detailKey = ''
       return
     }
-    if (d !== detailDay) {
-      detailDay = d
+    const key = JSON.stringify([d, filter])
+    if (key !== detailKey) {
+      detailKey = key
+      detail = null
       detailFailed = ''
     }
     return latest(
-      () => api.dayDetail(d, $state.snapshot(app.filter)),
+      () => api.dayDetail(d, filter),
       (x) => {
         detail = x
         detailFailed = ''
@@ -109,8 +114,12 @@
     const prompt = x.input + x.cache_read + x.cache_write
     return prompt > 0 ? (x.cache_read / prompt) * 100 : null
   }
+  // a day read before every name was hidden still carries them
   const projectName = (g: { key: string; label: string; hidden: boolean }) =>
-    g.key === 'none' ? t('projects.noProject') : g.hidden ? `${t('projects.hidden')} #${g.key}` : g.label
+    g.key === 'none' ? t('projects.noProject') : g.hidden || app.settings?.hide_project_names ? `${t('projects.hidden')} #${g.key}` : g.label
+  /** A cost with nothing priced has no figure, and one with part of it unpriced is at least this much. */
+  const cost = (x: { cost_usd: number; events: number; unpriced_events?: number }) =>
+    x.events > 0 && x.unpriced_events === x.events ? '—' : `${(x.unpriced_events ?? 0) > 0 ? '≥ ' : ''}${fmtMoney(x.cost_usd)}`
 </script>
 
 <div class="head">
@@ -171,7 +180,7 @@
           {:else}
             <div class="facts">
               <div><span class="muted small">{t('metric.tokens')}</span><b class="big">{fmtCompact(detail.totals.total_tokens)}</b></div>
-              <div><span class="muted small">{t('metric.apiEq')}</span><b class="big">{detail.totals.events > 0 && detail.totals.unpriced_events === detail.totals.events ? '—' : fmtMoney(detail.totals.cost_usd)}</b></div>
+              <div><span class="muted small">{t('metric.apiEq')}</span><b class="big">{cost(detail.totals)}</b></div>
               <div><span class="muted small">{t('days.metric.events')}</span><b class="big">{fmtInt(detail.totals.events)}</b></div>
               <div><span class="muted small">{t('days.sessions')}</span><b class="big">{fmtInt(detail.sessions)}</b></div>
               <div>
@@ -227,7 +236,7 @@
             {/if}
           {/if}
         {:else if detailFailed}
-          <p class="muted">{t('common.error', { e: detailFailed })}</p>
+          <p class="muted" role="alert">{t('common.error', { e: detailFailed })}</p>
         {:else}
           <p class="muted">{t('common.loading')}</p>
         {/if}
@@ -274,8 +283,7 @@
             <th scope="row"><button class="link" disabled={d.events === 0} onclick={() => { picked = d.date; mode = 'calendar' }}>{fmtDate(d.date, 'medium')}</button></th>
             {#each tools as tl (tl)}<td class="num">{d.by_tool[tl] ? fmtCompact(d.by_tool[tl]) : '—'}</td>{/each}
             <td class="num">{fmtCompact(d.tokens)}</td>
-            <!-- a day of unpriced requests only has no cost to show, not $0 -->
-            <td class="num">{d.events > 0 && d.unpriced_events === d.events ? '—' : fmtMoney(d.cost_usd)}</td>
+            <td class="num">{cost(d)}</td>
             <td class="num">{fmtInt(d.events)}</td>
             <td class="num">{hit === null ? '—' : fmtPct(hit, 1)}</td>
           </tr>
@@ -420,7 +428,7 @@
     transition: color var(--dur) var(--ease);
   }
   .link:hover:not(:disabled) {
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .link:disabled {
     cursor: default;

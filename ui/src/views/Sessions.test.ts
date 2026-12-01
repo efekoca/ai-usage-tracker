@@ -6,6 +6,7 @@ import type { SessionRow, Sessions as SessionsReport, Turns as TurnsReport } fro
 const mocks = vi.hoisted(() => ({
   sessions: vi.fn(),
   turnCosts: vi.fn(),
+  sessionTimeline: vi.fn(),
 }))
 vi.mock('../lib/api', () => ({ api: mocks, on: () => Promise.resolve(() => {}) }))
 
@@ -35,6 +36,7 @@ beforeEach(() => {
   app.openSession = null
   mocks.sessions.mockResolvedValue({ sessions: [row], events_without_session: 0 } satisfies SessionsReport)
   mocks.turnCosts.mockResolvedValue({ turns: [], tracked: false, requests_outside: 0 } satisfies TurnsReport)
+  mocks.sessionTimeline.mockReturnValue(new Promise(() => {}))
 })
 afterEach(() => {
   done.forEach((d) => d())
@@ -84,6 +86,47 @@ describe('the session averages', () => {
     const cell = [...target.querySelectorAll('.cell')].find((x) => x.querySelector('.lab-text')?.textContent === 'Average per session')!
     expect(cell.querySelector('.val')?.textContent).toBe('$1.00')
     expect(cell.querySelector('.sub')?.textContent).toBe('Most expensive session: $1.40')
+  })
+
+  it('opens a session asked for while the list of a new period still loads', async () => {
+    const target = document.body.appendChild(document.createElement('div'))
+    const c = mount(SessionsView, { target })
+    done.push(() => {
+      unmount(c)
+      target.remove()
+    })
+    await settle()
+
+    let answer: (v: SessionsReport) => void = () => {}
+    mocks.sessions.mockReturnValue(new Promise((r) => (answer = r)))
+    app.tick++
+    app.openSession = 'claude_codes9'
+    await settle()
+    expect(app.openSession).toBe('claude_codes9')
+
+    answer({ sessions: [row, { ...row, session_id: 's9' } as SessionRow], events_without_session: 0 })
+    await settle()
+    expect(app.openSession).toBeNull()
+    expect(target.querySelector<HTMLInputElement>('input[type="search"]')?.value).toBe('s9')
+    expect(target.querySelector('tr.detail')).not.toBeNull()
+  })
+
+  it('shows an unmeasured context as a dash in the summary and the details', async () => {
+    mocks.sessions.mockResolvedValue({ sessions: [{ ...row, max_context: 0, avg_context: 0 } as SessionRow], events_without_session: 0 } satisfies SessionsReport)
+    const target = document.body.appendChild(document.createElement('div'))
+    const c = mount(SessionsView, { target })
+    done.push(() => {
+      unmount(c)
+      target.remove()
+    })
+    await settle()
+
+    const cell = [...target.querySelectorAll('.cell')].find((x) => x.querySelector('.lab-text')?.textContent === 'Largest context')!
+    expect(cell.querySelector('.val')?.textContent).toBe('—')
+    target.querySelector<HTMLButtonElement>('tbody .btn.icon')!.click()
+    flushSync()
+    const avg = [...target.querySelectorAll('.stat')].find((x) => x.querySelector('.label')?.textContent === 'Average context')!
+    expect(avg.querySelector('.value')?.textContent).toBe('—')
   })
 
   it('forgets a session asked for before the list loaded once the page closes', async () => {

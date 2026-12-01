@@ -2,7 +2,7 @@
   import { accountOf, app, latest, markTint, navigate, tint, toolColor } from '../lib/store.svelte'
   import { api, type Accuracy, type LimitView, type Provider, type Tips } from '../lib/api'
   import { fmtCompact, fmtDuration, fmtHour, fmtLimit, fmtMoney, fmtPct, fmtTime, fmtWhen, hourLabels, limitName, limitShown, limitWindow, listText, t, toolLabel, weekdayNames, windowLabel } from '../lib/i18n.svelte'
-  import { groupLimits, pickHeadline, rowKind } from '../lib/limitRows'
+  import { groupLimits, kindAt, pickHeadline } from '../lib/limitRows'
   import { formatTip } from '../lib/tips'
   import StatTile from '../components/StatTile.svelte'
   import Segmented from '../components/Segmented.svelte'
@@ -57,7 +57,7 @@
   const ago = (ms: number | null) => (ms === null ? '' : fmtDuration(now - ms))
   const limitRows = $derived(
     groupLimits(app.limits.filter((l) => l.active))
-      .map((g) => ({ g, pick: pickHeadline(g.rows) }))
+      .map((g) => ({ g, pick: pickHeadline(g.rows, now) }))
       .filter((x): x is { g: (typeof x)['g']; pick: NonNullable<(typeof x)['pick']> } => x.pick !== null),
   )
   const newestObserved = $derived.by(() => {
@@ -82,14 +82,14 @@
     let best: { row: LimitView; at: number } | null = null
     for (const r of rows) {
       const at = r.forecast?.kind === 'fills' ? r.forecast.fills_at_ms : null
-      if (rowKind(r) !== 'current' || at === null || (r.used_pct ?? 0) >= 99.5) continue
+      if (kindAt(r, now) !== 'current' || at === null || (r.used_pct ?? 0) >= 99.5) continue
       if (!best || at < best.at) best = { row: r, at }
     }
     return best
   }
 
   function secondaryText(l: LimitView): string {
-    const k = rowKind(l)
+    const k = kindAt(l, now)
     const used = Math.max(0, Math.min(100, l.used_pct ?? 0))
     if (k === 'current' || k === 'estimate') return `${k === 'estimate' ? '≈ ' : ''}${fmtLimit(used, mode)}`
     if (k === 'outdated') return `${l.observed_ms ? `${t('limits.row.ago', { t: ago(l.observed_ms) })} ` : ''}${fmtLimit(used, mode)}`
@@ -116,19 +116,19 @@
     <div class="lrows">
       {#each limitRows as { g, pick } (g.key)}
         {@const main = pick.main}
-        {@const k = rowKind(main)}
+        {@const k = kindAt(main, now)}
         {@const used = Math.max(0, Math.min(100, main.used_pct ?? 0))}
         {@const color = tint(g.provider)}
         {@const fill = soonestFill([main, ...pick.rest])}
         <div class="lrow">
           <div class="ltop">
-            <span class="lwho" lang="en">
+            <span class="lwho">
               <BrandIcon provider={g.provider} size={13} color={markTint(g.provider)} />
               <span>{limitName(g.provider, g.limit_id, accountOf(main))}</span>
             </span>
             <span class="lwin">{windowLabel(main.window)}</span>
             {#if k === 'current' || k === 'estimate'}
-              <b class="lval num">{k === 'estimate' ? '≈ ' : ''}{fmtLimit(used, mode)}</b>
+              <b class="lval num" class:full={k === 'current' && used >= 99.5}>{k === 'estimate' ? '≈ ' : ''}{fmtLimit(used, mode)}</b>
             {:else if k === 'outdated'}
               <span class="lval num muted" title={t('limits.state.behind.help')}>{#if main.observed_ms}{t('limits.row.ago', { t: ago(main.observed_ms) })}{' '}{/if}{fmtLimit(used, mode)}</span>
             {:else if k === 'locked'}
@@ -176,12 +176,12 @@
   <!-- a report that failed leaves the banner's error, not an endless wait -->
   {#if !r && app.loading}
     <p class="muted">{t('common.loading')}</p>
-  {:else}
-    {#if r}<div class="empty-period"><EmptyState /></div>{/if}
-    <!-- these read their own 30 days and month, so an empty or unread period does not hide them -->
-    <PlanValue compact />
-    {#if (app.settings?.monthly_budget_usd ?? 0) > 0}<BudgetCard />{/if}
+  {:else if r}
+    <div class="empty-period"><EmptyState /></div>
   {/if}
+  <!-- these read their own 30 days and month, so an empty, unread or still loading period does not hide them -->
+  <PlanValue compact />
+  {#if (app.settings?.monthly_budget_usd ?? 0) > 0}<BudgetCard />{/if}
 {:else}
   <section class="tiles card">
     <StatTile hero label={t('overview.totalTokens')} hint={hasClaude ? t('overview.excludesAux') : ''} value={fmtCompact(r.totals.total_tokens)} current={r.totals.total_tokens} previous={r.previous.total_tokens}>
@@ -316,6 +316,10 @@
   b.lval {
     font-weight: 650;
   }
+  /* as the limit cards write a full window */
+  b.lval.full {
+    color: var(--bad-ink);
+  }
   .lval.muted {
     font-size: 12.5px;
   }
@@ -357,7 +361,7 @@
     color: var(--ink);
   }
   .fills :global(svg) {
-    color: var(--serious);
+    color: var(--warn-ink);
   }
   .tiles {
     display: grid;
@@ -376,7 +380,7 @@
     border: 0;
     border-radius: 6px;
     background: color-mix(in srgb, var(--accent) 11%, transparent);
-    color: var(--accent);
+    color: var(--accent-text);
     font: inherit;
     font-size: 12px;
     font-weight: 500;

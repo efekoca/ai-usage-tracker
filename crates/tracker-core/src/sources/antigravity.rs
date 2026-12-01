@@ -177,7 +177,8 @@ struct Snapshot {
 }
 
 /// Copies left behind when the app was killed mid-read; folders only, links are never followed.
-fn remove_stale_snapshots() {
+/// Also called on every scan, so they go while Antigravity is not read too.
+pub fn remove_stale_snapshots() {
     let Ok(rd) = std::fs::read_dir(std::env::temp_dir()) else { return };
     // a read takes seconds; anything this old belongs to no running read
     let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(600);

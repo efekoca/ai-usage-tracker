@@ -1,4 +1,4 @@
-import type { Account, AccountValue, PlanDef, PlansFile, PlanValue, Provider, Settings } from './api'
+import type { Account, AccountValue, PlanAdvice, PlanDef, PlansFile, PlanValue, Provider, Settings } from './api'
 
 /** Whether a limit reading's plan name fits a plan, as `plans::fits` decides: Claude reports "max" for both Max plans and "team" for both Team plans, Codex "team" for Business and "edu" for Enterprise / Edu. */
 export function fits(p: Provider, id: string, read: string): boolean {
@@ -26,8 +26,59 @@ export function autoPlan(plans: PlansFile | null, s: Settings | null, a: Account
   return fit.length === 1 ? fit[0] : undefined
 }
 
+/**
+ * Whether a provider may be used on a subscription rather than at API rates: its plan is not API
+ * (none chosen counts too), or one of its accounts has a plan of its own other than API, or a limit
+ * reading that names one.
+ */
+export function onSubscription(s: Settings | null, accounts: Account[], p: Provider): boolean {
+  if (s?.plans[p] !== 'api') return true
+  return accounts.some((a) => {
+    if (a.provider !== p || a.id === null) return false
+    const own = s?.account_plans?.[a.id]
+    return own ? own !== 'api' : !!a.read_plan
+  })
+}
+
 /** Where an account's own price is kept: one per plan, so a price never carries over to another plan. */
 export const priceKey = (account: string, plan: string) => `${account}:${plan}`
+
+/** The settings for a provider's new plan, `''` for none. Its custom price was entered for the plan before, so it goes. */
+export function choosePlan(c: Settings, p: Provider, id: string): Partial<Settings> {
+  if ((c.plans[p] ?? '') === id) return {}
+  const plans = { ...c.plans }
+  if (id) plans[p] = id
+  else delete plans[p]
+  const plan_prices = { ...c.plan_prices }
+  delete plan_prices[p]
+  return { plans, plan_prices }
+}
+
+// as DOWNGRADE_MAX_PCT, DOWNGRADE_DAYS, DOWNGRADE_WEEKLY and DOWNGRADE_FIVE_HOUR in tracker-core's history.rs
+const DOWNGRADE_MAX_PCT = 80
+const DOWNGRADE_DAYS = 14
+const DOWNGRADE_WEEKLY = 2
+const DOWNGRADE_FIVE_HOUR = 5
+
+/**
+ * Why a plan that fits is not told to go a plan lower, as `advise` in tracker-core's history.rs decides it:
+ * no published ratio, a five-hour or weekly peak the plan below would push over 80 %, or too little data
+ * watched to its end. `null` when none of these holds.
+ */
+export function fitsReason(a: PlanAdvice): { key: 'noRatio' | 'fitsProj' | 'fitsProjWeek' | 'fitsNeedData'; proj?: number } | null {
+  const ratio = a.session_ratio
+  if (ratio === null) return { key: 'noRatio' }
+  const worst = (complete: number | null, seen: number | null) => {
+    const v = [complete, seen === null ? null : seen * ratio].filter((x): x is number => x !== null)
+    return v.length ? Math.max(...v) : null
+  }
+  const five = worst(a.projected_five_hour, a.five_hour.peak_seen)
+  if (five !== null && five > DOWNGRADE_MAX_PCT) return { key: 'fitsProj', proj: five }
+  const week = worst(a.projected_weekly_if_same_ratio, a.weekly.peak_seen)
+  if (week !== null && week > DOWNGRADE_MAX_PCT) return { key: 'fitsProjWeek', proj: week }
+  const enough = a.observed_days >= DOWNGRADE_DAYS && a.weekly.complete >= DOWNGRADE_WEEKLY && a.five_hour.complete >= DOWNGRADE_FIVE_HOUR
+  return enough && a.projected_five_hour !== null && a.projected_weekly_if_same_ratio !== null ? null : { key: 'fitsNeedData' }
+}
 
 /** Monthly price: the account's own on this plan, else the provider's own while on the provider's plan, else the list price. A free or API plan never takes a price entered earlier for another plan. */
 export function planPrice(s: Settings | null, p: Provider, plan: PlanDef | undefined, account: string | null = null): { usd: number | null; custom: boolean } {

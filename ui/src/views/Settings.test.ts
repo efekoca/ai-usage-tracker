@@ -148,6 +148,56 @@ describe('the Settings page', () => {
     expect(mocks.savePricing.mock.calls[0][0].user_aliases).toEqual({})
   })
 
+  it('saves a price typed into a cell before the cell is left, keeps edits across tabs, and holds a cell that is not a price', async () => {
+    const listed = { id: 'claude-x', provider: 'anthropic', aliases: [], input: 3, output: 15, cache_read: 0.3, cache_write_5m: 3.75, cache_write_1h: 6, verified_at: null, notes: null }
+    mocks.pricing.mockResolvedValue({ file: { updated_at: '2026-11-01', models: [listed], sources: {}, user_aliases: {} }, origin: 'bundled', base: [listed], status: null, can_update: false })
+    mocks.savePricing.mockResolvedValue(undefined)
+    navigate('settings:pricing')
+    const t = await render()
+    const save = () => [...t.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Save prices')!
+    const cell = (k: string) => t.querySelector<HTMLInputElement>(`input[aria-label="claude-x: ${k}"]`)!
+    expect(save().disabled).toBe(true)
+    cell('Input').value = '4'
+    cell('Input').dispatchEvent(new Event('input', { bubbles: true }))
+    flushSync()
+    expect(save().disabled, 'Save works while the cell still has the focus').toBe(false)
+    cell('Input').dispatchEvent(new Event('change', { bubbles: true }))
+    flushSync()
+
+    t.querySelector<HTMLButtonElement>('[data-tab="general"]')!.click()
+    await settle()
+    t.querySelector<HTMLButtonElement>('[data-tab="pricing"]')!.click()
+    await settle()
+    expect(cell('Input').value).toBe('4')
+    expect(t.querySelector('#settings-pricing .bar-note')?.textContent).toBe('You have unsaved changes.')
+
+    cell('Output').value = 'x'
+    cell('Output').dispatchEvent(new Event('change', { bubbles: true }))
+    flushSync()
+    expect(cell('Output').value, 'the text stays so it can be fixed').toBe('x')
+    expect(cell('Output').getAttribute('aria-invalid')).toBe('true')
+    expect(document.getElementById(cell('Output').getAttribute('aria-describedby')!)?.textContent).toContain('claude-x (Output)')
+    expect(save().disabled).toBe(true)
+    cell('Output').value = '16'
+    cell('Output').dispatchEvent(new Event('change', { bubbles: true }))
+    flushSync()
+    save().click()
+    await settle()
+    const sent = mocks.savePricing.mock.calls[0][0].models[0]
+    expect([sent.input, sent.output]).toEqual([4, 16])
+  })
+
+  it('opens the tab and its section from the list with Home and End', async () => {
+    const t = await render()
+    const general = t.querySelector<HTMLButtonElement>('[data-tab="general"]')!
+    general.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))
+    flushSync()
+    expect(app.settingsTab).toBe('about')
+    const panel = t.querySelector('[role=tabpanel]')!
+    expect(panel.getAttribute('aria-labelledby')).toBe('settings-tab-about')
+    expect(t.querySelector('#settings-tab-about')?.getAttribute('aria-controls')).toBe(panel.id)
+  })
+
   it('shows the full-archive backup note in Privacy and data', async () => {
     navigate('settings:data')
     const t = await render()

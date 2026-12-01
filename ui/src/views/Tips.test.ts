@@ -195,7 +195,7 @@ describe('the Tips view', () => {
     await settle()
 
     expect(target.querySelector('.summary')).toBeNull()
-    expect(target.querySelector('.healthy')?.textContent).toContain('Nothing in this period')
+    expect(target.querySelector('.healthy')?.textContent).toContain('None of the checks below found anything')
     expect(target.querySelector('.sub-findings')).not.toBeNull()
 
     mocks.tips.mockRejectedValue(new Error('boom'))

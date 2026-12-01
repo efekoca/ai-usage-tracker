@@ -22,12 +22,16 @@
       checking = false
     }
   }
+  let asking = $state(false)
   async function installNow(v: string) {
-    if (!(await ask(t('settings.updates.confirm', { v }), { title: t('settings.updates'), kind: 'info' }))) return
+    if (asking) return
+    asking = true
     try {
-      await api.installUpdate()
+      if (await ask(t('settings.updates.confirm', { v }), { title: t('settings.updates'), kind: 'info' })) await api.installUpdate()
     } catch (e) {
       flash(String(e) === 'update_install_manual' ? t('settings.updates.manual') : t('common.error', { e: String(e) }), true)
+    } finally {
+      asking = false
     }
   }
 </script>
@@ -63,10 +67,16 @@
       </div>
       <div class="row">
         {#if upd.available && !upd.installing}
-          <button class="btn primary" onclick={() => installNow(upd.available!.version)}><Icon name="download" size={15} />{t('settings.updates.install')}</button>
+          <button class="btn primary" disabled={asking} onclick={() => installNow(upd.available!.version)}><Icon name="download" size={15} />{t('settings.updates.install')}</button>
         {/if}
         <button class="btn" onclick={checkNow} disabled={checking || upd.checking || upd.installing}><Icon name="refresh" size={15} />{checking || upd.checking ? t('settings.updates.checking') : t('settings.updates.check')}</button>
       </div>
+    </div>
+  {:else}
+    <!-- the status could not be read: the check reads it again -->
+    <div class="item">
+      <span class="subtle small" role="status">{t('settings.updates.unread')}</span>
+      <button class="btn" onclick={checkNow} disabled={checking}><Icon name="refresh" size={15} />{checking ? t('settings.updates.checking') : t('settings.updates.check')}</button>
     </div>
   {/if}
 </section>

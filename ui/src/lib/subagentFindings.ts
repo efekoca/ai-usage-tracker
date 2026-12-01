@@ -45,7 +45,8 @@ export function subagentFindings(data: SubagentCache | null): SubagentFinding[] 
       out.push({ tone: 'warn', text: t('subcache.f.subLowerPlain', { pts: fmtDec(mainHit - subHit, 1), ...both }) })
     }
   }
-  if (writeShare !== null && priced(data.subagents)) {
+  // an unpriced main conversation would make the subagents' share look like all of it
+  if (writeShare !== null && priced(data.subagents) && (data.main.events === 0 || priced(data.main))) {
     out.push({ tone: 'info', text: t('subcache.f.writeShare', { pct: fmtPct(writeShare, 1), usd: fmtMoney(data.subagents.cost.cache_write) }) })
   }
   const subTtl = oneHour(data.subagents.tokens)

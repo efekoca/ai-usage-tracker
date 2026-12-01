@@ -4,12 +4,24 @@
     value = $bindable(),
     label,
     tabs = false,
+    id,
     onchange,
-  }: { options: { value: T; label: string; swatch?: string }[]; value: T; label: string; tabs?: boolean; onchange?: (v: T) => void } = $props()
+  }: {
+    options: { value: T; label: string; swatch?: string }[]
+    value: T
+    label: string
+    tabs?: boolean
+    /** With `tabs`: each tab is `{id}-tab-{value}` and controls the panel `{id}-panel`. */
+    id?: string
+    onchange?: (v: T) => unknown
+  } = $props()
 
   let buttons: HTMLButtonElement[] = $state([])
   let root: HTMLDivElement | undefined = $state()
-  const index = $derived(Math.max(0, options.findIndex((o) => o.value === value)))
+  // with a handler the owner's value decides; a choice it is still saving shows meanwhile, and a failed save puts the saved one back
+  let pending: T | null = $state(null)
+  const current = $derived(pending ?? value)
+  const index = $derived(Math.max(0, options.findIndex((o) => o.value === current)))
 
   // segments can differ in width (labels vary by language), so the thumb follows the real button
   let thumb = $state({ left: 2, width: 0 })
@@ -28,17 +40,29 @@
   })
 
   function select(i: number, focus = false) {
-    const o = options[(i + options.length) % options.length]
-    value = o.value
-    onchange?.(o.value)
-    if (focus) buttons[(i + options.length) % options.length]?.focus()
+    const n = (i + options.length) % options.length
+    const o = options[n]
+    if (focus) buttons[n]?.focus()
+    if (o.value === current) return
+    if (!onchange) {
+      value = o.value
+      return
+    }
+    const saved = onchange(o.value)
+    if (typeof (saved as PromiseLike<unknown> | undefined)?.then !== 'function') return
+    pending = o.value
+    const done = () => {
+      if (pending === o.value) pending = null
+    }
+    ;(saved as PromiseLike<unknown>).then(done, done)
   }
 
+  // tabs run across, so the up and down keys stay with the page
   function key(e: KeyboardEvent) {
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+    if (e.key === 'ArrowRight' || (!tabs && e.key === 'ArrowDown')) {
       e.preventDefault()
       select(index + 1, true)
-    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+    } else if (e.key === 'ArrowLeft' || (!tabs && e.key === 'ArrowUp')) {
       e.preventDefault()
       select(index - 1, true)
     } else if (e.key === 'Home') {
@@ -57,11 +81,13 @@
     <button
       bind:this={buttons[i]}
       type="button"
+      id={tabs && id ? `${id}-tab-${o.value}` : undefined}
       role={tabs ? 'tab' : 'radio'}
-      aria-selected={tabs ? o.value === value : undefined}
-      aria-checked={tabs ? undefined : o.value === value}
-      tabindex={o.value === value ? 0 : -1}
-      class:on={o.value === value}
+      aria-selected={tabs ? o.value === current : undefined}
+      aria-checked={tabs ? undefined : o.value === current}
+      aria-controls={tabs && id ? `${id}-panel` : undefined}
+      tabindex={i === index ? 0 : -1}
+      class:on={o.value === current}
       onclick={() => select(i)}>{#if o.swatch}<i class="swatch" style="background:{o.swatch}" aria-hidden="true"></i>{/if}{o.label}</button
     >
   {/each}

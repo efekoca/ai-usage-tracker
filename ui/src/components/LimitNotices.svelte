@@ -1,11 +1,26 @@
 <script lang="ts" module>
-  // Antigravity seen in use once this run: a filter to other tools or a quiet period does not take the notice away
-  let agUsed = false
+  import { api } from '../lib/api'
+
+  // Antigravity's app or IDE has data on this computer, whatever the period, filter or archive shows: looked up once a run, and only where the notice could show
+  let agOnDisk: Promise<boolean> | null = null
+  function antigravityOnDisk(): Promise<boolean> {
+    agOnDisk ??= Promise.resolve()
+      .then(() => api.detectSources())
+      .then(
+        (list) => list.some((s) => s.id === 'antigravity' && s.found && s.file_count > 0),
+        () => {
+          agOnDisk = null
+          return false
+        },
+      )
+    return agOnDisk
+  }
 </script>
 
 <script lang="ts">
   import { app, navigate } from '../lib/store.svelte'
-  import { api, type CaptureStatus, type Provider } from '../lib/api'
+  import { type CaptureStatus, type Provider } from '../lib/api'
+  import { onSubscription } from '../lib/plans'
   import { t } from '../lib/i18n.svelte'
   import Icon from './Icon.svelte'
   import SignInSteps from './SignInSteps.svelte'
@@ -36,7 +51,7 @@
               st.claude_poll &&
               st.claude_candidates_found &&
               st.claude.last_error === 'claude_no_plan_limits' &&
-              app.settings?.plans.anthropic !== 'api' &&
+              onSubscription(app.settings, app.accounts, 'anthropic') &&
               sources.some((s) => ['claude_code', 'cowork', 'claude_desktop'].includes(s)) &&
               !arriving('anthropic'),
             binary: st.claude.binary,
@@ -47,7 +62,7 @@
               st.codex_poll &&
               st.codex_candidates_found &&
               st.codex.last_error === 'codex_not_signed_in' &&
-              app.settings?.plans.openai !== 'api' &&
+              onSubscription(app.settings, app.accounts, 'openai') &&
               sources.includes('codex') &&
               !arriving('openai'),
             binary: st.codex.binary,
@@ -58,7 +73,7 @@
               st.antigravity_poll &&
               st.antigravity_candidates_found &&
               st.antigravity.last_error === 'agy_not_signed_in' &&
-              app.settings?.plans.google !== 'api' &&
+              onSubscription(app.settings, app.accounts, 'google') &&
               sources.includes('antigravity') &&
               !arriving('google'),
             binary: st.antigravity.binary,
@@ -67,10 +82,15 @@
   )
   // Antigravity is in use (app or IDE) but only the agy CLI can read its limits
   const agInReport = $derived((app.report?.by_tool ?? []).some((g) => g.key === 'antigravity'))
+  const agMissing = $derived(!!st && st.antigravity_poll && !st.antigravity_candidates_found && sources.includes('antigravity') && !live('google'))
+  let agFound = $state(false)
   $effect(() => {
-    if (agInReport) agUsed = true
+    if (!agMissing || agInReport) return
+    let alive = true
+    antigravityOnDisk().then((v) => alive && (agFound = v))
+    return () => (alive = false)
   })
-  const agy = $derived(!!st && st.antigravity_poll && !st.antigravity_candidates_found && sources.includes('antigravity') && (agInReport || agUsed) && !live('google'))
+  const agy = $derived(agMissing && (agInReport || agFound))
   const OF = { claude: 'anthropic', codex: 'openai', antigravity: 'google' } as const
   $effect(() => {
     covered = [...signedOut.map((s) => OF[s.kind]), ...(agy ? (['google'] as const) : [])]

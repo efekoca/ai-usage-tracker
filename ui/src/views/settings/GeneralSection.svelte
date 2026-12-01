@@ -13,7 +13,7 @@
   let newCurrency = $state('')
   function pickCurrency(c: string) {
     newCurrency = c === s.currency || c === 'USD' ? '' : c
-    if (c === 'USD' && s.currency !== 'USD') saveSettings({ currency: c })
+    if (c === 'USD' && s.currency !== 'USD') guard(() => saveSettings({ currency: c }))
   }
   function setRate(el: HTMLInputElement) {
     const n = parseNumber(el.value)
@@ -21,7 +21,7 @@
       el.value = newCurrency ? '' : fmtInput(s.fx_rate)
       return
     }
-    saveSettings(newCurrency ? { currency: newCurrency, fx_rate: n } : { fx_rate: n })
+    guard(() => saveSettings(newCurrency ? { currency: newCurrency, fx_rate: n } : { fx_rate: n }))
     newCurrency = ''
   }
 </script>
@@ -30,16 +30,16 @@
   <h2>{t('settings.general')}</h2>
   <div class="item">
     <span>{t('settings.language')}</span>
-    <Select label={t('settings.language')} value={s.language} minWidth={170} options={[{ value: 'system', label: t('settings.language.system') }, { value: 'tr', label: 'Türkçe' }, { value: 'en', label: 'English' }]} onchange={(v) => saveSettings({ language: v as 'system' | 'tr' | 'en' })} />
+    <Select label={t('settings.language')} value={s.language} minWidth={170} options={[{ value: 'system', label: t('settings.language.system') }, { value: 'tr', label: 'Türkçe' }, { value: 'en', label: 'English' }]} onchange={(v) => guard(() => saveSettings({ language: v as 'system' | 'tr' | 'en' }))} />
   </div>
   <div class="item">
     <span>{t('settings.theme')}</span>
-    <Segmented label={t('settings.theme')} value={s.theme} options={[{ value: 'system', label: t('settings.theme.system') }, { value: 'light', label: t('settings.theme.light') }, { value: 'dark', label: t('settings.theme.dark') }]} onchange={(v) => saveSettings({ theme: v })} />
+    <Segmented label={t('settings.theme')} value={s.theme} options={[{ value: 'system', label: t('settings.theme.system') }, { value: 'light', label: t('settings.theme.light') }, { value: 'dark', label: t('settings.theme.dark') }]} onchange={(v) => guard(() => saveSettings({ theme: v }))} />
   </div>
   {#if app.info?.accent_color}
     <div class="item">
       <div><span>{t('settings.accent')}</span><div class="subtle small">{t('settings.accent.help')}</div></div>
-      <Segmented label={t('settings.accent')} value={s.accent} options={[{ value: 'app', label: t('settings.accent.app') }, { value: 'system', label: t('settings.accent.system') }]} onchange={(v) => saveSettings({ accent: v })} />
+      <Segmented label={t('settings.accent')} value={s.accent} options={[{ value: 'app', label: t('settings.accent.app') }, { value: 'system', label: t('settings.accent.system') }]} onchange={(v) => guard(() => saveSettings({ accent: v }))} />
     </div>
   {/if}
   <div class="item">
@@ -64,7 +64,7 @@
   {#if app.info?.platform === 'macos'}
     <div class="item">
       <div><span>{t('settings.dock')}</span><div class="subtle small">{t('settings.dock.help')}</div></div>
-      <Toggle checked={s.show_in_dock} label={t('settings.dock')} onchange={(v) => saveSettings({ show_in_dock: v })} />
+      <Toggle checked={s.show_in_dock} label={t('settings.dock')} onchange={(v) => guard(() => saveSettings({ show_in_dock: v }))} />
     </div>
   {/if}
   <div class="item" id="settings-budget">

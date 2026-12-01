@@ -14,11 +14,19 @@
     warn = s.widget.warn_at
     high = s.widget.high_at
   })
+  // while one slider moves the other makes way, so warning never shows above high
+  function slide(which: 'warn_at' | 'high_at', v: number) {
+    if (which === 'warn_at') {
+      warn = v
+      high = Math.max(high, v)
+    } else {
+      high = v
+      warn = Math.min(warn, v)
+    }
+  }
   function setThreshold(which: 'warn_at' | 'high_at', v: number) {
-    const nextWarn = which === 'warn_at' ? v : Math.min(warn, v)
-    const nextHigh = which === 'high_at' ? v : Math.max(high, v)
-    warn = nextWarn
-    high = nextHigh
+    slide(which, v)
+    const [nextWarn, nextHigh] = [warn, high]
     saveSettings((c) => ({ widget: { ...c.widget, warn_at: nextWarn, high_at: nextHigh } }))
   }
 
@@ -43,14 +51,14 @@
   <div class="item">
     <span><i class="dot warn"></i>{t('ws.warn')}</span>
     <div class="row slider">
-      <input type="range" min="1" max="100" step="1" value={warn} aria-label={t('ws.warn')} oninput={(e) => (warn = Number(e.currentTarget.value))} onchange={(e) => setThreshold('warn_at', Number(e.currentTarget.value))} />
+      <input type="range" min="1" max="100" step="1" value={warn} aria-label={t('ws.warn')} aria-valuetext={fmtPct(warn)} oninput={(e) => slide('warn_at', Number(e.currentTarget.value))} onchange={(e) => setThreshold('warn_at', Number(e.currentTarget.value))} />
       <span class="num val">{fmtPct(warn)}</span>
     </div>
   </div>
   <div class="item">
     <span><i class="dot high"></i>{t('ws.high')}</span>
     <div class="row slider">
-      <input type="range" min="1" max="100" step="1" value={high} aria-label={t('ws.high')} oninput={(e) => (high = Number(e.currentTarget.value))} onchange={(e) => setThreshold('high_at', Number(e.currentTarget.value))} />
+      <input type="range" min="1" max="100" step="1" value={high} aria-label={t('ws.high')} aria-valuetext={fmtPct(high)} oninput={(e) => slide('high_at', Number(e.currentTarget.value))} onchange={(e) => setThreshold('high_at', Number(e.currentTarget.value))} />
       <span class="num val">{fmtPct(high)}</span>
     </div>
   </div>

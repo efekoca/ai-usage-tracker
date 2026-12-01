@@ -20,6 +20,7 @@
 
   let notice = $state<{ text: string; error: boolean } | null>(null)
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
+  $effect(() => () => clearTimeout(noticeTimer))
   // an error stays longer and looks like one
   function flash(msg: string, error = false) {
     clearTimeout(noticeTimer)
@@ -38,11 +39,13 @@
       return msg
     }
   }
+  // the list runs down, and across where the window is narrow, so both arrow pairs move through it
   function onTabKey(e: KeyboardEvent, i: number) {
     const step = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : 0
-    if (!step) return
+    const to = e.key === 'Home' ? 0 : e.key === 'End' ? SECTIONS.length - 1 : step ? (i + step + SECTIONS.length) % SECTIONS.length : -1
+    if (to < 0) return
     e.preventDefault()
-    const next = SECTIONS[(i + step + SECTIONS.length) % SECTIONS.length]
+    const next = SECTIONS[to]
     app.settingsTab = next.id
     ;(e.currentTarget as HTMLElement).parentElement?.querySelector<HTMLButtonElement>(`[data-tab="${next.id}"]`)?.focus()
   }
@@ -54,10 +57,12 @@
 </header>
 
 <div class="layout">
-  <div class="sec-nav" role="tablist" aria-label={t('settings.title')}>
+  <div class="sec-nav" role="tablist" aria-label={t('settings.title')} aria-orientation="vertical">
     {#each SECTIONS as sec, i (sec.id)}
       <button
         role="tab"
+        id="settings-tab-{sec.id}"
+        aria-controls="settings-panel"
         data-tab={sec.id}
         aria-selected={app.settingsTab === sec.id}
         tabindex={app.settingsTab === sec.id ? 0 : -1}
@@ -71,7 +76,7 @@
     {/each}
   </div>
 
-  <div class="pane" role="tabpanel">
+  <div class="pane" role="tabpanel" id="settings-panel" aria-labelledby="settings-tab-{app.settingsTab}">
     {#if app.settingsTab === 'general'}
       <GeneralSection {guard} />
     {:else if app.settingsTab === 'appearance'}
@@ -149,7 +154,8 @@
   .pane {
     min-width: 0;
   }
-  @container main (max-width: 820px) {
+  /* below this the price table (620px) would no longer fit beside the section list */
+  @container main (max-width: 960px) {
     .layout {
       grid-template-columns: 1fr;
     }

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { badgesFor, changeLine, chronotype, heatLevels, longestStreak, peakMonth, periodBounds, previousPeriod, runs, type Facts } from './cards'
+import { badgesFor, changeLine, chronotype, heatLevels, infoFor, longestStreak, peakMonth, periodBounds, previousPeriod, runs, type Facts } from './cards'
 import type { DayPoint, Group, Report, Totals } from './api'
 import { i18n } from './i18n.svelte'
 
@@ -8,6 +8,13 @@ const day = (date: string, tokens: number): DayPoint => ({
 })
 
 describe('summary cards', () => {
+  it('offers only the show-on-card switches a design draws', () => {
+    expect(infoFor('hours', 'month')).toEqual([])
+    expect(infoFor('calendar', 'year')).toEqual(['cost', 'badges', 'arc'])
+    expect(infoFor('summary', 'day')).not.toContain('plan')
+    expect(infoFor('summary', 'month')).toHaveLength(7)
+  })
+
   it('splits bold pieces out of a line', () => {
     expect(runs('**$8,412** API equivalent')).toEqual([{ text: '$8,412', bold: true }, { text: ' API equivalent', bold: false }])
     expect(runs('Worth **4.6×** the plan price')).toEqual([{ text: 'Worth ', bold: false }, { text: '4.6×', bold: true }, { text: ' the plan price', bold: false }])

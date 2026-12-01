@@ -52,6 +52,15 @@
     if (has(`tools.${r.tool}.${r.name}`)) return { main: t(`tools.${r.tool}.${r.name}`), sub: r.name }
     return { main: r.name, sub: '' }
   }
+  // a name two tools share also shows the tool's name, so the color is not the only difference
+  const shared = $derived.by(() => {
+    const by = new Map<string, Set<Tool>>()
+    for (const r of rows) {
+      const main = toolName(r).main
+      by.set(main, (by.get(main) ?? new Set<Tool>()).add(r.tool))
+    }
+    return new Set([...by].filter(([, tools]) => tools.size > 1).map(([main]) => main))
+  })
 </script>
 
 {#if data}
@@ -93,10 +102,10 @@
                   <td class="num">{fmtInt(a.totals.events)}</td>
                   <td class="num">{fmtCompact(a.totals.total_tokens)}</td>
                   <td class="num">
-                    {#if a.totals.unpriced_events === a.totals.events}<span class="unpriced" title={t('overview.unpricedAction')}><Icon name="warning" size={13} /> —</span>{:else}{fmtMoney(a.totals.cost_usd)}{/if}
+                    {#if a.totals.unpriced_events === a.totals.events}<span class="unpriced" title={t('settings.pricing.noPrice')}><Icon name="warning" size={13} /> —</span>{:else}{fmtMoney(a.totals.cost_usd)}{/if}
                   </td>
                   {#if a.totals.unpriced_events === a.totals.events && a.totals.events > 0 && data.agents.some((x) => x.tool === a.tool && x.totals.cost_usd > 0)}
-                    <td class="num subtle" title={t('overview.unpricedAction')}>—</td>
+                    <td class="num subtle" title={t('settings.pricing.noPrice')}>—</td>
                   {:else}
                     <td class="num"><BarValue pct={share * 100} text={fmtPct(share * 100, 1)} /></td>
                   {/if}
@@ -145,6 +154,7 @@
                 <tr>
                   <th scope="row">
                     <span class="tname"><i class="dot" style="background:{toolColor[r.tool]}" title={toolLabel(r.tool)}></i><span>{n.main}</span></span>
+                    {#if shared.has(n.main)}<span class="subtle small sub">{toolLabel(r.tool)}</span>{/if}
                     {#if n.sub}<span class="subtle small sub">{n.sub}</span>{/if}
                   </th>
                   <td class="num">{fmtInt(r.calls)}</td>
@@ -169,7 +179,7 @@
     </section>
   </div>
 {:else if failed}
-  <div class="banner error"><Icon name="warning" size={16} />{t('common.error', { e: failed })}</div>
+  <div class="banner error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: failed })}</div>
 {/if}
 
 <style>

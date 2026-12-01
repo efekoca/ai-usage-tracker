@@ -76,9 +76,13 @@
                 <td class="num">{fmtInt(r.totals.events)}</td>
                 <td class="num">{fmtCompact(r.totals.total_tokens)}</td>
                 <td class="num">
-                  {#if r.totals.unpriced_events === r.totals.events}<span class="subtle" title={t('overview.unpricedAction')}>—</span>{:else}{fmtMoney(r.totals.cost_usd)}{/if}
+                  {#if r.totals.unpriced_events === r.totals.events}<span class="subtle" title={t('settings.pricing.noPrice')}>—</span>{:else}{fmtMoney(r.totals.cost_usd)}{/if}
                 </td>
-                <td class="num"><BarValue pct={(r.totals.cost_usd / total) * 100} text={fmtPct((r.totals.cost_usd / total) * 100, 1)} /></td>
+                {#if r.totals.unpriced_events === r.totals.events}
+                  <td class="num subtle">—</td>
+                {:else}
+                  <td class="num"><BarValue pct={(r.totals.cost_usd / total) * 100} text={fmtPct((r.totals.cost_usd / total) * 100, 1)} /></td>
+                {/if}
                 <td class="num subtle">{fmtDateTime(r.last_ms)}</td>
               </tr>
             {/each}
@@ -91,7 +95,7 @@
     {/if}
   </section>
 {:else if failed}
-  <div class="banner error"><Icon name="warning" size={16} />{t('common.error', { e: failed })}</div>
+  <div class="banner error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: failed })}</div>
 {/if}
 
 <style>

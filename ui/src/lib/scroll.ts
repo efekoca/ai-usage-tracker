@@ -14,7 +14,11 @@ export function scrollPageBack(top: number) {
   follow(document.querySelector<HTMLElement>('main.content > .page'), () => top, false)
 }
 
+/** Stops the follow that runs, so a newer one never has an older one pulling the other way. */
+let stopFollowing = () => {}
+
 function follow(page: HTMLElement | null, offset: () => number | null, smooth = true) {
+  stopFollowing()
   const start = offset()
   if (!page || start === null) return
   let target = start
@@ -30,12 +34,14 @@ function follow(page: HTMLElement | null, offset: () => number | null, smooth = 
       page.scrollTo({ top: now })
     }
   }, 100)
+  const ends = setTimeout(() => stop(), 3000)
   const stop = () => {
     clearInterval(timer)
+    clearTimeout(ends)
     for (const e of ['wheel', 'pointerdown', 'keydown']) window.removeEventListener(e, stop, true)
   }
   for (const e of ['wheel', 'pointerdown', 'keydown']) window.addEventListener(e, stop, { capture: true, once: true })
-  setTimeout(stop, 3000)
+  stopFollowing = stop
 }
 
 /**

@@ -19,6 +19,12 @@ export function rowKind(l: Read): RowKind {
   return 'current'
 }
 
+/** `rowKind` at `now`: an old reading of a full window whose reset is still ahead stays current, since a full window stays full until its reset. */
+export function kindAt(l: Read, now: number): RowKind {
+  const k = rowKind(l)
+  return k === 'outdated' && l.state === 'behind' && l.resets_at !== null && l.resets_at * 1000 > now && (l.used_pct ?? 0) >= 99.5 ? 'current' : k
+}
+
 export interface LimitGroup {
   key: string
   provider: Provider
@@ -70,11 +76,11 @@ export function sortGroups(groups: LimitGroup[]): LimitGroup[] {
 const HEADLINE_RANK: Record<RowKind, number> = { current: 0, estimate: 0, outdated: 1, locked: 2, waiting: 3, unused: 4 }
 
 /** Picks the fullest window to headline a provider's Overview row, leaving the rest in order. */
-export function pickHeadline(rows: LimitView[]): { main: LimitView; rest: LimitView[] } | null {
+export function pickHeadline(rows: LimitView[], now = Date.now()): { main: LimitView; rest: LimitView[] } | null {
   if (!rows.length) return null
   const main = rows.reduce((best, r) => {
-    const rb = HEADLINE_RANK[rowKind(best)]
-    const rr = HEADLINE_RANK[rowKind(r)]
+    const rb = HEADLINE_RANK[kindAt(best, now)]
+    const rr = HEADLINE_RANK[kindAt(r, now)]
     if (rr !== rb) return rr < rb ? r : best
     const pb = best.used_pct ?? -1
     const pr = r.used_pct ?? -1

@@ -13,9 +13,20 @@
   let warnings: ParserWarning[] = $state([])
   let now = $state(Date.now())
   let extraOpen = $state(false)
-  // a click on the fold's title focuses the heading too; only a link's focus (no pointer) opens it
-  let pressing = false
   let warnOpen = $state(false)
+  // a link here (setup's "Add a folder") opens the fold
+  let extraCard: HTMLElement | undefined = $state()
+  $effect(() => {
+    const el = extraCard
+    const show = () => (extraOpen = true)
+    el?.addEventListener('reveal', show)
+    return () => el?.removeEventListener('reveal', show)
+  })
+  // "last scan 2 min ago" moves on while the page stays open
+  $effect(() => {
+    const id = setInterval(() => (now = Date.now()), 30_000)
+    return () => clearInterval(id)
+  })
 
   let loadFailed = $state('')
   let failed = $state('')
@@ -35,7 +46,9 @@
         sources = v
         now = Date.now()
       }),
-      api.parserWarnings().then((v) => void (mine === gen && (warnings = v))),
+      api.parserWarnings().then((v) => {
+        if (mine === gen) warnings = v
+      }),
     ])
     if (mine !== gen) return
     const failed = results.find((x): x is PromiseRejectedResult => x.status === 'rejected')
@@ -75,13 +88,22 @@
   }
 
   async function addFolder(kind: 'claude' | 'codex') {
-    const dir = await open({ directory: true, multiple: false })
+    let dir: string | string[] | null
+    try {
+      dir = await open({ directory: true, multiple: false })
+    } catch (e) {
+      failed = String(e)
+      return
+    }
     if (typeof dir !== 'string') return
+    const picked = dir
+    // a folder is read only while its tool is on, so adding one turns the tool on
+    const source: SourceId = kind === 'claude' ? 'claude_code' : 'codex'
     save((c) => {
       const ep = { ...c.extra_paths }
-      if (kind === 'claude') ep.claude_config_dirs = [...new Set([...ep.claude_config_dirs, dir])]
-      else ep.codex_homes = [...new Set([...ep.codex_homes, dir])]
-      return { extra_paths: ep }
+      if (kind === 'claude') ep.claude_config_dirs = [...new Set([...ep.claude_config_dirs, picked])]
+      else ep.codex_homes = [...new Set([...ep.codex_homes, picked])]
+      return { extra_paths: ep, enabled_sources: c.enabled_sources.includes(source) ? c.enabled_sources : [...c.enabled_sources, source] }
     })
   }
   function removeFolder(kind: 'claude' | 'codex', dir: string) {
@@ -169,28 +191,19 @@
 
 <CapturePanel />
 
-<!-- a link here (setup's "Add a folder") focuses the heading, which opens the fold -->
-<section class="card fold-card extra-card" id="sources-extra">
-  <button
-    type="button"
-    class="fold-head"
-    aria-expanded={extraOpen}
-    onpointerdown={() => {
-      pressing = true
-      // the press's own focus comes before this runs, so a later link still opens the fold
-      setTimeout(() => (pressing = false))
-    }}
-    onclick={() => (extraOpen = !extraOpen)}
-  >
-    <span class="tile small-tile" aria-hidden="true"><Icon name="folder" size={16} /></span>
-    <span class="fold-title">
-      <h2 onfocus={() => !pressing && (extraOpen = true)}>{t('sources.extra')}</h2>
-      {#if extraCount > 0}<span class="meta-pill">{t('sources.extra.count', { n: extraCount })}</span>{/if}
-    </span>
-    <span class="chev" class:up={extraOpen}><Icon name="chevron" size={13} /></span>
-  </button>
+<section class="card fold-card extra-card" id="sources-extra" bind:this={extraCard}>
+  <h2 class="fold-heading">
+    <button type="button" class="fold-head" aria-expanded={extraOpen} aria-controls="sources-extra-body" onclick={() => (extraOpen = !extraOpen)}>
+      <span class="tile small-tile" aria-hidden="true"><Icon name="folder" size={16} /></span>
+      <span class="fold-title">
+        <span>{t('sources.extra')}</span>
+        {#if extraCount > 0}<span class="meta-pill">{t('sources.extra.count', { n: extraCount })}</span>{/if}
+      </span>
+      <span class="chev" class:up={extraOpen} aria-hidden="true"><Icon name="chevron" size={13} /></span>
+    </button>
+  </h2>
   {#if extraOpen}
-    <div class="fold-body">
+    <div class="fold-body" id="sources-extra-body">
       {#each [['claude', t('sources.extra.claude'), app.settings?.extra_paths.claude_config_dirs ?? []], ['codex', t('sources.extra.codex'), app.settings?.extra_paths.codex_homes ?? []]] as [kind, label, dirs] (kind)}
         <div class="extra-group">
           <div class="extra-head">
@@ -202,7 +215,7 @@
               {#each dirs as d (d)}
                 <div class="extra-row">
                   <Icon name="folder" size={14} />
-                  <span class="path">{d}</span>
+                  <span class="path" title={d as string}>{d}</span>
                   <span class="spacer"></span>
                   <button class="btn ghost small icon-btn" aria-label="{t('common.remove')}: {d}" onclick={() => removeFolder(kind as 'claude' | 'codex', d as string)}><Icon name="trash" size={14} /></button>
                 </div>
@@ -217,21 +230,23 @@
 
 {#if warnings.length}
   <section class="card fold-card warn-card">
-    <button type="button" class="fold-head" aria-expanded={warnOpen} onclick={() => (warnOpen = !warnOpen)}>
-      <span class="tile small-tile warn-tile" aria-hidden="true"><Icon name="warning" size={16} /></span>
-      <span class="fold-title">
-        <h2>{t('sources.warnings')}</h2>
-        <span class="badge warn">{warnings.length}</span>
-      </span>
-      <span class="chev" class:up={warnOpen}><Icon name="chevron" size={13} /></span>
-    </button>
+    <h2 class="fold-heading">
+      <button type="button" class="fold-head" aria-expanded={warnOpen} aria-controls="sources-warnings-body" onclick={() => (warnOpen = !warnOpen)}>
+        <span class="tile small-tile warn-tile" aria-hidden="true"><Icon name="warning" size={16} /></span>
+        <span class="fold-title">
+          <span>{t('sources.warnings')}</span>
+          <span class="badge warn">{warnings.length}</span>
+        </span>
+        <span class="chev" class:up={warnOpen} aria-hidden="true"><Icon name="chevron" size={13} /></span>
+      </button>
+    </h2>
     {#if warnOpen}
-      <div class="fold-body">
+      <div class="fold-body" id="sources-warnings-body">
         <p class="subtle small warn-help">{t('sources.warnings.help')}</p>
         <div class="extra-list">
           {#each warnings.slice(0, 20) as w, i (i)}
             <div class="extra-row warn-row">
-              <span class="path">{w.path}</span>
+              <span class="path" title={w.path}>{w.path}</span>
               <span class="spacer"></span>
               <span class="subtle small">{warningText(w.last)} ({w.count})</span>
             </div>
@@ -320,7 +335,7 @@
     color: var(--ink-2);
   }
   .warn-tile {
-    color: var(--serious);
+    color: var(--warn-ink);
   }
   .body {
     flex: 1;
@@ -356,13 +371,14 @@
   }
   .badge.warn {
     background: color-mix(in srgb, var(--serious) 16%, transparent);
-    color: var(--serious);
+    color: var(--warn-ink);
   }
   .badge.off {
     color: var(--ink-3);
   }
   .meta-pill {
     padding: 1px 7px;
+    font-weight: 400;
     border-radius: 6px;
     background: var(--surface-hover);
     color: var(--ink-3);
@@ -421,6 +437,11 @@
     padding: 0;
     overflow: hidden;
   }
+  .fold-heading {
+    margin: 0;
+    font-size: 14.5px;
+    font-weight: 600;
+  }
   .fold-head {
     display: flex;
     align-items: center;
@@ -443,10 +464,6 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
-  }
-  .fold-title h2 {
-    margin: 0;
-    font-size: 14.5px;
   }
   .chev {
     display: inline-flex;

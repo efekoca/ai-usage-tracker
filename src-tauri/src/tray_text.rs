@@ -129,6 +129,8 @@ impl<Tz: TimeZone> Format<'_, Tz> {
         let u = set?[PERIODS.iter().position(|p| *p == item.period)?];
         Some(match item.kind.as_str() {
             "tokens" => self.tokens(u.tokens),
+            // a cost missing some prices is a floor, as the panel and the widget show it
+            "cost" if u.unpriced => format!("≥ {}", self.money(u.cost_usd)),
             "cost" => self.money(u.cost_usd),
             "sessions" if tr => format!("{} konuşma", u.sessions),
             "sessions" => format!("{} {}", u.sessions, if u.sessions == 1 { "session" } else { "sessions" }),
@@ -528,6 +530,8 @@ mod tests {
         let d = Data { usage: Some([Usage { tokens: 950, cost_usd: 30.0, ..Usage::default() }; 3]), ..Data::default() };
         assert_eq!(f.title(&d), "Bugün 950 · Bugün ₺1.245 · 7g 0 konuşma", "no hit rate without prompts");
         assert_eq!(f.title(&Data::default()), "", "usage is shown only when it was read");
+        let floor = Data { usage: Some([Usage { cost_usd: 3.2, unpriced: true, ..Usage::default() }; 3]), ..Data::default() };
+        assert_eq!(fmt(&cfg(vec![usage("cost", "today")], |_| {}), false, &tz).title(&floor), "Today ≥ $3.20", "some requests have no price");
     }
 
     #[test]

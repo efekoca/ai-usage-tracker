@@ -13,15 +13,21 @@
 
   let data = $state<Sessions | null>(null)
   let failed = $state('')
+  let loading = $state(true)
   $effect(() => {
     void app.tick
+    loading = true
     return latest(
       () => api.sessions($state.snapshot(app.period), $state.snapshot(app.filter)),
       (d) => {
         data = d
         failed = ''
+        loading = false
       },
-      (e) => (failed = String(e)),
+      (e) => {
+        failed = String(e)
+        loading = false
+      },
     )
   })
 
@@ -68,7 +74,8 @@
   })
   $effect(() => {
     const key = app.openSession
-    if (!key || !data) return
+    // the list of the period before a change may not have it yet
+    if (!key || !data || loading) return
     const s = data.sessions.find((x) => x.tool + x.session_id === key)
     if (s) {
       app.sessionsTab = 'list'
@@ -132,6 +139,7 @@
 <div class="tabs">
   <Segmented
     tabs
+    id="sessions"
     label={t('nav.sessions')}
     bind:value={app.sessionsTab}
     options={[
@@ -141,11 +149,11 @@
   />
 </div>
 
-<div role="tabpanel">
+<div role="tabpanel" id="sessions-panel" aria-labelledby="sessions-tab-{app.sessionsTab}">
   {#if app.sessionsTab === 'turns'}
     <Turns always />
   {:else if failed}
-    <div class="banner error"><Icon name="warning" size={16} />{t('common.error', { e: failed })}</div>
+    <div class="banner error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: failed })}</div>
   {:else if !data}
     <p class="muted">{t('common.loading')}</p>
   {:else}
@@ -158,7 +166,7 @@
         value={summary.avgCost === null ? '—' : fmtMoney(summary.avgCost)}
         sub={summary.costliest && summary.avgCost !== null ? `${t('sessions.costliest')}: ${fmtMoney(summary.costliest.totals.cost_usd)}` : ''}
       />
-      <StatCell label={t('sessions.maxContext')} value={summary.n ? fmtCompact(summary.maxContext) : '—'} />
+      <StatCell label={t('sessions.maxContext')} value={summary.maxContext ? fmtCompact(summary.maxContext) : '—'} />
     </StatStrip>
 
     <section class="card table-card" bind:this={list}>
@@ -224,7 +232,7 @@
                             [t('metric.cacheRead'), fmtCompact(s.totals.tokens.cache_read), 'var(--s1)'],
                             [t('metric.cacheWrite'), fmtCompact(s.totals.tokens.cache_write), 'var(--warning)'],
                             [t('metric.output'), fmtCompact(s.totals.tokens.output), 'var(--s7)'],
-                            [t('sessions.avgContext'), fmtCompact(s.avg_context), null],
+                            [t('sessions.avgContext'), s.avg_context ? fmtCompact(s.avg_context) : '—', null],
                             [t('sessions.hit'), prompt(s) > 0 ? fmtPct(hit(s) * 100, 1) : '—', null],
                           ] as [label, v, color] (label)}
                             <div class="stat">

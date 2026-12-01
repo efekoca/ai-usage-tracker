@@ -5,6 +5,7 @@
   import { shortModel } from '../lib/caches'
   import { rowToggles } from '../lib/scroll'
   import StatTile from './StatTile.svelte'
+  import Explain from './Explain.svelte'
   import BarValue from './BarValue.svelte'
   import Icon from './Icon.svelte'
   import Columns from './charts/Columns.svelte'
@@ -122,10 +123,7 @@
                       <td class="name">
                         <span class="cname">{label(s.cause)}</span>
                         {#if help(s.cause)}
-                          <span class="tip">
-                            <button class="tip-btn" aria-label={t('cachemiss.about', { cause: label(s.cause) })} aria-describedby="miss-tip-{s.cause}"><Icon name="info" size={12} /></button>
-                            <span class="tip-box" role="tooltip" id="miss-tip-{s.cause}">{help(s.cause)}</span>
-                          </span>
+                          <span class="tip"><Explain text={help(s.cause)} label={t('cachemiss.about', { cause: label(s.cause) })} /></span>
                         {/if}
                       </td>
                       <td class="num">{fmtInt(s.misses)}</td>
@@ -307,53 +305,10 @@
     cursor: default;
   }
   .tip {
-    position: relative;
     display: inline-flex;
     margin-left: 4px;
     vertical-align: -2px;
-  }
-  .tip-btn {
-    display: inline-grid;
-    place-items: center;
-    width: 18px;
-    height: 18px;
-    padding: 0;
-    border: 0;
-    border-radius: 50%;
-    background: transparent;
-    color: var(--ink-3);
-    cursor: help;
-  }
-  .tip-btn:hover,
-  .tip-btn:focus-visible {
-    color: var(--ink);
-    background: var(--surface-hover);
-  }
-  /* beside the icon, so it covers neither the bar above nor the rows below */
-  .tip-box {
-    position: absolute;
-    left: calc(100% + 8px);
-    top: 50%;
-    z-index: 5;
-    width: max-content;
-    max-width: min(260px, 45cqw);
-    padding: 8px 10px;
-    border-radius: 9px;
-    border: 0.5px solid var(--hairline-strong);
-    background: var(--surface);
-    box-shadow: var(--shadow-pop);
-    color: var(--ink-2);
-    font-size: 12px;
-    line-height: 1.45;
     white-space: normal;
-    transform: translateY(-50%);
-    pointer-events: none;
-    /* out of the layout until shown, so a hidden one never widens the page */
-    display: none;
-  }
-  .tip:hover .tip-box,
-  .tip-btn:focus-visible + .tip-box {
-    display: block;
   }
   .legend td.num {
     width: 1%;

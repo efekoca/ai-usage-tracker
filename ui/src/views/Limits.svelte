@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { accountName, accountOf, app, latest, navigate, saveSettings, markTint } from '../lib/store.svelte'
+  import { accountName, accountOf, app, latest, navigate, saveSettings, markTint, type SettingsPatch } from '../lib/store.svelte'
   import { api, providersOf, type CaptureStatus, type LimitHistoryView, type LimitView, type PlanDef, type PlansFile, type Provider, type Route, type Threshold } from '../lib/api'
-  import { accountPlan, autoPlan, priceKey } from '../lib/plans'
-  import { groupLimits, rowKind, sortGroups, type LimitGroup } from '../lib/limitRows'
-  import { fmtCompact, fmtDate, fmtDuration, fmtInput, fmtMoney, fmtPct, fmtWhen, i18n, limitName, limitWindow, listText, parseNumber, t, windowLabel } from '../lib/i18n.svelte'
+  import { accountPlan, autoPlan, choosePlan, onSubscription, priceKey } from '../lib/plans'
+  import { groupLimits, kindAt, sortGroups, type LimitGroup } from '../lib/limitRows'
+  import { fmtCompact, fmtDate, fmtDuration, fmtInput, fmtMoney, fmtPct, fmtSpan, fmtWhen, i18n, limitName, limitWindow, listText, parseNumber, t, windowLabel } from '../lib/i18n.svelte'
   import LimitCard from '../components/LimitCard.svelte'
   import Icon from '../components/Icon.svelte'
   import BrandIcon from '../components/BrandIcon.svelte'
@@ -37,7 +37,7 @@
     const waiting: LimitGroup[] = !capture
       ? []
       : providers
-          .filter((p) => !groups.some((g) => g.provider === p) && !covered.includes(p) && app.settings?.plans[p] !== 'api')
+          .filter((p) => !groups.some((g) => g.provider === p) && !covered.includes(p) && onSubscription(app.settings, app.accounts, p))
           .map((p) => ({ key: `${p}:none`, provider: p, account: null, limit_id: '', active: true, plan: null, rows: [] }))
     return sortGroups([...groups, ...waiting])
   })
@@ -50,20 +50,18 @@
   const left = $derived(app.settings?.limit_display === 'remaining')
   const inUse = $derived(cards.filter((g) => g.active))
   const shown = $derived(inUse.flatMap((g) => g.rows))
-  // a full window first, then the ones this pace fills, soonest first
-  const current = $derived(shown.filter((l) => rowKind(l) === 'current'))
-  // a full window stays full until its reset, even when its last reading is old; one with no reset known may have reset long ago
-  const fullOld = (l: LimitView) => rowKind(l) === 'outdated' && l.state === 'behind' && l.resets_at !== null && l.resets_at * 1000 > now && (l.used_pct ?? 0) >= 99.5
-  const full = $derived(shown.filter((l) => (rowKind(l) === 'current' && (l.used_pct ?? 0) >= 99.5) || fullOld(l)))
+  // a full window first, then the ones this pace fills, soonest first; a full window stays full until its reset, as the cards show it
+  const current = $derived(shown.filter((l) => kindAt(l, now) === 'current'))
+  const full = $derived(current.filter((l) => (l.used_pct ?? 0) >= 99.5))
   const filling = $derived(
     current.filter((l) => (l.used_pct ?? 0) < 99.5 && l.forecast?.kind === 'fills' && l.forecast.fills_at_ms !== null).sort((a, b) => (a.forecast?.fills_at_ms ?? 0) - (b.forecast?.fills_at_ms ?? 0)),
   )
   const short = $derived(full.length + filling.length)
   // an old reading still knows when its window resets; a window a full week holds back frees nothing when it resets
   const nextReset = $derived(
-    shown.filter((l) => ['current', 'outdated'].includes(rowKind(l)) && l.resets_at !== null && l.resets_at * 1000 > now).sort((a, b) => (a.resets_at ?? 0) - (b.resets_at ?? 0))[0] ?? null,
+    shown.filter((l) => ['current', 'outdated'].includes(kindAt(l, now)) && l.resets_at !== null && l.resets_at * 1000 > now).sort((a, b) => (a.resets_at ?? 0) - (b.resets_at ?? 0))[0] ?? null,
   )
-  const unknown = $derived(shown.filter((l) => ['outdated', 'waiting'].includes(rowKind(l)) && !fullOld(l)).length + inUse.filter((g) => !g.rows.length).length)
+  const unknown = $derived(shown.filter((l) => ['outdated', 'waiting'].includes(kindAt(l, now))).length + inUse.filter((g) => !g.rows.length).length)
   // "they all last" only when every window in use is current and its forecast says so
   const allLast = $derived(current.length > 0 && unknown === 0 && current.every((l) => l.forecast?.kind === 'safe' || l.forecast?.kind === 'idle'))
   const rowName = (l: LimitView) => limitWindow(limitName(l.provider, l.limit_id, accountOf(l)), l.window)
@@ -73,13 +71,14 @@
     api.captureStatus().then((s) => (capture = s)).catch(() => {})
   }
 
-  // "Claude Max 5x", "ChatGPT Plus", "Google AI Pro": Google's plan names already carry the brand
+  // "Claude Max 5x", "ChatGPT Plus", "Google AI Pro": Google's plan names already carry the brand. A provider with several accounts has each one's plan.
   const BRAND: Partial<Record<Provider, string>> = { anthropic: 'Claude', openai: 'ChatGPT' }
   const chosen = $derived(
     plans
       ? providers.flatMap((p) => {
-          const pl = plans?.providers[p]?.plans.find((x) => x.id === app.settings?.plans[p])
-          return pl ? [BRAND[p] ? `${BRAND[p]} ${pl.name}` : pl.name] : []
+          const own = app.accounts.filter((a) => a.provider === p && a.id !== null)
+          const list = own.length ? own.map((a) => accountPlan(plans, app.settings, a)) : [plans?.providers[p]?.plans.find((x) => x.id === app.settings?.plans[p])]
+          return [...new Set(list.filter((pl): pl is PlanDef => !!pl).map((pl) => (BRAND[p] ? `${BRAND[p]} ${pl.name}` : pl.name)))]
         })
       : [],
   )
@@ -97,6 +96,21 @@
     )
   })
 
+  let saveFailed = $state('')
+  /** Saves a change; one that fails says so at the top of the page rather than passing unnoticed. */
+  function save(patch: SettingsPatch): Promise<boolean> {
+    return saveSettings(patch).then(
+      () => {
+        saveFailed = ''
+        return true
+      },
+      (e) => {
+        saveFailed = String(e)
+        return false
+      },
+    )
+  }
+
   const fx = $derived(app.settings && app.settings.currency !== 'USD' ? app.settings.fx_rate : 1)
   const budgetText = () => ((app.settings?.monthly_budget_usd ?? 0) > 0 ? fmtInput(Math.round((app.settings?.monthly_budget_usd ?? 0) * fx * 100) / 100) : '')
   function setBudget(el: HTMLInputElement) {
@@ -108,7 +122,7 @@
     }
     // a budget of 0 is off, and the field then shows "Off" as for an empty one
     if (n === 0) el.value = ''
-    saveSettings({ monthly_budget_usd: n / fx })
+    save({ monthly_budget_usd: n / fx })
   }
 
   let routes = $state<Route[]>([])
@@ -127,23 +141,21 @@
   })
   function routeText(r: Route): string {
     const to = accountName(r.to, r.provider)
+    // an account used since its reading may hold less room, so its figures are told as read then
     const go = r.renewed
       ? t('route.renewed', { to })
       : r.five_hour === null
-        ? t('route.goWeek', { to, week: fmtPct(r.seven_day) })
-        : t('route.go', { to, week: fmtPct(r.seven_day), five: fmtPct(r.five_hour) })
-    if (r.from === null) return go
+        ? t(r.behind ? 'route.goWeekBehind' : 'route.goWeek', { to, week: fmtPct(r.seven_day) })
+        : t(r.behind ? 'route.goBehind' : 'route.go', { to, week: fmtPct(r.seven_day), five: fmtPct(r.five_hour) })
+    // the suggestion stands on the other account's last reading, so its age is part of it
+    const seen = !r.renewed && r.observed_ms !== null ? ` ${t('route.seen', { t: fmtDuration(now - r.observed_ms) })}` : ''
+    if (r.from === null) return go + seen
     const from = accountName(r.from, r.provider)
-    return `${go} ${r.from_room <= 0 ? t('route.fromFull', { from }) : t('route.fromLeft', { from, left: fmtPct(r.from_room) })}`
+    return `${go}${seen} ${r.from_room <= 0 ? t('route.fromFull', { from }) : t('route.fromLeft', { from, left: fmtPct(r.from_room) })}`
   }
 
   function setPlan(p: Provider, id: string) {
-    saveSettings((c) => {
-      const next = { ...c.plans }
-      if (id) next[p] = id
-      else delete next[p]
-      return { plans: next }
-    })
+    save((c) => choosePlan(c, p, id))
   }
 
   let draft: Threshold = $state({ provider: 'anthropic', window: 'five_hour', tokens: null, cost_usd: null })
@@ -151,19 +163,21 @@
   let draftValue = $state('')
   const draftProvider = $derived<Provider | undefined>(providers.includes(draft.provider) ? draft.provider : providers[0])
 
-  const reloadLimits = () => api.limits().then((l) => (app.limits = l))
+  function reloadLimits(saved: boolean) {
+    if (saved) api.limits().then((l) => (app.limits = l)).catch(() => {})
+  }
   function addThreshold() {
     const v = parseNumber(draftValue) ?? 0
     if (!(v > 0) || !draftProvider) return
     const th: Threshold = { provider: draftProvider, window: draft.window, tokens: draftKind === 'tokens' ? Math.round(v) : null, cost_usd: draftKind === 'cost' ? v : null }
-    saveSettings((c) => ({ thresholds: [...c.thresholds.filter((x) => !(x.provider === th.provider && x.window === th.window)), th] })).then(reloadLimits)
+    save((c) => ({ thresholds: [...c.thresholds.filter((x) => !(x.provider === th.provider && x.window === th.window)), th] })).then(reloadLimits)
     draftValue = ''
   }
   function removeThreshold(th: Threshold) {
-    saveSettings((c) => ({ thresholds: c.thresholds.filter((x) => !(x.provider === th.provider && x.window === th.window)) })).then(reloadLimits)
+    save((c) => ({ thresholds: c.thresholds.filter((x) => !(x.provider === th.provider && x.window === th.window)) })).then(reloadLimits)
   }
   function rename(id: string, name: string) {
-    saveSettings((c) => {
+    save((c) => {
       const next = { ...c.account_names }
       if (name.trim()) next[id] = name.trim()
       else delete next[id]
@@ -171,7 +185,7 @@
     })
   }
   function setAccountPlan(id: string, plan: string) {
-    saveSettings((c) => {
+    save((c) => {
       const next = { ...c.account_plans }
       if (plan) next[id] = plan
       else delete next[id]
@@ -181,7 +195,7 @@
   function setAccountPrice(key: string, raw: string): boolean {
     const v = parseNumber(raw)
     if (raw.trim() !== '' && !(v !== null && v > 0)) return false
-    saveSettings((c) => {
+    save((c) => {
       const next = { ...c.account_prices }
       if (v !== null && v > 0) next[key] = v
       else delete next[key]
@@ -199,7 +213,7 @@
   function setRenewal(key: string, raw: string): boolean {
     const v = raw.trim() === '' ? null : Number(raw.trim())
     if (v !== null && !(Number.isInteger(v) && v >= 1 && v <= 31)) return false
-    saveSettings((c) => {
+    save((c) => {
       const next = { ...c.renewal_days }
       if (v !== null) next[key] = v
       else delete next[key]
@@ -212,7 +226,7 @@
     // an empty field removes the custom price; text that is not a price changes nothing
     const v = parseNumber(raw)
     if (raw.trim() !== '' && !(v !== null && v > 0)) return false
-    saveSettings((c) => {
+    save((c) => {
       const next = { ...c.plan_prices }
       if (v !== null && v > 0) next[p] = v
       else delete next[p]
@@ -231,8 +245,12 @@
 
 <header class="bar">
   <h1>{t('limits.title')}</h1>
+</header>
+<!-- the tabs sit under the title, as on the pages with a period bar -->
+<div class="tabs">
   <Segmented
     tabs
+    id="limits"
     label={t('limits.title')}
     bind:value={app.limitsTab}
     options={[
@@ -241,8 +259,13 @@
       { value: 'plans', label: t('limits.tab.plans') },
     ]}
   />
-</header>
+</div>
 
+{#if saveFailed}
+  <div class="banner failed error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: saveFailed })}</div>
+{/if}
+
+<div role="tabpanel" id="limits-panel" aria-labelledby="limits-tab-{app.limitsTab}">
 {#if app.limitsTab === 'history'}
   <LimitHistory />
 {:else if app.limitsTab === 'plans'}
@@ -285,7 +308,7 @@
               {@const own = app.settings?.plan_prices?.[p]}
               <label class="price">
                 <span class="subtle small">{t('value.price')}</span>
-                <input class="field" inputmode="decimal" value={fmtInput(own)} placeholder={typeof pl.monthly_usd === 'number' ? `${fmtInput(pl.monthly_usd)} (${t('value.listPrice')})` : '—'} onchange={(e) => { if (!setPrice(p, e.currentTarget.value)) e.currentTarget.value = fmtInput(own) }} title={pl.price_note?.[i18n.lang] ?? ''} />
+                <input class="field" inputmode="decimal" value={fmtInput(own)} placeholder={typeof pl.monthly_usd === 'number' ? `${fmtInput(pl.monthly_usd)} (${t('value.listPrice')})` : '—'} aria-label={listText([plans.providers[p].label, t('value.price')])} onchange={(e) => { if (!setPrice(p, e.currentTarget.value)) e.currentTarget.value = fmtInput(own) }} title={pl.price_note?.[i18n.lang] ?? ''} />
               </label>
               {@const day = app.settings?.renewal_days?.[p]}
               <label class="price" title={t('value.renewal.help')}>
@@ -402,19 +425,19 @@
   {/if}
 
   {#if cards.length}
-    <section class="glance" aria-label={t('limits.pace.title')}>
+    <section class="glance card" aria-label={t('limits.pace.title')}>
       <div class="tiles">
-        <div class="card tile">
+        <div class="tile">
           <span class="tile-label">{t('limits.sum.fills')}</span>
           <b class="tile-val" class:bad={short > 0}>{short ? t('limits.sum.count', { n: short }) : t('limits.sum.none')}</b>
           <span class="tile-sub">{full.length ? t('limits.sum.full', { name: rowName(full[0]) }) : filling.length ? t('limits.sum.fillsAt', { name: rowName(filling[0]), t: fmtWhen(filling[0].forecast?.fills_at_ms ?? 0) }) : allLast ? t('limits.sum.fillsNone') : t('limits.sum.fillsUnknown')}</span>
         </div>
-        <div class="card tile">
+        <div class="tile">
           <span class="tile-label">{t('limits.sum.next')}</span>
-          <b class="tile-val num">{nextReset ? fmtDuration((nextReset.resets_at ?? 0) * 1000 - now) : t('limits.sum.none')}</b>
+          <b class="tile-val num">{nextReset ? fmtSpan((nextReset.resets_at ?? 0) * 1000 - now) : t('limits.sum.none')}</b>
           <span class="tile-sub">{nextReset ? rowName(nextReset) : t('limits.sum.nextNone')}</span>
         </div>
-        <div class="card tile">
+        <div class="tile">
           <span class="tile-label">{t('limits.sum.unknown')}</span>
           <b class="tile-val">{unknown ? t('limits.sum.count', { n: unknown }) : t('limits.sum.none')}</b>
           <span class="tile-sub">{unknown ? t('limits.sum.unknownSub') : t('limits.sum.unknownNone')}</span>
@@ -426,12 +449,12 @@
   {#each routes as r (r.provider)}
     <div class="route" role="status">
       <span class="route-text"><b>{t('route.title')}</b> {routeText(r)}</span>
-      <button type="button" class="txt" onclick={() => saveSettings({ router_page: false })}>{t('route.off')}</button>
+      <button type="button" class="txt" onclick={() => save({ router_page: false })}>{t('route.off')}</button>
     </div>
   {/each}
 
   <LimitNotices bind:covered bind:st={capture} />
-  {#if providers.includes('anthropic') && app.settings?.plans.anthropic !== 'api'}<EarlyRestartNotice />{/if}
+  {#if providers.includes('anthropic') && onSubscription(app.settings, app.accounts, 'anthropic')}<EarlyRestartNotice />{/if}
 
   {#if cards.length === 0 && covered.length === 0}
     <div class="banner"><Icon name="info" size={16} />{t('limits.none')}</div>
@@ -470,6 +493,7 @@
     </div>
   {/if}
 {/if}
+</div>
 
 <style>
   .auto-link {
@@ -523,21 +547,25 @@
     text-decoration-color: var(--hairline-strong);
   }
   /* three side by side, or three compact rows when they would not fit: never two over one */
+  /* one card split by thin lines, as the figures on Usage and Conversations */
   .glance {
     container-type: inline-size;
-    margin-bottom: 14px;
+    padding: 0;
+    margin-bottom: 16px;
   }
   .tiles {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
   }
   .tile {
     display: flex;
     flex-direction: column;
     gap: 3px;
-    padding: 14px 16px 15px;
+    padding: 16px 18px;
     min-width: 0;
+  }
+  .tile + .tile {
+    border-left: 0.5px solid var(--hairline);
   }
   .tile-label,
   .tile-sub {
@@ -552,7 +580,7 @@
     overflow: hidden;
   }
   .tile-val {
-    font-size: 22px;
+    font-size: 24px;
     font-weight: 700;
     letter-spacing: -0.02em;
     white-space: nowrap;
@@ -560,7 +588,10 @@
   @container (max-width: 540px) {
     .tiles {
       grid-template-columns: minmax(0, 1fr);
-      gap: 8px;
+    }
+    .tile + .tile {
+      border-left: 0;
+      border-top: 0.5px solid var(--hairline);
     }
     .tile {
       display: grid;
@@ -584,7 +615,7 @@
     }
   }
   .tile-val.bad {
-    color: color-mix(in srgb, var(--serious) 70%, var(--ink));
+    color: var(--warn-ink);
   }
   /* the keys move under the title as one group when they do not fit beside it */
   .legend {
@@ -649,12 +680,14 @@
     width: 52px;
     text-align: center;
   }
+  /* the tabs sit at the right, as on Share and Widget */
   header.bar {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     flex-wrap: wrap;
     gap: 8px 12px;
-    padding: 16px 0 14px;
+    padding: 12px 0 16px;
   }
   section,
   .failed {
@@ -723,7 +756,7 @@
   .in-use {
     font-size: 12px;
     font-weight: 560;
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .accounts h2 {
     display: flex;
@@ -779,6 +812,18 @@
       display: none;
     }
   }
+  /* too narrow for the price and renewal fields beside the name: one under another */
+  @container accounts (max-width: 600px) {
+    .acct-row {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .acct-row > span:empty {
+      display: none;
+    }
+    .reqs {
+      text-align: left;
+    }
+  }
   .unknown {
     font-weight: 600;
     color: var(--ink-2);
@@ -807,8 +852,10 @@
     margin: 0 0 14px;
     color: var(--ink-3);
   }
+  /* rounded as the card in it, so the ring a link draws around it follows its corners */
   .value {
     margin-bottom: 16px;
+    border-radius: var(--radius);
   }
   h2.section {
     display: flex;
@@ -832,5 +879,8 @@
   }
   .budget .field {
     width: 140px;
+  }
+  .tabs {
+    margin-bottom: 16px;
   }
 </style>

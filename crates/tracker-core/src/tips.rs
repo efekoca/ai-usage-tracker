@@ -91,17 +91,13 @@ pub struct Rebuilds {
     pub sessions: u64,
     pub tokens: u64,
     pub extra_usd: f64,
-    /// The tokens each rebuilt request wrote again, by [`rebuild_key`].
-    pub rewritten: HashMap<RebuildKey, u64>,
+    /// The tokens each rebuilt request wrote again, by its place in the events given: another
+    /// request logged in the same millisecond can match it in every field.
+    pub rewritten: HashMap<usize, u64>,
 }
 
-/// A request's conversation, thread, model, account, whether an advisor answered it, and time:
-/// a subagent or advisor row logged in the same millisecond is another request.
-pub type RebuildKey = (String, String, String, Option<String>, bool, i64);
-
-pub fn rebuild_key(e: &EventRow) -> RebuildKey {
-    (e.session_id.clone().unwrap_or_default(), e.thread_id.clone().unwrap_or_default(), e.model.clone(), e.account.clone(), e.advisor, e.ts_ms)
-}
+/// A conversation, thread, model and account: one cache.
+type ThreadKey<'a> = (&'a str, &'a str, &'a str, Option<&'a str>);
 
 /// Claude requests that wrote their whole context to the cache again after a pause longer
 /// than the cache lifetime (5 minutes, or an hour for conversations writing 1-hour entries).
@@ -119,18 +115,18 @@ pub fn cache_rebuilds_since(events: &[EventRow], from_ms: i64, book: &PriceBook)
     // the cache is per model and account, so each one's requests in a conversation are a sequence
     // of their own: a switch to another account writes its cache anew after any pause. An
     // advisor's cache is its own, as in `insights::live_caches`.
-    let mut threads: HashMap<(&str, &str, &str, Option<&str>), Vec<&EventRow>> = HashMap::new();
-    for e in events.iter().filter(|e| e.tool.provider() == Some(Provider::Anthropic) && e.accuracy != Accuracy::Captured && !e.advisor) {
+    let mut threads: HashMap<ThreadKey, Vec<(usize, &EventRow)>> = HashMap::new();
+    for (i, e) in events.iter().enumerate().filter(|(_, e)| e.tool.provider() == Some(Provider::Anthropic) && e.accuracy != Accuracy::Captured && !e.advisor) {
         if let Some(s) = e.session_id.as_deref() {
-            threads.entry((s, e.thread_id.as_deref().unwrap_or(""), e.model.as_str(), e.account.as_deref())).or_default().push(e);
+            threads.entry((s, e.thread_id.as_deref().unwrap_or(""), e.model.as_str(), e.account.as_deref())).or_default().push((i, e));
         }
     }
     let mut r = Rebuilds::default();
     let mut sessions = HashSet::new();
     for (key, mut evs) in threads {
-        evs.sort_by_key(|e| e.ts_ms);
+        evs.sort_by_key(|(_, e)| e.ts_ms);
         for w in evs.windows(2) {
-            let (prev, cur) = (w[0], w[1]);
+            let ((_, prev), (at, cur)) = (w[0], w[1]);
             if cur.ts_ms < from_ms {
                 continue;
             }
@@ -139,7 +135,7 @@ pub fn cache_rebuilds_since(events: &[EventRow], from_ms: i64, book: &PriceBook)
             r.requests += 1;
             r.tokens += rewritten;
             r.extra_usd += extra;
-            r.rewritten.insert(rebuild_key(cur), rewritten);
+            r.rewritten.insert(at, rewritten);
             sessions.insert(key.0);
         }
     }
@@ -168,8 +164,9 @@ pub fn rewrite_extra_usd(book: &PriceBook, cur: &EventRow, rewritten: u64) -> Op
 
 /// The cost the shown findings add together. Each request is priced once without every surcharge
 /// a shown finding names (fast mode, data residency, the long-context tier, a rebuilt cache), so
-/// two that multiply on the same request count their overlap once.
-fn avoidable(book: &PriceBook, events: &[EventRow], shown: &[Tip], rebuilds: &Rebuilds) -> f64 {
+/// two that multiply on the same request count their overlap once. `events` sit in the list
+/// `rebuilds` was found in from `offset` on.
+fn avoidable(book: &PriceBook, events: &[EventRow], shown: &[Tip], rebuilds: &Rebuilds, offset: usize) -> f64 {
     let has = |f: fn(&Tip) -> bool| shown.iter().any(f);
     let (rebuild, long, fast, geo) = (
         has(|t| matches!(t, Tip::CacheRebuild { .. })),
@@ -178,14 +175,14 @@ fn avoidable(book: &PriceBook, events: &[EventRow], shown: &[Tip], rebuilds: &Re
         has(|t| matches!(t, Tip::Residency { .. })),
     );
     let mut sum = 0.0;
-    for e in events {
+    for (at, e) in events.iter().enumerate() {
         let i = input_of(e);
         let Some(actual) = cost(book, &i) else { continue };
         let warm: Tokens;
         let mut base = CostInput { speed: if fast { None } else { i.speed }, inference_geo: if geo { None } else { i.inference_geo }, ..i };
         if rebuild
             && e.accuracy != Accuracy::Captured
-            && let Some(&rw) = rebuilds.rewritten.get(&rebuild_key(e))
+            && let Some(&rw) = rebuilds.rewritten.get(&(offset + at))
         {
             let t = &e.tokens;
             let still_written = t.cache_write.saturating_sub(rw);
@@ -209,6 +206,7 @@ pub fn tips(store: &Store, book: &PriceBook, range: Range, filter: &Filter) -> R
     let total: f64 = events.iter().filter_map(|e| cost(book, &input_of(e))).sum();
     let mut out = Vec::new();
     let rebuilds: Rebuilds;
+    let offset: usize;
 
     // Claude caches explicitly, so its cache writes are logged
     {
@@ -220,6 +218,7 @@ pub fn tips(store: &Store, book: &PriceBook, range: Range, filter: &Filter) -> R
             .into_iter()
             .filter(|e| e.session_id.as_deref().is_some_and(|s| sessions.contains(s)))
             .collect();
+        offset = with_before.len();
         with_before.extend(events.iter().cloned());
         rebuilds = cache_rebuilds_since(&with_before, range.from_ms, book);
         let r = &rebuilds;
@@ -327,6 +326,6 @@ pub fn tips(store: &Store, book: &PriceBook, range: Range, filter: &Filter) -> R
 
     // money first (largest amount first), then the facts without an amount, in rule order
     out.sort_by(|a, b| b.weight().total_cmp(&a.weight()));
-    let avoidable_usd = avoidable(book, &events, &out, &rebuilds);
+    let avoidable_usd = avoidable(book, &events, &out, &rebuilds, offset);
     Ok(Tips { tips: out, requests: events.len() as u64, cost_usd: total, tool_calls, avoidable_usd })
 }

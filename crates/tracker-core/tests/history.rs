@@ -118,6 +118,19 @@ fn a_window_reset_early_ends_where_the_next_one_begins() {
 }
 
 #[test]
+fn a_window_reset_early_ends_where_the_next_one_began_before_its_first_reading() {
+    // the new window began at b - 5 h; it was first read 20 minutes later
+    let a = NOW - 10 * HOUR;
+    let b = a + HOUR;
+    let w = build_windows(&[r(a - 5 * HOUR, 30.0, Some(a)), r(a - 4 * HOUR + 20 * MIN, 2.0, Some(b)), r(b - 10 * MIN, 61.0, Some(b))], FIVE, NOW);
+    assert_eq!((w[0].end_ms, w[1].start_ms), (Some(a - 4 * HOUR), Some(a - 4 * HOUR)), "no time counts toward both");
+
+    // a reset moved later by hours names no window that began before the earlier one's readings
+    let moved = build_windows(&[r(a - 5 * HOUR, 30.0, Some(a)), r(a - HOUR, 80.0, Some(a)), r(a + 30 * MIN, 5.0, Some(a + 3 * HOUR))], FIVE, NOW);
+    assert_eq!((moved[0].end_ms, moved[0].last_ms), (Some(a), a - HOUR), "its own readings stay in it");
+}
+
+#[test]
 fn unused_windows_with_a_moving_reset_are_dropped() {
     // Codex names "now + 5 h" as the reset of a window nobody used yet
     let w = build_windows(&[r(NOW - 20 * MIN, 0.0, Some(NOW - 20 * MIN + FIVE)), r(NOW - 15 * MIN, 0.0, Some(NOW - 15 * MIN + FIVE))], FIVE, NOW);

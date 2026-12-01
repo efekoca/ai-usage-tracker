@@ -9,15 +9,20 @@
   import CompareModels from '../components/CompareModels.svelte'
   import BarValue from '../components/BarValue.svelte'
   import AgentsTools from '../components/AgentsTools.svelte'
+  import EmptyState from '../components/EmptyState.svelte'
 
   let metric: 'tokens' | 'cost' = $state(app.settings?.primary_metric ?? 'tokens')
   const r = $derived(app.report)
   const fmt = $derived(metric === 'tokens' ? fmtCompact : (v: number) => fmtMoney(v))
   const total = $derived(Math.max(1e-9, metric === 'tokens' ? (r?.totals.total_tokens ?? 0) : (r?.totals.cost_usd ?? 0)))
+  // the report lists models by cost
+  const models = $derived(metric === 'tokens' ? [...(r?.by_model ?? [])].sort((a, b) => b.totals.total_tokens - a.totals.total_tokens || a.key.localeCompare(b.key)) : (r?.by_model ?? []))
 </script>
 
 {#if !r}
   {#if app.loading}<p class="muted">{t('common.loading')}</p>{/if}
+{:else if r.totals.events === 0}
+  <EmptyState />
 {:else}
   <div class="head">
     <Segmented label={t('chart.metric')} options={[{ value: 'tokens', label: t('metric.tokens') }, { value: 'cost', label: t('metric.cost') }]} bind:value={metric} />
@@ -39,7 +44,7 @@
           </tr>
         </thead>
         <tbody>
-          {#each r.by_model as g (g.key)}
+          {#each models as g (g.key)}
             {@const v = metric === 'tokens' ? g.totals.total_tokens : g.totals.cost_usd}
             <tr>
               <th scope="row">{g.label}</th>
@@ -49,12 +54,16 @@
               <td class="num">{fmtCompact(g.totals.tokens.cache_write)}</td>
               <td class="num">
                 {#if g.totals.unpriced_events > 0}
-                  <span class="unpriced" title={t('overview.unpricedAction')}><Icon name="warning" size={13} /> —</span>
+                  <span class="unpriced" title={t('settings.pricing.noPrice')}><Icon name="warning" size={13} /> —</span>
                 {:else}
                   {fmtMoney(g.totals.cost_usd)}
                 {/if}
               </td>
-              <td class="num"><BarValue pct={(v / total) * 100} text={fmtPct((v / total) * 100, 1)} /></td>
+              {#if metric === 'cost' && g.totals.unpriced_events > 0}
+                <td class="num subtle">—</td>
+              {:else}
+                <td class="num"><BarValue pct={(v / total) * 100} text={fmtPct((v / total) * 100, 1)} /></td>
+              {/if}
             </tr>
           {/each}
         </tbody>

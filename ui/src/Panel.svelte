@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window'
-  import { api, on, type AppInfo, type PanelData, type Settings } from './lib/api'
+  import { api, on, type AppInfo, type PanelData, type ScanStatus, type Settings } from './lib/api'
   import { applyAppearance } from './lib/store.svelte'
   import { page } from './lib/page.svelte'
   import { fmtClock, t } from './lib/i18n.svelte'
@@ -38,7 +38,10 @@
   }
 
   let lastSize = ''
+  // the panel grows with its modules up to the screen's height; what does not fit scrolls
+  let maxH = $state(0)
   async function fit() {
+    if (window.screen?.availHeight) maxH = window.screen.availHeight - 40
     await tick()
     if (!host) return
     const r = host.getBoundingClientRect()
@@ -108,9 +111,10 @@
     const subs = [
       on('data-changed', update),
       on('scan-progress', () => data && !data.scanning && update()),
-      on('scan-finished', () => {
+      // a scan that could not read some files, or not open the archive, ends without the check mark
+      on<ScanStatus>('scan-finished', (s) => {
         update()
-        finished()
+        finished(!s?.errors)
       }),
       on('update-status', update),
       on<Settings>('settings-changed', (s) => {
@@ -140,7 +144,7 @@
 
 <div class="host" bind:this={host} data-material={material}>
   {#if settings}
-    <section class="cc" aria-label={t('panel.label')}>
+    <section class="cc" aria-label={t('panel.label')} style:max-height={maxH > 200 ? `${maxH}px` : undefined}>
       {#if data?.update}
         <button class="update" onclick={() => act('update')}>
           <span class="dot"><Icon name="download" size={14} /></span>
@@ -187,6 +191,15 @@
     gap: 10px;
     width: 304px;
     padding: 12px;
+    overflow-y: auto;
+    /* the tiles fill the width exactly, so a classic scrollbar would squeeze them; the wheel still scrolls */
+    scrollbar-width: none;
+  }
+  .cc::-webkit-scrollbar {
+    display: none;
+  }
+  .cc > :global(*) {
+    flex-shrink: 0;
   }
   .host[data-material='solid'] .cc {
     --cc-tile: var(--surface);

@@ -444,9 +444,28 @@ fn codex_exec_run(limit: Duration) -> bool {
 }
 
 fn codex_exec(args: &[String]) -> bool {
+    // Codex's options that take the next word as their value (`codex -C e` runs in a folder named e)
+    const VALUED: [&str; 18] = ["-c", "--config", "-i", "--image", "-m", "--model", "-p", "--profile", "-s", "--sandbox", "-a", "--ask-for-approval", "-C", "--cd", "--add-dir", "--local-provider", "--enable", "--disable"];
     // the program's name after either separator: a Windows path reads the same on any system
     let program = |x: &String| x.rsplit(['/', '\\']).next().unwrap_or(x).to_ascii_lowercase();
-    args.first().is_some_and(|x| program(x).starts_with("codex")) && args.iter().skip(1).any(|x| x == "exec" || x == "e")
+    if !args.first().is_some_and(|x| program(x).starts_with("codex")) {
+        return false;
+    }
+    // the subcommand is the first word that is no option or option value
+    let mut rest = args.iter().skip(1);
+    while let Some(a) = rest.next() {
+        if a == "--" {
+            return false;
+        }
+        if a.starts_with('-') {
+            if VALUED.contains(&a.as_str()) {
+                rest.next();
+            }
+            continue;
+        }
+        return a == "exec" || a == "e";
+    }
+    false
 }
 
 /// The arguments of the hook's parent and, through a shell that did not hand its place over, the ones above it.
@@ -975,13 +994,11 @@ fn restore_after_upgrade(app: &AppHandle) {
             }),
             "handoff" => crate::handoff::install(app).and_then(|()| {
                 let s = app.state::<AppState>().update_settings(|s| s.limit_handoff = true)?;
-                write_statusline_options(&app.state::<AppState>().data_dir, &s);
                 let _ = app.emit("settings-changed", &s);
                 Ok("enabled".into())
             }),
             "codex_handoff" => crate::handoff::install_codex(app).and_then(|_| {
                 let s = app.state::<AppState>().update_settings(|s| s.codex_handoff = true)?;
-                write_statusline_options(&app.state::<AppState>().data_dir, &s);
                 let _ = app.emit("settings-changed", &s);
                 Ok("enabled".into())
             }),
@@ -1360,7 +1377,8 @@ fn policy_values() -> (Vec<String>, Vec<String>) {
     (Vec::new(), Vec::new())
 }
 
-fn code(e: cs::SettingsError) -> String {
+/// A settings error as a code the app puts in words (`cap.msg.*`).
+pub(crate) fn code(e: cs::SettingsError) -> String {
     match e {
         cs::SettingsError::TelemetryConflict(k) => format!("telemetry_settings_conflict:{k}"),
         cs::SettingsError::Unparseable(d) => format!("settings_unparseable:{d}"),
@@ -1667,7 +1685,7 @@ pub fn resume(app: &AppHandle) {
 }
 
 /// No background reads before onboarding is confirmed, nor for providers the user disabled.
-fn reads_allowed(s: &Settings, sources: &[SourceId]) -> bool {
+pub(crate) fn reads_allowed(s: &Settings, sources: &[SourceId]) -> bool {
     s.onboarded && sources.iter().any(|id| s.enabled_sources.contains(id))
 }
 
@@ -2007,6 +2025,10 @@ mod tests {
         assert!(super::codex_exec(&a(r"C:\tools\codex.exe e --json")));
         assert!(!super::codex_exec(&a("/opt/codex/bin/codex resume")));
         assert!(!super::codex_exec(&a("/usr/bin/node exec")));
+        assert!(super::codex_exec(&a("codex -m gpt-6 --full-auto exec fix")));
+        assert!(!super::codex_exec(&a("codex -C e")), "a folder named e");
+        assert!(!super::codex_exec(&a("codex -c model=e resume e")));
+        assert!(!super::codex_exec(&a("codex fix e")), "a prompt with the word in it");
     }
 
     #[cfg(unix)]

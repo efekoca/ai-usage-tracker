@@ -46,9 +46,11 @@ describe('the cache misses card', () => {
     expect([...t.querySelectorAll('.tile .value')].map((v) => v.textContent)).toEqual(['9', '1.8M', '4.0%', '2'])
     expect(t.querySelectorAll('.tile')[2].textContent).toContain('$8.60 extra')
     expect([...t.querySelectorAll('.legend .cname')].map((n) => n.textContent)).toEqual(['The 5-minute lifetime ran out', 'Tool definitions changed', 'Model switched', 'Cause not found'])
-    const tip = t.querySelector('.legend tr:first-child [role="tooltip"]')!
-    expect(tip.textContent).toContain('5 minutes')
-    expect(t.querySelector('.legend tr:first-child .tip-btn')?.getAttribute('aria-describedby')).toBe(tip.id)
+    const btn = t.querySelector<HTMLButtonElement>('.legend tr:first-child .tip button')!
+    expect(btn.getAttribute('aria-label')).toContain('The 5-minute lifetime ran out')
+    btn.click()
+    flushSync()
+    expect(t.querySelector('.legend tr:first-child .tip [role="note"]')?.textContent).toContain('5 minutes')
     expect(t.querySelector('.legend tr:nth-child(3) .tip'), 'no explanation for a cause it does not know').toBeNull()
   })
 

@@ -445,7 +445,10 @@ fn fit_name(name: &str) -> String {
     if name.chars().count() <= MAX {
         return name.to_owned();
     }
-    format!("{}…", name.chars().take(MAX - 1).collect::<String>().trim_end_matches([' ', '-', '_', '.']))
+    let head: String = name.chars().take(MAX - 1).collect();
+    let kept = head.trim_end_matches([' ', '-', '_', '.']);
+    // a name of only those characters keeps them rather than turning into a bare "…"
+    format!("{}…", if kept.is_empty() { head.as_str() } else { kept })
 }
 
 /// The menu bar text with the soonest cache after it ("%46  notes 2 dk").
@@ -1142,6 +1145,7 @@ mod tests {
         let long = cache_text(&[cache("customer-portal-backend-services", 2), cache("ğüşıöçĞÜŞİÖÇğüşıöç", 4)], 0, true).unwrap();
         assert_eq!(long, ("customer-portal… 2 dk".into(), "Önbellek: customer-portal… 2 dk · ğüşıöçĞÜŞİÖÇğüş… 4 dk".into()));
         assert_eq!(fit_name("sixteen-letters!"), "sixteen-letters!");
+        assert_eq!(fit_name("________________x"), "_______________…");
     }
 
     #[test]

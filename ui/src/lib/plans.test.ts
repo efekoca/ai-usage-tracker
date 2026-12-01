@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { Account, PlansFile, PlanValue, Settings } from './api'
-import { accountPlan, autoPlan, cycleOf, planMultiple, planPrice, valueRow, valueSplit } from './plans'
+import type { Account, PlanAdvice, PlansFile, PlanValue, Settings } from './api'
+import { accountPlan, autoPlan, choosePlan, cycleOf, fitsReason, onSubscription, planMultiple, planPrice, valueRow, valueSplit } from './plans'
 
 const plans = {
   providers: {
@@ -75,6 +75,71 @@ describe('planPrice', () => {
 
   it('takes no price kept from an earlier plan once no plan is chosen', () => {
     expect(planPrice(settings({ plan_prices: { anthropic: 90 } }), 'anthropic', undefined)).toEqual({ usd: null, custom: false })
+  })
+})
+
+describe('choosePlan', () => {
+  it('drops the custom price of the plan before, so the new plan starts from its list price', () => {
+    const s = settings({ plans: { anthropic: 'pro', openai: 'plus' }, plan_prices: { anthropic: 17, openai: 22 } })
+    const next = { ...s, ...choosePlan(s, 'anthropic', 'max5x') } as Settings
+    expect(next.plans).toEqual({ anthropic: 'max5x', openai: 'plus' })
+    expect(next.plan_prices).toEqual({ openai: 22 })
+    expect(planPrice(next, 'anthropic', plans.providers.anthropic.plans[1])).toEqual({ usd: 100, custom: false })
+    expect(choosePlan(s, 'anthropic', ''), 'no plan').toEqual({ plans: { openai: 'plus' }, plan_prices: { openai: 22 } })
+  })
+
+  it('keeps the price when the same plan is picked again', () => {
+    expect(choosePlan(settings({ plans: { anthropic: 'pro' }, plan_prices: { anthropic: 17 } }), 'anthropic', 'pro')).toEqual({})
+  })
+})
+
+describe('onSubscription', () => {
+  const acct = (id: string, read_plan: string | null = null) => ({ provider: 'anthropic', id, read_plan }) as Account
+  it('counts a provider without a plan, or on one other than API', () => {
+    expect(onSubscription(settings(), [], 'anthropic')).toBe(true)
+    expect(onSubscription(settings({ plans: { anthropic: 'pro' } }), [], 'anthropic')).toBe(true)
+    expect(onSubscription(settings({ plans: { anthropic: 'api' } }), [], 'anthropic')).toBe(false)
+  })
+
+  it('finds an account on a plan while the provider pays per request', () => {
+    const s = settings({ plans: { anthropic: 'api' } })
+    expect(onSubscription({ ...s, account_plans: { a1: 'pro' } }, [acct('a1'), acct('a2')], 'anthropic')).toBe(true)
+    expect(onSubscription(s, [acct('a1', 'max')], 'anthropic'), 'a reading that names a plan').toBe(true)
+    expect(onSubscription({ ...s, account_plans: { a1: 'api' } }, [acct('a1', 'max')], 'anthropic'), 'chosen as API').toBe(false)
+    expect(onSubscription({ ...s, account_plans: { c1: 'plus' } }, [{ provider: 'openai', id: 'c1', read_plan: null } as Account], 'anthropic')).toBe(false)
+  })
+})
+
+describe('fitsReason', () => {
+  const stats = (peak_complete: number | null, peak_seen: number | null) => ({ windows: 8, complete: 6, full: 0, full_minutes: 0, peak_complete, peak_seen })
+  const advice = (over: Partial<PlanAdvice>): PlanAdvice =>
+    ({
+      kind: 'fits',
+      observed_days: 10,
+      session_ratio: 4,
+      five_hour: stats(15, 15),
+      weekly: stats(10, 10),
+      projected_five_hour: 60,
+      projected_weekly_if_same_ratio: 40,
+      ...over,
+    }) as PlanAdvice
+
+  it('names the five-hour or the weekly peak that would not fit the plan below', () => {
+    expect(fitsReason(advice({ session_ratio: null }))).toEqual({ key: 'noRatio' })
+    expect(fitsReason(advice({ projected_five_hour: 92, five_hour: stats(23, 23) }))).toEqual({ key: 'fitsProj', proj: 92 })
+    expect(fitsReason(advice({ projected_weekly_if_same_ratio: 96, weekly: stats(24, 24) }))).toEqual({ key: 'fitsProjWeek', proj: 96 })
+  })
+
+  it('counts a window not watched to its end, as the core does', () => {
+    expect(fitsReason(advice({ five_hour: stats(15, 30) }))).toEqual({ key: 'fitsProj', proj: 120 })
+    expect(fitsReason(advice({ weekly: stats(10, 25) }))).toEqual({ key: 'fitsProjWeek', proj: 100 })
+  })
+
+  it('asks for more data only when every peak would fit and the core’s data rule is not met', () => {
+    expect(fitsReason(advice({})), '10 days').toEqual({ key: 'fitsNeedData' })
+    expect(fitsReason(advice({ observed_days: 20, weekly: { ...stats(10, 10), complete: 1 } })), 'one weekly window').toEqual({ key: 'fitsNeedData' })
+    expect(fitsReason(advice({ projected_five_hour: null, five_hour: stats(null, null) }))).toEqual({ key: 'fitsNeedData' })
+    expect(fitsReason(advice({ observed_days: 28 })), 'nothing holds it back').toBeNull()
   })
 })
 
