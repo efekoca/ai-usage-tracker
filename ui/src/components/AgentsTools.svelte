@@ -6,6 +6,7 @@
   import Icon from './Icon.svelte'
   import Explain from './Explain.svelte'
   import BarValue from './BarValue.svelte'
+  import RowMore from './RowMore.svelte'
 
   let data = $state<AgentsTools | null>(null)
   let failed = $state('')
@@ -78,16 +79,17 @@
       {/if}
       {#if agentRows.length}
         <div class="scroll">
-          <table>
+          <table class="agent-table">
             <thead>
               <tr>
                 <th scope="col">{t('agents.col.agent')}</th>
-                {#if agentPick === 'all' && tools.length > 1}<th scope="col">{t('common.tool')}</th>{/if}
+                {#if agentPick === 'all' && tools.length > 1}<th scope="col" class="opt2" data-col="tool">{t('common.tool')}</th>{/if}
                 <th scope="col" class="num">{t('agents.col.runs')}</th>
-                <th scope="col" class="num">{t('agents.col.requests')}</th>
+                <th scope="col" class="num opt" data-col="requests">{t('agents.col.requests')}</th>
                 <th scope="col" class="num">{t('metric.tokens')}</th>
                 <th scope="col" class="num" title={t('metric.apiEq')}>{t('metric.cost')}</th>
-                <th scope="col" class="num" title={t('agents.shareHelp')}>{t('agents.col.share')}</th>
+                <th scope="col" class="num opt3" data-col="share" title={t('agents.shareHelp')}>{t('agents.col.share')}</th>
+                <th scope="col" class="row-more"><span class="sr-only">{t('table.more')}</span></th>
               </tr>
             </thead>
             <tbody>
@@ -95,20 +97,30 @@
                 {@const share = shareOf(a.tool, a.totals.cost_usd, a.totals.total_tokens)}
                 <tr>
                   <th scope="row" class:main={a.agent === null}>
-                    <span class="tname"><i class="dot" style="background:{toolColor[a.tool]}" title={toolLabel(a.tool)}></i><span>{agentLabel(a.agent)}</span></span>
+                    <span class="tname"><i class="dot" style="background:{toolColor[a.tool]}" title={toolLabel(a.tool)}></i><span class="clip" title={agentLabel(a.agent)}>{agentLabel(a.agent)}</span></span>
                   </th>
-                  {#if agentPick === 'all' && tools.length > 1}<td class="subtle small">{toolLabel(a.tool)}</td>{/if}
+                  {#if agentPick === 'all' && tools.length > 1}<td class="subtle small opt2">{toolLabel(a.tool)}</td>{/if}
                   <td class="num">{a.agent === null ? '—' : fmtInt(a.runs)}</td>
-                  <td class="num">{fmtInt(a.totals.events)}</td>
+                  <td class="num opt">{fmtInt(a.totals.events)}</td>
                   <td class="num">{fmtCompact(a.totals.total_tokens)}</td>
                   <td class="num">
                     {#if a.totals.unpriced_events === a.totals.events}<span class="unpriced" title={t('settings.pricing.noPrice')}><Icon name="warning" size={13} /> —</span>{:else}{fmtMoney(a.totals.cost_usd)}{/if}
                   </td>
                   {#if a.totals.unpriced_events === a.totals.events && a.totals.events > 0 && data.agents.some((x) => x.tool === a.tool && x.totals.cost_usd > 0)}
-                    <td class="num subtle" title={t('settings.pricing.noPrice')}>—</td>
+                    <td class="num subtle opt3" title={t('settings.pricing.noPrice')}>—</td>
                   {:else}
-                    <td class="num"><BarValue pct={share * 100} text={fmtPct(share * 100, 1)} /></td>
+                    <td class="num opt3"><BarValue pct={share * 100} text={fmtPct(share * 100, 1)} /></td>
                   {/if}
+                  <td class="row-more">
+                    <RowMore
+                      title={agentLabel(a.agent)}
+                      items={[
+                        { col: 'tool', label: t('common.tool'), value: toolLabel(a.tool) },
+                        { col: 'requests', label: t('agents.col.requests'), value: fmtInt(a.totals.events) },
+                        { col: 'share', label: t('agents.col.share'), value: a.totals.unpriced_events === a.totals.events && a.totals.events > 0 ? '—' : fmtPct(share * 100, 1) },
+                      ]}
+                    />
+                  </td>
                 </tr>
               {/each}
             </tbody>
@@ -138,14 +150,15 @@
         <p class="muted pad empty">{t('tools.none')}</p>
       {:else}
         <div class="scroll">
-          <table>
+          <table class="tool-table">
             <thead>
               <tr>
                 <th scope="col">{t('tools.col.tool')}</th>
                 <th scope="col" class="num">{t('tools.col.calls')}</th>
-                <th scope="col" class="num">{t('tools.col.share')}</th>
+                <th scope="col" class="num opt5" data-col="share">{t('tools.col.share')}</th>
                 <th scope="col" class="num" title={t('tools.errorsHelp')}>{t('tools.col.errors')}</th>
-                <th scope="col" class="num">{t('tools.col.sub')}</th>
+                <th scope="col" class="num opt4" data-col="sub">{t('tools.col.sub')}</th>
+                <th scope="col" class="row-more"><span class="sr-only">{t('table.more')}</span></th>
               </tr>
             </thead>
             <tbody>
@@ -153,16 +166,26 @@
                 {@const n = toolName(r)}
                 <tr>
                   <th scope="row">
-                    <span class="tname"><i class="dot" style="background:{toolColor[r.tool]}" title={toolLabel(r.tool)}></i><span>{n.main}</span></span>
+                    <span class="tname"><i class="dot" style="background:{toolColor[r.tool]}" title={toolLabel(r.tool)}></i><span class="clip" title={n.main}>{n.main}</span></span>
                     {#if shared.has(n.main)}<span class="subtle small sub">{toolLabel(r.tool)}</span>{/if}
                     {#if n.sub}<span class="subtle small sub">{n.sub}</span>{/if}
                   </th>
                   <td class="num">{fmtInt(r.calls)}</td>
-                  <td class="num"><BarValue pct={(r.calls / Math.max(1, totalCalls)) * 100} text={fmtPct((r.calls / Math.max(1, totalCalls)) * 100, 1)} /></td>
+                  <td class="num opt5"><BarValue pct={(r.calls / Math.max(1, totalCalls)) * 100} text={fmtPct((r.calls / Math.max(1, totalCalls)) * 100, 1)} /></td>
                   <td class="num">
                     {#if r.known === 0}<span class="subtle small" title={t('tools.errorsHelp')}>{t('tools.noOutcome')}</span>{:else}{fmtPct((r.failed / r.known) * 100, 1)} <span class="subtle small">({fmtInt(r.failed)})</span>{/if}
                   </td>
-                  <td class="num">{r.by_subagents ? fmtInt(r.by_subagents) : '—'}</td>
+                  <td class="num opt4">{r.by_subagents ? fmtInt(r.by_subagents) : '—'}</td>
+                  <td class="row-more">
+                    <RowMore
+                      title={n.main}
+                      sub={n.sub ?? ''}
+                      items={[
+                        { col: 'share', label: t('tools.col.share'), value: fmtPct((r.calls / Math.max(1, totalCalls)) * 100, 1) },
+                        { col: 'sub', label: t('tools.col.sub'), value: r.by_subagents ? fmtInt(r.by_subagents) : '—' },
+                      ]}
+                    />
+                  </td>
                 </tr>
               {/each}
             </tbody>
@@ -233,7 +256,6 @@
     border-bottom: 0.5px solid var(--hairline);
     white-space: nowrap;
   }
-  /* one line per heading; a narrow card scrolls sideways instead of stacking words */
   thead th {
     color: var(--ink-2);
     font-weight: 500;
@@ -249,8 +271,10 @@
   .table-card td:last-child {
     padding-right: 20px;
   }
+  /* a tool's maker and server go below its name when the column is narrow */
   tbody th {
     font-weight: 500;
+    white-space: normal;
   }
   tbody:last-child tr:last-child > * {
     border-bottom: 0;
@@ -270,8 +294,50 @@
     display: inline-flex;
     align-items: center;
   }
+  .clip {
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  @container main (max-width: 900px) {
+    .clip {
+      max-width: 170px;
+    }
+  }
+  /* a narrow page drops the request count instead of scrolling sideways */
+  @container main (max-width: 820px) {
+    .opt {
+      display: none;
+    }
+  }
+  /* narrower than the smallest window, as in a side panel: the tool, which the dot already shows, then the share and the subagents' calls */
+  @container main (max-width: 830px) {
+    .opt2 {
+      display: none;
+    }
+    .clip {
+      max-width: 120px;
+    }
+  }
+  @container main (max-width: 640px) {
+    .opt3 {
+      display: none;
+    }
+  }
+  @container main (max-width: 680px) {
+    .opt4 {
+      display: none;
+    }
+  }
+  @container main (max-width: 600px) {
+    .opt5 {
+      display: none;
+    }
+  }
   .sub {
     margin-left: 6px;
+    white-space: nowrap;
   }
   .num {
     text-align: right;
@@ -293,5 +359,23 @@
     padding-bottom: 10px;
     white-space: normal;
     max-width: 640px;
+  }
+  /* the button that shows what a row has dropped, from each table's first step on */
+  .table-card th.row-more,
+  .table-card td.row-more {
+    display: none;
+    width: 26px;
+    padding-left: 0;
+    padding-right: 14px;
+  }
+  @container main (max-width: 820px) {
+    .table-card .agent-table .row-more {
+      display: table-cell;
+    }
+  }
+  @container main (max-width: 680px) {
+    .table-card .tool-table .row-more {
+      display: table-cell;
+    }
   }
 </style>

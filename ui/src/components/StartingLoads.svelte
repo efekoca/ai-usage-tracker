@@ -4,6 +4,7 @@
   import { cacheClient } from '../lib/caches'
   import { fmtCompact, fmtDate, fmtDateTime, fmtInt, fmtMoney, named, t, toolLabel } from '../lib/i18n.svelte'
   import Explain from './Explain.svelte'
+  import RowMore from './RowMore.svelte'
 
   const [W, H, PAD] = [132, 30, 4]
 
@@ -81,12 +82,13 @@
         <thead>
           <tr>
             <th scope="col">{t('common.project')}</th>
-            <th scope="col" class="num">{t('context.start.conversations')}</th>
+            <th scope="col" class="num opt2" data-col="conversations">{t('context.start.conversations')}</th>
             <th scope="col" class="num">{t('context.start.typical')}</th>
-            <th scope="col" class="num">{t('context.start.smallest')}</th>
-            <th scope="col" class="num">{t('context.start.cost')}</th>
-            <th scope="col">{t('context.start.course')}</th>
+            <th scope="col" class="num opt" data-col="smallest">{t('context.start.smallest')}</th>
+            <th scope="col" class="num opt3" data-col="cost">{t('context.start.cost')}</th>
+            <th scope="col" class="opt4" data-col="course">{t('context.start.course')}</th>
             <th scope="col">{t('context.start.change')}</th>
+            <th scope="col" class="row-more"><span class="sr-only">{t('table.more')}</span></th>
           </tr>
         </thead>
         <tbody>
@@ -99,11 +101,11 @@
                 <span class="project">{name(l)}</span>
                 <span class="subtle small">{where(l)}</span>
               </th>
-              <td class="num">{fmtInt(l.conversations)}</td>
+              <td class="num opt2">{fmtInt(l.conversations)}</td>
               <td class="num"><b>{fmtCompact(l.typical)}</b></td>
-              <td class="num">{fmtCompact(l.smallest)}</td>
-              <td class="num">{l.cost_usd === null ? '—' : fmtMoney(l.cost_usd)}</td>
-              <td>
+              <td class="num opt">{fmtCompact(l.smallest)}</td>
+              <td class="num opt3">{l.cost_usd === null ? '—' : fmtMoney(l.cost_usd)}</td>
+              <td class="opt4">
                 <!-- as in the session timeline, the arrow keys move along the line and each conversation is read out -->
                 <span
                   class="chart"
@@ -151,6 +153,18 @@
                   <span class="subtle">—</span>
                 {/if}
               </td>
+              <td class="row-more">
+                <RowMore
+                  title={name(l)}
+                  sub={where(l)}
+                  items={[
+                    { col: 'conversations', label: t('context.start.conversations'), value: fmtInt(l.conversations) },
+                    { col: 'smallest', label: t('context.start.smallest'), value: fmtCompact(l.smallest) },
+                    { col: 'cost', label: t('context.start.cost'), value: l.cost_usd === null ? '—' : fmtMoney(l.cost_usd) },
+                    { col: 'course', label: t('context.start.course'), value: `${fmtCompact(l.starts[0].tokens)} → ${fmtCompact(l.starts[l.starts.length - 1].tokens)}` },
+                  ]}
+                />
+              </td>
             </tr>
           {/each}
         </tbody>
@@ -178,6 +192,28 @@
   .scroll {
     overflow-x: auto;
   }
+  /* a narrow page drops the smallest start and then the conversation count instead of scrolling sideways */
+  @container main (max-width: 960px) {
+    .opt {
+      display: none;
+    }
+  }
+  @container main (max-width: 890px) {
+    .opt2 {
+      display: none;
+    }
+  }
+  /* narrower than the smallest window, as in a side panel: the first request's cost, then the course the change already sums up */
+  @container main (max-width: 810px) {
+    .opt3 {
+      display: none;
+    }
+  }
+  @container main (max-width: 650px) {
+    .opt4 {
+      display: none;
+    }
+  }
   table {
     width: 100%;
     border-collapse: collapse;
@@ -203,6 +239,10 @@
   .table-card th:last-child,
   .table-card td:last-child {
     padding-right: 20px;
+  }
+  /* the card's edge closes the table, so the last row needs no line of its own */
+  tbody tr:last-child > * {
+    border-bottom: 0;
   }
   /* wide enough that a short name and where it runs stay on a line each when the table is narrow */
   tbody th {
@@ -293,5 +333,19 @@
   }
   .pad {
     padding: 12px 20px 6px;
+  }
+  /* the button that shows what a row has dropped, from the first step on */
+  .table-card th.row-more,
+  .table-card td.row-more {
+    display: none;
+    width: 26px;
+    padding-left: 0;
+    padding-right: 14px;
+  }
+  @container main (max-width: 960px) {
+    .table-card th.row-more,
+    .table-card td.row-more {
+      display: table-cell;
+    }
   }
 </style>

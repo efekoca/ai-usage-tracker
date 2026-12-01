@@ -1,0 +1,223 @@
+<script lang="ts" module>
+  /** One value of a row; `col` matches the `data-col` of its column's heading. */
+  export type MoreItem = { col: string; label: string; value: string; extra?: string }
+</script>
+
+<script lang="ts">
+  // The values of a row whose columns a narrow page has dropped, behind a button at the row's end.
+  import Icon from './Icon.svelte'
+  import { t } from '../lib/i18n.svelte'
+
+  // above everything, so a scrolling table never clips it, and outside any container-query ancestor
+  function portal(node: HTMLElement) {
+    document.body.appendChild(node)
+    return { destroy: () => node.remove() }
+  }
+
+  let { title, sub = '', items }: { title: string; sub?: string; items: MoreItem[] } = $props()
+
+  const id = `more-${Math.random().toString(36).slice(2, 9)}`
+  let open = $state(false)
+  // it fades out for a moment after closing instead of vanishing
+  let leaving = $state(false)
+  let leaveTimer: ReturnType<typeof setTimeout> | undefined
+  $effect(() => () => clearTimeout(leaveTimer))
+  let button: HTMLButtonElement | undefined = $state()
+  let hidden = $state<string[]>([])
+  let pos = $state({ right: 0, top: 0, up: false })
+  // only what the table has dropped at this width; a column in view needs no second place
+  const shown = $derived(items.filter((i) => hidden.includes(i.col)))
+
+  function dropped() {
+    const heads = button?.closest('table')?.querySelectorAll<HTMLElement>('thead th[data-col]') ?? []
+    return [...heads].filter((th) => getComputedStyle(th).display === 'none').map((th) => th.dataset.col ?? '')
+  }
+  function show() {
+    if (!button) return
+    hidden = dropped()
+    const r = button.getBoundingClientRect()
+    const below = window.innerHeight - r.bottom
+    const up = below < 200 && r.top > below
+    pos = { right: Math.max(8, window.innerWidth - r.right), top: up ? r.top - 4 : r.bottom + 4, up }
+    clearTimeout(leaveTimer)
+    leaving = false
+    open = true
+  }
+  function hide(refocus = false) {
+    if (!open) return
+    open = false
+    leaving = true
+    clearTimeout(leaveTimer)
+    leaveTimer = setTimeout(() => (leaving = false), 120)
+    if (refocus) button?.focus()
+  }
+  $effect(() => {
+    if (!open) return
+    const inside = (el: EventTarget | null) => el instanceof Node && (button?.contains(el) || document.getElementById(id)?.contains(el))
+    const outside = (e: PointerEvent) => {
+      if (!inside(e.target)) hide()
+    }
+    const away = (e: Event) => {
+      if (!document.getElementById(id)?.contains(e.target as Node)) hide()
+    }
+    const focusAway = (e: FocusEvent) => {
+      if (!inside(e.target)) hide()
+    }
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        hide(true)
+      }
+    }
+    const resize = () => hide()
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('scroll', away, true)
+    document.addEventListener('focusin', focusAway)
+    document.addEventListener('keydown', key)
+    window.addEventListener('resize', resize)
+    return () => {
+      document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('scroll', away, true)
+      document.removeEventListener('focusin', focusAway)
+      document.removeEventListener('keydown', key)
+      window.removeEventListener('resize', resize)
+    }
+  })
+</script>
+
+<button
+  bind:this={button}
+  type="button"
+  class="dots"
+  aria-label="{t('table.more')}: {title}"
+  aria-expanded={open}
+  aria-controls={open ? id : undefined}
+  aria-describedby={open ? id : undefined}
+  onclick={() => (open ? hide() : show())}
+>
+  <Icon name="more" size={16} />
+</button>
+
+{#if open || leaving}
+  <div use:portal {id} class="pop" class:up={pos.up} class:leaving={!open} role="note" style="right:{pos.right}px; top:{pos.top}px">
+    <span class="title">{title}</span>
+    {#if sub}<span class="sub">{sub}</span>{/if}
+    <dl>
+      {#each shown as i (i.col)}
+        <div>
+          <dt>{i.label}</dt>
+          <dd>{i.value}{#if i.extra}<span class="extra">{i.extra}</span>{/if}</dd>
+        </div>
+      {/each}
+    </dl>
+  </div>
+{/if}
+
+<style>
+  .dots {
+    display: inline-grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    margin: -4px 0;
+    padding: 0;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--ink-3);
+    vertical-align: middle;
+    transition:
+      background var(--dur) var(--ease),
+      color var(--dur) var(--ease);
+  }
+  .dots:hover,
+  .dots[aria-expanded='true'] {
+    background: var(--surface-hover);
+    color: var(--ink);
+  }
+  .pop {
+    position: fixed;
+    width: max-content;
+    min-width: 220px;
+    max-width: min(320px, calc(100vw - 16px));
+    box-sizing: border-box;
+    /* above the page's own menus, below the dialogs */
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    padding: 11px 13px 6px;
+    background: var(--surface);
+    border: 0.5px solid var(--hairline-strong);
+    border-radius: 11px;
+    box-shadow: var(--shadow-pop);
+    font-size: 12.5px;
+    color: var(--ink);
+    text-align: left;
+    white-space: normal;
+    /* it grows softly out of the corner by its button */
+    transform-origin: top right;
+    animation: drop var(--dur) var(--ease);
+  }
+  .pop.up {
+    transform: translateY(-100%);
+    transform-origin: bottom right;
+    animation-name: lift;
+  }
+  .pop.leaving {
+    pointer-events: none;
+    animation: leave 120ms ease-in forwards;
+  }
+  @keyframes drop {
+    from {
+      opacity: 0;
+      scale: 0.96;
+      margin-top: -6px;
+    }
+  }
+  @keyframes lift {
+    from {
+      opacity: 0;
+      scale: 0.96;
+      margin-top: 6px;
+    }
+  }
+  @keyframes leave {
+    to {
+      opacity: 0;
+      scale: 0.98;
+    }
+  }
+  .title {
+    font-size: 13px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .sub {
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  dl {
+    margin: 8px 0 0;
+  }
+  dl > div {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 16px;
+    padding: 6px 0;
+    border-top: 0.5px solid var(--hairline);
+  }
+  dt {
+    color: var(--ink-3);
+  }
+  dd {
+    margin: 0;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .extra {
+    margin-left: 6px;
+    color: var(--ink-3);
+  }
+</style>

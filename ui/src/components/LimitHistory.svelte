@@ -8,6 +8,7 @@
   import Explain from './Explain.svelte'
   import BrandIcon from './BrandIcon.svelte'
   import BarValue from './BarValue.svelte'
+  import RowMore from './RowMore.svelte'
   import WindowHistory from './charts/WindowHistory.svelte'
 
   const DAY = 864e5
@@ -251,35 +252,49 @@
             <tr>
               {#if series.length > 1 || accountsShown}<th scope="col">{t('history.col.provider')}</th>{/if}
               <th scope="col" aria-sort={ariaSort('start')}><button class="sort" onclick={() => sortBy('start')}>{t('history.col.start')}{sortKey === 'start' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
-              <th scope="col">{t('history.col.end')}</th>
+              <th scope="col" class="opt2">{t('history.col.end')}</th>
               <th scope="col" class="num" aria-sort={ariaSort('peak')}><button class="sort" onclick={() => sortBy('peak')}>{t('history.col.peak')}{sortKey === 'peak' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
               <th scope="col">{t('history.col.status')}</th>
-              <th scope="col" class="num" aria-sort={ariaSort('toFull')}><button class="sort" onclick={() => sortBy('toFull')}>{t('history.col.toFull')}{sortKey === 'toFull' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
-              <th scope="col" class="num">{t('history.col.fullFor')}</th>
-              <th scope="col" class="num" title={t('history.localHelp')} aria-sort={ariaSort('local')}><button class="sort" onclick={() => sortBy('local')}>{t('history.col.local')}{sortKey === 'local' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
-              <th scope="col" class="num opt">{t('history.col.readings')}</th>
+              <th scope="col" class="num" data-col="toFull" class:opt3={sortKey === 'local'} class:opt4={sortKey !== 'toFull'} aria-sort={ariaSort('toFull')}><button class="sort" onclick={() => sortBy('toFull')}>{t('history.col.toFull')}{sortKey === 'toFull' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
+              <th scope="col" class="num" data-col="local" class:opt3={sortKey !== 'local'} title={t('history.localHelp')} aria-sort={ariaSort('local')}><button class="sort" onclick={() => sortBy('local')}>{t('history.col.local')}{sortKey === 'local' ? (sortDesc ? ' ↓' : ' ↑') : ''}</button></th>
+              <th scope="col" class="num opt" data-col="readings">{t('history.col.readings')}</th>
+              <th scope="col" class="row-more"><span class="sr-only">{t('table.more')}</span></th>
             </tr>
           </thead>
           <tbody>
             {#each visible as w (keyOf(w, w))}
               {@const st = stateOf(w)}
               <tr>
-                {#if series.length > 1 || accountsShown}<td><span class="brandname"><BrandIcon provider={w.provider} size={13} color={markTint(w.provider)} />{nameOf(w)}</span></td>{/if}
+                {#if series.length > 1 || accountsShown}<td><span class="brandname" title={nameOf(w)}><BrandIcon provider={w.provider} size={13} color={markTint(w.provider)} /><span class="clip">{nameOf(w)}</span></span></td>{/if}
                 <td>{fmtDateTime(startOf(w))}</td>
-                <td>
+                <td class="opt2">
                   {fmtDateTime(w.end_ms ?? w.resets_at_ms ?? w.last_ms)}
                   {#if early(w)}<span class="subtle small trail">{t('history.state.early')}</span>{/if}
                 </td>
                 <td class="num">
                   <BarValue pct={w.peak_pct} tone={w.full ? 'critical' : 'series'} text="{w.complete || w.full || w.in_progress ? '' : '≥ '}{fmtPct(w.peak_pct)}" />
                 </td>
-                <td><span class="state {st}"><i></i>{t(`history.state.${st}`)}</span></td>
-                <td class="num">{toFull(w) === null ? '—' : fmtSpan(toFull(w)!)}</td>
-                <td class="num">{w.full_minutes ? fmtDuration(w.full_minutes * 60000) : '—'}</td>
-                <td class="num">
+                <td class="status">
+                  <span class="state {st}"><i></i>{t(`history.state.${st}`)}</span>
+                  {#if w.full_minutes}<span class="subtle small under">{t('history.state.fullFor', { d: fmtDuration(w.full_minutes * 60000) })}</span>{/if}
+                  {#if early(w)}<span class="subtle small trail early">{t('history.state.early')}</span>{/if}
+                </td>
+                <td class="num" class:opt3={sortKey === 'local'} class:opt4={sortKey !== 'toFull'}>{toFull(w) === null ? '—' : fmtSpan(toFull(w)!)}</td>
+                <td class="num" class:opt3={sortKey !== 'local'}>
                   {#if w.local.requests === 0}—{:else}{fmtCompact(w.local.tokens)} <span class="subtle trail">{fmtMoney(w.local.cost_usd)}</span>{/if}
                 </td>
                 <td class="num opt">{fmtInt(w.readings)}</td>
+                <td class="row-more">
+                  <RowMore
+                    title={nameOf(w)}
+                    sub={t('history.tip.span', { from: fmtDateTime(startOf(w)), to: fmtDateTime(w.end_ms ?? w.resets_at_ms ?? w.last_ms) })}
+                    items={[
+                      { col: 'toFull', label: t('history.col.toFull'), value: toFull(w) === null ? '—' : fmtSpan(toFull(w)!) },
+                      { col: 'local', label: t('history.col.local'), value: w.local.requests === 0 ? '—' : fmtCompact(w.local.tokens), extra: w.local.requests === 0 ? '' : fmtMoney(w.local.cost_usd) },
+                      { col: 'readings', label: t('history.col.readings'), value: fmtInt(w.readings) },
+                    ]}
+                  />
+                </td>
               </tr>
             {/each}
           </tbody>
@@ -514,7 +529,6 @@
     border-bottom: 0.5px solid var(--hairline);
     white-space: nowrap;
   }
-  /* one line per heading; the table scrolls sideways when the card is narrow */
   thead th {
     color: var(--ink-2);
     font-weight: 500;
@@ -569,14 +583,27 @@
   .state.running i {
     opacity: 0.55;
   }
-  /* the readings column goes first, so the rest still fits a normal window without sideways scrolling */
-  @container main (max-width: 1140px) {
+  .clip {
+    max-width: 160px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* shown under the status, in line with its label, once the end column has made way */
+  /* how long a filled limit stayed at 100%, under its status in line with the label */
+  .under {
+    display: block;
+    margin-left: 14px;
+  }
+  .early {
+    display: none;
+  }
+  /* a narrow page drops columns in turn instead of scrolling sideways, the readings first */
+  @container main (max-width: 1090px) {
     .opt {
       display: none;
     }
-    .table-card th:nth-last-child(2),
-    .table-card td:nth-last-child(2) {
-      padding-right: 20px;
+    .clip {
+      max-width: 130px;
     }
   }
   @container main (max-width: 1040px) {
@@ -584,6 +611,52 @@
     td {
       padding-left: 8px;
       padding-right: 8px;
+    }
+  }
+  /* then the end, derived from the start but for an early reset */
+  @container main (max-width: 1010px) {
+    .opt2 {
+      display: none;
+    }
+    .early {
+      display: block;
+      margin-left: 14px;
+    }
+  }
+  /* then the local usage, or the time to fill when the table is sorted by local usage */
+  @container main (max-width: 890px) {
+    .opt3 {
+      display: none;
+    }
+  }
+  /* narrower than the smallest window, as in a side panel: the provider keeps only its mark, then the time to fill goes */
+  @container main (max-width: 740px) {
+    .brandname .clip {
+      display: none;
+    }
+  }
+  @container main (max-width: 640px) {
+    .opt4 {
+      display: none;
+    }
+  }
+  @container main (max-width: 600px) {
+    .status {
+      white-space: normal;
+    }
+  }
+  /* the button that shows what the row has dropped, from the first step on */
+  .table-card th.row-more,
+  .table-card td.row-more {
+    display: none;
+    width: 26px;
+    padding-left: 0;
+    padding-right: 14px;
+  }
+  @container main (max-width: 1090px) {
+    .table-card th.row-more,
+    .table-card td.row-more {
+      display: table-cell;
     }
   }
 </style>

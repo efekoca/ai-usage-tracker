@@ -3,6 +3,9 @@ import { flushSync, mount, unmount } from 'svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CacheMisses as Misses, MissEvent, MissProject, Settings } from '../lib/api'
 
+// the test DOM can't run a row's opening animation, so these tests ask for less motion, as some people do
+vi.stubGlobal('matchMedia', (media: string) => ({ matches: media.includes('reduce'), media, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false }))
+
 const mocks = vi.hoisted(() => ({ cacheMisses: vi.fn() }))
 vi.mock('../lib/api', async (actual) => ({
   ...(await actual<typeof import('../lib/api')>()),

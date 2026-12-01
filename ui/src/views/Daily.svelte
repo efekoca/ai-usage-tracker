@@ -6,6 +6,7 @@
   import StatStrip from '../components/StatStrip.svelte'
   import StatCell from '../components/StatCell.svelte'
   import Icon from '../components/Icon.svelte'
+  import RowMore from '../components/RowMore.svelte'
   import CalendarHeatmap from '../components/charts/CalendarHeatmap.svelte'
   import Columns from '../components/charts/Columns.svelte'
   import BarList from '../components/charts/BarList.svelte'
@@ -265,15 +266,16 @@
   </div>
 {:else}
   <section class="card table-card">
-    <table>
+    <table data-tools={Math.min(tools.length, 6)}>
       <thead>
         <tr>
           <th scope="col">{t('daily.date')}</th>
-          {#each tools as tl (tl)}<th scope="col" class="num">{toolLabel(tl)}</th>{/each}
+          {#each tools as tl (tl)}<th scope="col" class="num tool" data-col="tool-{tl}">{toolLabel(tl)}</th>{/each}
           <th scope="col" class="num">{t('metric.total')}</th>
           <th scope="col" class="num">{t('metric.apiEq')}</th>
-          <th scope="col" class="num">{t('days.col.requests')}</th>
-          <th scope="col" class="num">{t('days.col.cacheHit')}</th>
+          <th scope="col" class="num opt" data-col="requests">{t('days.col.requests')}</th>
+          <th scope="col" class="num opt" data-col="hit">{t('days.col.cacheHit')}</th>
+          <th scope="col" class="row-more"><span class="sr-only">{t('table.more')}</span></th>
         </tr>
       </thead>
       <tbody>
@@ -281,11 +283,23 @@
           {@const hit = d.prompt_tokens > 0 ? (d.cache_read / d.prompt_tokens) * 100 : null}
           <tr class:zero={d.events === 0}>
             <th scope="row"><button class="link" disabled={d.events === 0} onclick={() => { picked = d.date; mode = 'calendar' }}>{fmtDate(d.date, 'medium')}</button></th>
-            {#each tools as tl (tl)}<td class="num">{d.by_tool[tl] ? fmtCompact(d.by_tool[tl]) : '—'}</td>{/each}
+            {#each tools as tl (tl)}<td class="num tool">{d.by_tool[tl] ? fmtCompact(d.by_tool[tl]) : '—'}</td>{/each}
             <td class="num">{fmtCompact(d.tokens)}</td>
             <td class="num">{cost(d)}</td>
-            <td class="num">{fmtInt(d.events)}</td>
-            <td class="num">{hit === null ? '—' : fmtPct(hit, 1)}</td>
+            <td class="num opt">{fmtInt(d.events)}</td>
+            <td class="num opt">{hit === null ? '—' : fmtPct(hit, 1)}</td>
+            <td class="row-more">
+              {#if d.events > 0}
+                <RowMore
+                  title={fmtDate(d.date, 'medium')}
+                  items={[
+                    ...tools.map((tl) => ({ col: `tool-${tl}`, label: toolLabel(tl), value: d.by_tool[tl] ? fmtCompact(d.by_tool[tl]) : '—' })),
+                    { col: 'requests', label: t('days.col.requests'), value: fmtInt(d.events) },
+                    { col: 'hit', label: t('days.col.cacheHit'), value: hit === null ? '—' : fmtPct(hit, 1) },
+                  ]}
+                />
+              {/if}
+            </td>
           </tr>
         {/each}
       </tbody>
@@ -471,5 +485,92 @@
   tbody tr:last-child td,
   tbody tr:last-child th {
     border-bottom: 0;
+  }
+  /* a narrow page tightens the columns, keeping the card's inset at both ends */
+  @container main (max-width: 1040px) {
+    th,
+    td {
+      padding-left: 10px;
+      padding-right: 10px;
+    }
+    th:first-child,
+    td:first-child {
+      padding-left: 20px;
+    }
+    th:last-child,
+    td:last-child {
+      padding-right: 20px;
+    }
+  }
+  /* then the requests and the cache hit rate, so each tool keeps its column; each tool needs about 80px more */
+  @container main (max-width: 1010px) {
+    [data-tools='6'] .opt {
+      display: none;
+    }
+  }
+  @container main (max-width: 930px) {
+    [data-tools='5'] .opt {
+      display: none;
+    }
+  }
+  @container main (max-width: 850px) {
+    [data-tools='4'] .opt {
+      display: none;
+    }
+  }
+  /* narrower still, each tool's column goes and the total stays */
+  @container main (max-width: 870px) {
+    [data-tools='6'] .tool {
+      display: none;
+    }
+  }
+  @container main (max-width: 790px) {
+    [data-tools='5'] .tool {
+      display: none;
+    }
+  }
+  @container main (max-width: 760px) {
+    .opt {
+      display: none;
+    }
+  }
+  @container main (max-width: 750px) {
+    [data-tools='4'] .tool {
+      display: none;
+    }
+  }
+  @container main (max-width: 630px) {
+    [data-tools='3'] .tool {
+      display: none;
+    }
+  }
+  /* the button that shows what a row has dropped, from the first step on */
+  .table-card th.row-more,
+  .table-card td.row-more {
+    display: none;
+    width: 26px;
+    padding-left: 0;
+    padding-right: 14px;
+  }
+  @container main (max-width: 1010px) {
+    .table-card [data-tools='6'] .row-more {
+      display: table-cell;
+    }
+  }
+  @container main (max-width: 930px) {
+    .table-card [data-tools='5'] .row-more {
+      display: table-cell;
+    }
+  }
+  @container main (max-width: 850px) {
+    .table-card [data-tools='4'] .row-more {
+      display: table-cell;
+    }
+  }
+  @container main (max-width: 760px) {
+    .table-card th.row-more,
+    .table-card td.row-more {
+      display: table-cell;
+    }
   }
 </style>

@@ -656,7 +656,7 @@
   }
   .prices {
     width: 100%;
-    min-width: 620px;
+    min-width: 600px;
     border-collapse: collapse;
     font-size: 12.5px;
   }
@@ -694,16 +694,19 @@
     text-align: center;
     padding-bottom: 4px;
   }
+  /* a long id breaks at its hyphens and its notes go below it, so the table fits beside the section list */
   .prices tbody th {
     font-weight: 450;
+    white-space: normal;
   }
   .num {
     text-align: right !important;
   }
   .model {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: baseline;
-    gap: 8px;
+    gap: 2px 8px;
   }
   code {
     font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
@@ -712,6 +715,7 @@
   .tag {
     font-size: 11.5px;
     color: var(--ink-3);
+    white-space: nowrap;
   }
   .tag.edited {
     color: var(--accent-text);
@@ -726,6 +730,35 @@
     color: var(--ink);
     font: inherit;
     font-variant-numeric: tabular-nums;
+  }
+  /* narrower than the smallest window, as in a side panel: tighter cells and headings over two lines, so every price stays editable */
+  @container main (max-width: 720px) {
+    .prices {
+      min-width: 0;
+    }
+    .prices th,
+    .prices td {
+      padding-left: 3px;
+      padding-right: 3px;
+    }
+    .prices th:first-child,
+    .prices td:first-child {
+      padding-left: 14px;
+    }
+    .prices th:last-child,
+    .prices td:last-child {
+      padding-right: 14px;
+    }
+    .prices thead th {
+      white-space: normal;
+    }
+    .prices thead th.num {
+      padding-right: 8px;
+    }
+    .cell {
+      width: 52px;
+      padding: 4px;
+    }
   }
   .cell:hover,
   .cell:focus {
@@ -746,6 +779,13 @@
     width: 72px;
     min-width: 72px;
     text-align: right;
+  }
+  @container main (max-width: 720px) {
+    .prices th:last-child,
+    .prices td:last-child {
+      width: 60px;
+      min-width: 60px;
+    }
   }
   .empty {
     margin: 0;
