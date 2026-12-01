@@ -10,6 +10,9 @@
 //!   context first copies the source thread's history (its `session_meta`, `token_count`,
 //!   `item_completed`, …) in one burst with new timestamps. `thread_settings_applied` names the
 //!   thread that owns what follows (Codex ≥ 0.152); older logs end a copy at the first pause.
+//! * `thread_settings_applied.thread_settings.service_tier` comes before each turn's requests:
+//!   `priority` is the tier Codex's model list names Fast, priced as `fast`; `default` is
+//!   Standard. Logs without it have no tier and are priced at Standard.
 //! * `token_count`: `info.last_token_usage` (this request) and `info.total_token_usage`
 //!   (cumulative). `input_tokens` includes cached input, `output_tokens` includes reasoning.
 //! * De-dup keys come from content, so copied history, rewritten and moved files all map to the
@@ -80,6 +83,8 @@ struct State {
     /// The file starts from a compacted history (a guardian review going on from the one before):
     /// until its first response or turn, a count repeats the last request of that history.
     carried: bool,
+    /// The service tier of the last `thread_settings_applied`.
+    tier: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -296,11 +301,13 @@ pub fn parse_file(path: &Path, offset: u64, state: &Value) -> std::io::Result<Pa
                 if let Some(id) = str_at(p, "thread_id") {
                     st.take_owner(id, path);
                 }
+                let settings = p.get("thread_settings");
                 if st.model.is_none()
-                    && let Some(m) = p.get("thread_settings").and_then(|s| str_at(s, "model"))
+                    && let Some(m) = settings.and_then(|s| str_at(s, "model"))
                 {
                     st.model = Some(m.to_owned());
                 }
+                st.tier = settings.and_then(|s| str_at(s, "service_tier")).filter(|t| !t.is_empty()).map(str::to_owned);
             }
             ("event_msg", Some("token_count")) => {
                 if replay {
@@ -449,8 +456,8 @@ fn event(who: &Who, st: &State, key: String, ts_ms: i64, last: &Value) -> UsageE
         },
         request_input: input_all,
         web_search_requests: 0,
-        speed: None,
-        service_tier: None,
+        speed: (st.tier.as_deref() == Some("priority")).then(|| "fast".into()),
+        service_tier: st.tier.clone(),
         inference_geo: None,
         request_id: None,
         accuracy: Accuracy::Exact,

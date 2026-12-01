@@ -786,8 +786,17 @@ export interface ModelPrice extends Rates {
   web_search_per_1k?: number | null
   /** A lower price outside the vendor's busy hours (`[start, end)` UTC, Monday to Friday). */
   off_peak?: { multiplier: number; peak_hours_utc: [number, number][] } | null
+  /** Prices from a day on (UTC); saved prices send them back as they came. */
+  later?: LaterRates[]
   verified_at?: string | null
   notes?: string | null
+}
+
+export interface LaterRates extends Rates {
+  from: string
+  long_context?: (Rates & { threshold: number }) | null
+  /** Changes only the speeds it names. */
+  speed_multipliers?: Record<string, number> | null
 }
 
 export interface PricingInfo {

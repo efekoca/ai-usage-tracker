@@ -280,6 +280,8 @@ const MIGRATIONS: &[&str] = &[
     UPDATE tool_call SET turn = NULL, request = NULL WHERE turn IS NOT NULL OR request IS NOT NULL;
     DELETE FROM file_checkpoint WHERE parser IN ('claude_code_jsonl', 'cowork_jsonl', 'codex_rollout');
     "#,
+    // v21: Codex's service tier is read from its logs, so requests sent at Fast are priced as such.
+    "DELETE FROM file_checkpoint WHERE parser = 'codex_rollout';",
 ];
 
 /// How long the sign-in of a Claude config folder may go unseen and still count as unchanged: the
