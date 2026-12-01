@@ -36,8 +36,8 @@
       if (mine === gen) loadFailed = String(e)
     }
   }
+  // the effect reads once on opening and on each data change; the interval keeps the times fresh
   onMount(() => {
-    load()
     const id = setInterval(load, 10_000)
     return () => clearInterval(id)
   })
@@ -70,7 +70,8 @@
   function toggle(kind: CaptureKind, on: boolean) {
     if (on && (kind === 'statusline' || kind === 'otel')) {
       delete note[kind]
-      opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      // this method's own switch: a click does not focus a button in every web view, and the methods share one card
+      opener = document.getElementById(`sources-${kind}`)?.querySelector<HTMLElement>('button[role=switch]') ?? null
       asking = kind
       return
     }
@@ -95,7 +96,6 @@
     const list = STEPS[kind].includes(every(kind)) ? STEPS[kind] : [...STEPS[kind], every(kind)].sort((a, b) => a - b)
     return list.map((n) => ({ value: String(n), label: t('cap.every', { n }) }))
   }
-  let unsaved = $state(0)
   let everyError = $state<Record<string, string>>({})
   const asked: Record<string, number> = {}
   async function setEvery(kind: 'claude' | 'codex' | 'antigravity', minutes: number) {
@@ -109,7 +109,6 @@
     } catch (e) {
       if (mine !== asked[kind]) return
       everyError[kind] = explain(kind, String(e), false)
-      unsaved++
     }
   }
   const GUIDES = {
@@ -198,9 +197,7 @@
             <div class="right-ctrl">
               {#if on && (kind === 'claude' || kind === 'codex' || kind === 'antigravity')}
                 <div class="interval">
-                  {#key unsaved}
-                    <Select label={listText([t(`cap.${kind}.name`), t('cap.interval')])} value={String(every(kind))} options={steps(kind)} onchange={(v) => setEvery(kind, Number(v))} />
-                  {/key}
+                  <Select label={listText([t(`cap.${kind}.name`), t('cap.interval')])} value={String(every(kind))} options={steps(kind)} onchange={(v) => setEvery(kind, Number(v))} />
                 </div>
               {/if}
               <Toggle checked={on} label={t(`cap.${kind}.name`)} disabled={busy !== null} onchange={(v) => toggle(kind, v)} />
@@ -208,9 +205,9 @@
           </div>
 
           {#if on && kind === 'claude'}
-            <p class="sub-hint subtle small">{t('cap.claude.idle')}{#if everyError[kind]}{' '}<span class="bad">{everyError[kind]}</span>{/if}</p>
+            <p class="sub-hint subtle small">{t('cap.claude.idle')}{#if everyError[kind]}{' '}<span class="bad" role="alert">{everyError[kind]}</span>{/if}</p>
           {:else if everyError[kind]}
-            <p class="sub-hint small bad">{everyError[kind]}</p>
+            <p class="sub-hint small bad" role="alert">{everyError[kind]}</p>
           {/if}
 
           {#if kind === 'statusline' && on && app.settings}
@@ -231,7 +228,7 @@
                 requests={t(`cap.${kind}.ask.requests`)}
                 off={t(`cap.${kind}.ask.off`)}
                 okLabel={t('refresh.consent.ok')}
-                busy={busy === kind}
+                busy={busy !== null}
                 error={note[kind] && !note[kind].ok ? note[kind].text : ''}
                 oncancel={(e) => backToSwitch(e, () => ((asking = null), delete note[kind]), () => asking !== kind, opener)}
                 onconfirm={(e) => backToSwitch(e, () => applyToggle(kind, true), () => asking !== kind, opener)}
@@ -242,7 +239,7 @@
             <div class="sub-indent"><SignInSteps {kind} binary={st[kind].binary} /></div>
           {/if}
           {#if note[kind] && asking !== kind}
-            <p class="note small" class:bad={!note[kind].ok}>{note[kind].text}</p>
+            <p class="note small" class:bad={!note[kind].ok} role={note[kind].ok ? 'status' : 'alert'}>{note[kind].text}</p>
           {/if}
         </div>
       {/each}
@@ -341,7 +338,7 @@
   }
   .badge.warn {
     background: color-mix(in srgb, var(--serious) 15%, transparent);
-    color: var(--serious);
+    color: var(--warn-ink);
   }
   .badge.off {
     color: var(--ink-3);

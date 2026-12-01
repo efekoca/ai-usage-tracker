@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Provider, WidgetData, WidgetItemKind, WidgetPeriod, WidgetSettings } from '../lib/api'
-  import { fmtCompact, fmtDec, fmtDuration, fmtMoney, fmtPct, fmtTime, has, limitShown, lower, t, toolLabel, type LimitMode } from '../lib/i18n.svelte'
+  import { fmtCompact, fmtDec, fmtDuration, fmtMoney, fmtPct, fmtSpan, fmtTime, has, limitShown, lower, t, toolLabel, type LimitMode } from '../lib/i18n.svelte'
   import { nameAccount, toolColor } from '../lib/store.svelte'
   import { poolRank } from '../lib/pools'
   import { page } from '../lib/page.svelte'
@@ -235,7 +235,7 @@
         <div class="rl">
           {@render name(p, pool, account)}
           <span class="sub">
-            {winShort(lead.k)}{lead.l.estimated ? ' ≈' : ''}{lead.l.locked ? ` · ${t('panel.short.locked')}` : lead.l.last ? ` · ${t('widget.lastShort', { pct: fmtPct(lead.l.last.pct) })}` : ws.show_reset_time && lead.l.resets ? ` · ${fmtDuration(lead.l.resets * 1000 - now)}` : ''}
+            {winShort(lead.k)}{lead.l.estimated ? ' ≈' : ''}{lead.l.locked ? ` · ${t('panel.short.locked')}` : lead.l.last ? ` · ${t('widget.lastShort', { pct: fmtPct(lead.l.last.pct) })}` : ws.show_reset_time && lead.l.resets ? ` · ${fmtSpan(lead.l.resets * 1000 - now)}` : ''}
             {#each rows.slice(1) as r (r.k)}
               · {winShort(r.k)} <b class="num" style="color:{r.l.pct !== null && r.l.pct >= ws.warn_at ? level(r.l.pct, p) : 'inherit'}">{r.l.locked ? t('panel.short.locked') : r.l.val !== null ? fmtPct(r.l.val) : r.l.last ? '?' : '—'}</b>
             {/each}
@@ -247,7 +247,7 @@
         {@render name(p, pool, account)}
         {#each rows as r (r.k)}
           <div class="bh">
-            <span class="sub">{winShort(r.k)}{ws.show_reset_time && r.l.resets ? ` · ${fmtDuration(r.l.resets * 1000 - now)}` : ''}</span>
+            <span class="sub">{winShort(r.k)}{ws.show_reset_time && r.l.resets ? ` · ${fmtSpan(r.l.resets * 1000 - now)}` : ''}</span>
             <span class="pv num">{#if r.l.locked}<Icon name="lock" size={12} />{:else}{r.l.val !== null ? fmtPct(r.l.val) : r.l.last ? '?' : '—'}{r.l.estimated ? ' ≈' : ''}{/if}</span>
           </div>
           <div class="bt"><span style="width:{r.l.val ?? 0}%;background:{r.l.pct !== null ? level(r.l.pct, p) : 'transparent'}"></span></div>
@@ -438,10 +438,10 @@
     color: var(--ink);
   }
   .cache .left.soon {
-    color: color-mix(in srgb, var(--warning) 72%, var(--ink));
+    color: var(--warn-ink);
   }
   .cache .left.urgent {
-    color: color-mix(in srgb, var(--critical) 82%, var(--ink));
+    color: var(--bad-ink);
   }
   .cache .more {
     color: var(--ink-3);

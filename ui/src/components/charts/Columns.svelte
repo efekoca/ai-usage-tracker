@@ -1,7 +1,7 @@
 <script lang="ts">
   import { scaleLinear } from 'd3-scale'
-  import { fmtDate } from '../../lib/i18n.svelte'
-  import { labelWidth } from '../../lib/axis'
+  import { fmtDate, t } from '../../lib/i18n.svelte'
+  import { labelEvery, labelWidth, stepIndex } from '../../lib/axis'
 
   type Series = { key: string; label: string; color: string }
   let {
@@ -28,7 +28,7 @@
     onselect?: (date: string) => void
     xLabel?: (key: string) => string
     tipLabel?: (key: string) => string
-    /** 0 = as many labels as fit. */
+    /** 0 = as many labels as fit; else a multiple of it that fits. */
     labelStep?: number
     /** off where the colors are explained beside the chart already */
     legend?: boolean
@@ -63,11 +63,39 @@
   )
   // spaced by the widest label, so longer ones ("04:00 PM") never run into each other
   const wide = $derived(Math.max(0, ...dates.map((d) => labelWidth(xLabel(d)))))
-  const labelEvery = $derived(labelStep > 0 ? labelStep : Math.max(1, Math.ceil(dates.length / Math.max(2, Math.floor(iw / Math.max(70, wide + 10))))))
+  const every = $derived(labelEvery(dates.length, iw, wide, labelStep))
   // the last bar gets a label too, unless it would touch the regular one before it
   const lastLabel = $derived(
-    labelStep === 0 && dates.length > 1 && (dates.length - 1) % labelEvery !== 0 && ((dates.length - 1) % labelEvery) * band >= wide + 8 ? dates.length - 1 : -1,
+    labelStep === 0 && dates.length > 1 && (dates.length - 1) % every !== 0 && ((dates.length - 1) % every) * band >= wide + 8 ? dates.length - 1 : -1,
   )
+  // a label under the last bars stays inside the chart
+  const labelX = (cx: number, text: string) => Math.min(cx, iw + m.right - labelWidth(text) / 2)
+
+  const uid = `col-${Math.random().toString(36).slice(2, 9)}`
+  const n = $derived(Math.min(dates.length, values.length))
+  const spoken = (i: number) =>
+    [tipLabel(dates[i]), ...[...series].reverse().map((s) => `${s.label} ${format(values[i]?.[s.key] ?? 0)}`), ...(series.length > 1 ? [`${t('metric.total')} ${format(totals[i])}`] : [])].join(', ')
+  // the arrow keys move along the columns, and Enter or Space picks one where the chart picks
+  function key(e: KeyboardEvent) {
+    if (e.key === 'Escape' && hover !== null) {
+      hover = null
+      return
+    }
+    if ((e.key === 'Enter' || e.key === ' ') && onselect && hi !== null) {
+      e.preventDefault()
+      onselect(dates[hi])
+      return
+    }
+    const i = stepIndex(e.key, hi ?? n - 1, n)
+    if (i === null) return
+    e.preventDefault()
+    hover = i
+  }
+  function start() {
+    if (hover !== null || !n) return
+    const at = selected ? dates.indexOf(selected) : -1
+    hover = at >= 0 && at < n ? at : n - 1
+  }
 
   function barPath(x0: number, top: number, bottom: number, w: number, round: boolean): string {
     // a segment thinner than the gaps around it would otherwise turn upside down
@@ -84,7 +112,7 @@
       {#each series as s (s.key)}<span><i style="background:{s.color}"></i>{s.label}</span>{/each}
     </div>
   {/if}
-  <svg {width} {height} role="img" aria-label={ariaLabel}>
+  {#snippet plot()}
     <g transform="translate({m.left},{m.top})">
       {#each ticks as tk (tk)}
         <line class="grid" x1="0" x2={iw} y1={y(tk)} y2={y(tk)} />
@@ -100,24 +128,56 @@
           {/each}
         </g>
         <!-- generous hit target: the whole band -->
-        <rect
-          class="hit"
-          x={band * i}
-          y="0"
-          width={band}
-          height={ih}
-          role="presentation"
-          onpointerenter={() => (hover = i)}
-          onpointerleave={() => (hover = null)}
-          onclick={() => onselect?.(dates[i])}
-        />
-        {#if i % labelEvery === 0 || i === lastLabel}
-          <text class="axis" x={cx} y={ih + 18} text-anchor="middle">{xLabel(dates[i])}</text>
+        {#if onselect}
+          <!-- keyboard access is on the list itself (arrow keys, Enter and Space) -->
+          <!-- svelte-ignore a11y_click_events_have_key_events -->
+          <rect
+            class="hit pick"
+            x={band * i}
+            y="0"
+            width={band}
+            height={ih}
+            id="{uid}-{i}"
+            role="option"
+            tabindex="-1"
+            aria-selected={selected === dates[i]}
+            aria-label={spoken(i)}
+            onpointerenter={() => (hover = i)}
+            onpointerleave={() => (hover = null)}
+            onclick={() => onselect(dates[i])}
+          />
+        {:else}
+          <rect class="hit" x={band * i} y="0" width={band} height={ih} role="presentation" onpointerenter={() => (hover = i)} onpointerleave={() => (hover = null)} />
+        {/if}
+        {#if i % every === 0 || i === lastLabel}
+          <text class="axis" x={labelX(cx, xLabel(dates[i]))} y={ih + 18} text-anchor="middle">{xLabel(dates[i])}</text>
         {/if}
       {/each}
       <line class="base" x1="0" x2={iw} y1={ih} y2={ih} />
     </g>
-  </svg>
+  {/snippet}
+  {#if onselect}
+    <svg {width} {height} role="listbox" tabindex="0" aria-label={ariaLabel} aria-activedescendant={hi !== null ? `${uid}-${hi}` : undefined} onkeydown={key} onfocus={start} onblur={() => (hover = null)}>
+      {@render plot()}
+    </svg>
+  {:else}
+    <svg
+      {width}
+      {height}
+      role="slider"
+      tabindex="0"
+      aria-label={ariaLabel}
+      aria-valuemin={1}
+      aria-valuemax={Math.max(1, n)}
+      aria-valuenow={(hi ?? Math.max(0, n - 1)) + 1}
+      aria-valuetext={n ? spoken(hi ?? n - 1) : ''}
+      onkeydown={key}
+      onfocus={start}
+      onblur={() => (hover = null)}
+    >
+      {@render plot()}
+    </svg>
+  {/if}
   {#if hi !== null}
     {@const left = m.left + band * hi + band / 2}
     <div class="tip" style="left:{Math.min(Math.max(left, 90), width - 90)}px">
@@ -140,6 +200,9 @@
   svg {
     display: block;
     overflow: visible;
+  }
+  svg:focus-visible {
+    outline-offset: 4px;
   }
   .grid {
     stroke: var(--grid);

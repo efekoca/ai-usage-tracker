@@ -9,6 +9,7 @@
   let pinned = $state(false)
   const open = $derived(hovered || pinned)
   let right = $state(false)
+  let up = $state(false)
   let root: HTMLSpanElement | undefined = $state()
   let button: HTMLButtonElement | undefined = $state()
   let pop: HTMLSpanElement | undefined = $state()
@@ -22,7 +23,7 @@
   }
   $effect(() => () => clearTimers())
 
-  // a note that would run past the window's edge moves back inside it
+  // a note that would run past the window's edge moves back inside it; one that would run past the bottom opens upward
   $effect(() => {
     if (!open || !pop) return
     pop.style.translate = ''
@@ -32,25 +33,30 @@
     const over = r.right - (b.right - 8)
     const shift = over > 0 ? -Math.min(over, r.left - lo) : r.left < lo ? lo - r.left : 0
     if (shift) pop.style.translate = `${Math.round(shift)}px 0`
+    const top = root?.getBoundingClientRect().top ?? 0
+    if (!up && r.bottom > b.bottom - 8 && top - b.top > b.bottom - r.top) up = true
   })
 
-  /** The left and right edges of the nearest area that clips the note: a scrolling pane or the window. */
+  /** The edges of the nearest area that clips the note: a scrolling pane or the window. */
   function bounds() {
     for (let el = root?.parentElement; el && el !== document.body; el = el.parentElement) {
       const st = getComputedStyle(el)
       if (st.overflowX !== 'visible' || st.overflowY !== 'visible') {
         // its inside, without a scrollbar
-        const left = el.getBoundingClientRect().left + el.clientLeft
-        return { left: Math.max(left, 0), right: Math.min(left + el.clientWidth, window.innerWidth) }
+        const box = el.getBoundingClientRect()
+        const left = box.left + el.clientLeft
+        const top = box.top + el.clientTop
+        return { left: Math.max(left, 0), right: Math.min(left + el.clientWidth, window.innerWidth), top: Math.max(top, 0), bottom: Math.min(top + el.clientHeight, window.innerHeight) }
       }
     }
-    return { left: 0, right: window.innerWidth }
+    return { left: 0, right: window.innerWidth, top: 0, bottom: window.innerHeight }
   }
   function place() {
     // a button on the right half of its area opens its text toward the left
     if (!root) return
     const b = bounds()
     right = root.getBoundingClientRect().left > (b.left + b.right) / 2
+    up = false
   }
   function enter() {
     clearTimeout(closeTimer)
@@ -82,6 +88,14 @@
       hovered = false
     }
   }
+  // the keyboard leaving the note closes it, as a pointer leaving it does; a click on the note's own text moves the focus nowhere and keeps it
+  function focusOut(e: FocusEvent) {
+    if (open && root && e.relatedTarget instanceof Node && !root.contains(e.relatedTarget)) {
+      clearTimers()
+      pinned = false
+      hovered = false
+    }
+  }
   function key(e: KeyboardEvent) {
     if (open && e.key === 'Escape') {
       clearTimers()
@@ -96,16 +110,16 @@
 
 <svelte:window onpointerdown={outside} onkeydown={key} />
 
-<span class="explain" role="presentation" bind:this={root} onmouseenter={enter} onmouseleave={leave}>
+<span class="explain" role="presentation" bind:this={root} onmouseenter={enter} onmouseleave={leave} onfocusout={focusOut}>
   {#if link}
-    <button bind:this={button} type="button" class="q link" aria-expanded={open} aria-controls={id} onclick={toggle}>{link}</button>
+    <button bind:this={button} type="button" class="q link" aria-expanded={open} aria-controls={open ? id : undefined} aria-describedby={open ? id : undefined} onclick={toggle}>{link}</button>
   {:else}
-    <button bind:this={button} type="button" class="q" aria-expanded={open} aria-controls={id} aria-label={label || t('explain.label')} onclick={toggle}>
+    <button bind:this={button} type="button" class="q" aria-expanded={open} aria-controls={open ? id : undefined} aria-describedby={open ? id : undefined} aria-label={label || t('explain.label')} onclick={toggle}>
       <Icon name="help" size={14} />
     </button>
   {/if}
   {#if open}
-    <span bind:this={pop} class="pop" class:right class:wide {id} role="note">
+    <span bind:this={pop} class="pop" class:right class:up class:wide {id} role="note">
       {#if children}{@render children()}{:else}{text}{/if}
     </span>
   {/if}
@@ -186,6 +200,14 @@
     right: 0;
     top: -8px;
     height: 8px;
+  }
+  .pop.up {
+    top: auto;
+    bottom: calc(100% + 6px);
+  }
+  .pop.up::before {
+    top: auto;
+    bottom: -8px;
   }
   .pop.wide {
     max-width: min(390px, 84vw);

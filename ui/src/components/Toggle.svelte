@@ -33,7 +33,7 @@
     border-radius: 12px;
     border: 0;
     padding: 2px;
-    background: var(--hairline-strong);
+    background: var(--control-edge);
     transition: background var(--dur) var(--ease);
     display: inline-flex;
   }

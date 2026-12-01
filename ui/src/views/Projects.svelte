@@ -43,6 +43,8 @@
 
   async function toggle(p: ProjectRow, hidden: boolean) {
     menu = null
+    // the menu item goes away with the menu, whatever the save does
+    triggers[p.id]?.focus()
     try {
       await api.setProjectHidden(p.id, hidden)
     } catch (e) {
@@ -51,7 +53,6 @@
     }
     saveFailed = ''
     p.hidden = hidden
-    triggers[p.id]?.focus()
     refresh()
   }
   function focus(id: number) {
@@ -82,6 +83,7 @@
   <div class="banner failed error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: saveFailed || loadFailed })}</div>
 {/if}
 
+{#if sorted.length || noProject || !loadFailed}
 <section class="card list-card">
   {#if sorted.length || noProject}
     <div class="list-row head">
@@ -107,7 +109,7 @@
       {#if g}
         <span class="num">{fmtCompact(g.totals.total_tokens)}</span>
         {#if g.totals.unpriced_events === g.totals.events}
-          <span class="num money subtle" title={t('overview.unpricedAction')}>—</span>
+          <span class="num money subtle" title={t('settings.pricing.noPrice')}>—</span>
           <span class="num subtle share">—</span>
         {:else}
           <span class="num money">{fmtMoney(g.totals.cost_usd)}</span>
@@ -116,6 +118,10 @@
       {:else}
         <span class="subtle small idle">—</span>
       {/if}
+      <!-- while every name is hidden, one project's own setting changes nothing in view -->
+      {#if hideAll}
+        <span class="more-col"></span>
+      {:else}
       <div class="menu-wrap">
         <button
           class="btn ghost square"
@@ -137,6 +143,7 @@
           </div>
         {/if}
       </div>
+      {/if}
     </div>
   {/each}
   {#if noProject}
@@ -144,7 +151,7 @@
       <span class="name static"><Icon name="folder" size={16} /><span class="txt muted">{t('projects.noProject')}</span></span>
       <span class="num">{fmtCompact(noProject.totals.total_tokens)}</span>
       {#if noProject.totals.unpriced_events === noProject.totals.events}
-        <span class="num money subtle" title={t('overview.unpricedAction')}>—</span>
+        <span class="num money subtle" title={t('settings.pricing.noPrice')}>—</span>
         <span class="num subtle share">—</span>
       {:else}
         <span class="num money">{fmtMoney(noProject.totals.cost_usd)}</span>
@@ -154,6 +161,7 @@
     </div>
   {/if}
 </section>
+{/if}
 
 <Branches />
 

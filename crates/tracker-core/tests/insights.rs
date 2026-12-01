@@ -926,6 +926,20 @@ fn a_rebuild_is_not_taken_off_another_request_logged_in_the_same_millisecond() {
 }
 
 #[test]
+fn a_rebuild_is_not_taken_off_a_request_of_the_same_thread_in_the_same_millisecond() {
+    let t = ms(2026, 9, 10, 9, 0);
+    let mut evs = vec![ev("m0", t, Tool::ClaudeCode, "claude-opus-5-5", Some("s"), "C:/w/app", 1, 0, 10).cache_write(100_000, 100_000)];
+    for (i, key) in ["m1", "m2", "m3"].into_iter().enumerate() {
+        evs.push(ev(key, t + 2 * (i as i64 + 1) * HOUR, Tool::ClaudeCode, "claude-opus-5-5", Some("s"), "C:/w/app", 1, 20_000, 10).cache_write(80_000, 80_000));
+    }
+    // another request of the same conversation, model and thread, logged in the same millisecond
+    evs.push(ev("m3b", t + 6 * HOUR, Tool::ClaudeCode, "claude-opus-5-5", Some("s"), "C:/w/app", 1, 20_000, 10).cache_write(80_000, 80_000));
+    let r = tips(&store_with(&evs), &PriceBook::default_book(), all(), &Filter::default()).unwrap();
+    assert_eq!(tip_kinds(&r), vec!["cache_rebuild"]);
+    assert!(close(r.avoidable_usd, 3.0 * 80_000.0 * (8.0 - 0.2) / 1e6), "{}", r.avoidable_usd);
+}
+
+#[test]
 fn small_amounts_and_rare_tool_errors_make_no_tip() {
     let t = ms(2026, 9, 10, 9, 0);
     let mut evs = vec![

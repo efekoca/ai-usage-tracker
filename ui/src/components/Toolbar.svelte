@@ -28,6 +28,7 @@
   const moreOpen = $derived(moreHover || morePin)
   let moreWrap: HTMLDivElement | undefined = $state()
   let moreBtn: HTMLButtonElement | undefined = $state()
+  let filterBtn: HTMLButtonElement | undefined = $state()
   let fromInput: HTMLInputElement | undefined = $state()
   let moreOpenTimer: ReturnType<typeof setTimeout> | undefined
   let moreCloseTimer: ReturnType<typeof setTimeout> | undefined
@@ -37,12 +38,12 @@
     clearTimeout(moreCloseTimer)
   }
   /** Closes the menu; a menu closed from the keyboard gives the focus back to its button. */
-  function closeMore() {
+  function closeMore(refocus = true) {
     const inside = !!moreWrap?.contains(document.activeElement)
     clearMoreTimers()
     moreHover = false
     morePin = false
-    if (inside) moreBtn?.focus()
+    if (inside && refocus) moreBtn?.focus()
   }
   function moreEnter() {
     clearTimeout(moreCloseTimer)
@@ -94,13 +95,20 @@
   })
 
   onMount(() => {
+    // a click elsewhere keeps the focus where it lands
     const away = (e: PointerEvent) => {
-      if (moreOpen && moreWrap && !moreWrap.contains(e.target as Node)) closeMore()
+      if (moreOpen && moreWrap && !moreWrap.contains(e.target as Node)) closeMore(false)
+    }
+    // a menu opened by the pointer alone closes on Escape too
+    const escape = (e: KeyboardEvent) => {
+      if (moreOpen && e.key === 'Escape' && !moreWrap?.contains(document.activeElement)) closeMore(false)
     }
     window.addEventListener('pointerdown', away)
+    window.addEventListener('keydown', escape)
     return () => {
       clearMoreTimers()
       window.removeEventListener('pointerdown', away)
+      window.removeEventListener('keydown', escape)
     }
   })
 
@@ -112,6 +120,7 @@
     const needProjects = showFilters || (app.filter.projects?.length ?? 0) > 0
     if (!showFilters && !needProjects) return
     void app.tick
+    void app.settings?.hide_project_names
     const stop: (() => void)[] = []
     if (showFilters) stop.push(latest(() => api.models(), (m) => (models = m)))
     if (needProjects) stop.push(latest(() => api.projects(), (p) => (projects = p)))
@@ -162,18 +171,30 @@
       closeMore()
       return
     }
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    // Tab and Shift+Tab leave the menu for the control after or before it and close it
+    if (e.key === 'Tab') {
+      if (e.currentTarget === moreBtn) return
+      e.preventDefault()
+      closeMore(false)
+      ;(e.shiftKey ? moreBtn : filterBtn)?.focus()
+      return
+    }
+    const inMenu = e.currentTarget !== moreBtn
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && !(inMenu && (e.key === 'Home' || e.key === 'End'))) return
     e.preventDefault()
-    const down = e.key === 'ArrowDown'
+    const key = e.key
     // pinned, so a menu opened by hover does not close under the keyboard when the mouse leaves
     morePin = true
     tick().then(() => {
       const items = [...(moreWrap?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? [])]
       if (!items.length) return
+      if (key === 'Home' || key === 'End') return items[key === 'Home' ? 0 : items.length - 1].focus()
+      const down = key === 'ArrowDown'
       const at = items.indexOf(document.activeElement as HTMLButtonElement)
       items[at < 0 ? (down ? 0 : items.length - 1) : (at + (down ? 1 : -1) + items.length) % items.length].focus()
     })
   }
+  const customKey = (e: KeyboardEvent) => e.key === 'Enter' && !e.isComposing && applyCustom()
 
   const activeFilters = $derived((app.filter.tools?.length ?? 0) + (app.filter.models?.length ?? 0) + (app.filter.projects?.length ?? 0) + (app.filter.accounts?.length ?? 0))
   const pickedAccount = $derived(app.filter.accounts?.[0] ?? '')
@@ -237,7 +258,7 @@
           {/if}
         </div>
       </div>
-      <button class="btn filter-btn" aria-expanded={showFilters} onclick={() => (showFilters = !showFilters)}>
+      <button class="btn filter-btn" bind:this={filterBtn} aria-expanded={showFilters} onclick={() => (showFilters = !showFilters)}>
         <Icon name="filter" size={15} />{t('common.filters')}{activeFilters ? ` (${activeFilters})` : ''}
       </button>
     </div>
@@ -245,10 +266,10 @@
 </header>
 {#if controls && customOpen}
   <div class="sub">
-    <label>{t('period.from')} <input class="field" type="date" bind:this={fromInput} bind:value={from} max={to} /></label>
-    <label>{t('period.to')} <input class="field" type="date" bind:value={to} min={from} /></label>
+    <label>{t('period.from')} <input class="field" type="date" bind:this={fromInput} bind:value={from} max={to} aria-invalid={!!customError || undefined} aria-describedby={customError ? 'period-error' : undefined} onkeydown={customKey} /></label>
+    <label>{t('period.to')} <input class="field" type="date" bind:value={to} min={from} aria-invalid={!!customError || undefined} aria-describedby={customError ? 'period-error' : undefined} onkeydown={customKey} /></label>
     <button class="btn primary" onclick={applyCustom} disabled={!!customError}>{t('period.apply')}</button>
-    {#if customError}<span class="err" role="alert">{customError}</span>{/if}
+    {#if customError}<span class="err" id="period-error" role="alert">{customError}</span>{/if}
   </div>
 {/if}
 {#if controls && !showFilters && chips.length}
@@ -280,7 +301,7 @@
         value={String(app.filter.projects?.[0] ?? '')}
         minWidth={180}
         searchable
-        options={[{ value: '', label: t('common.all') }, ...(projects ?? []).map((p) => ({ value: String(p.id), label: p.hidden ? `${t('projects.hidden')} #${p.id}` : p.name }))]}
+        options={[{ value: '', label: t('common.all') }, ...(projects ?? []).map((p) => ({ value: String(p.id), label: p.hidden || app.settings?.hide_project_names ? `${t('projects.hidden')} #${p.id}` : p.name }))]}
         onchange={(v) => setFilter({ ...app.filter, projects: v ? [Number(v)] : [] })}
       />
     </label>
@@ -407,11 +428,14 @@
   .pmenu button:hover,
   .pmenu button:focus-visible {
     background: var(--surface-hover);
-    outline: none;
+  }
+  /* the ring sits inside the item, clear of its neighbours */
+  .pmenu button:focus-visible {
+    outline-offset: -2px;
   }
   .pmenu button.active {
     font-weight: 600;
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .sub {
     display: flex;

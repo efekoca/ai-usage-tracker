@@ -2,7 +2,7 @@
   import { accountOf, app, markTint, navigate, tint } from '../lib/store.svelte'
   import { api, type CaptureKind, type CaptureStatus, type LimitView } from '../lib/api'
   import { fmtCompact, fmtDec, fmtDuration, fmtLimit, fmtMoney, fmtPct, fmtWhen, has, limitName, limitShown, limitWindow, t, windowLabel } from '../lib/i18n.svelte'
-  import { elapsedPct, rowKind, type LimitGroup } from '../lib/limitRows'
+  import { elapsedPct, kindAt, type LimitGroup } from '../lib/limitRows'
   import AccuracyBadge from './AccuracyBadge.svelte'
   import BrandIcon from './BrandIcon.svelte'
 
@@ -81,11 +81,11 @@
 
   let open = $state(false)
   const details = (l: LimitView) => {
-    const k = rowKind(l)
+    const k = kindAt(l, now)
     const f = l.forecast
     return {
       rate: k === 'current' && (l.used_pct ?? 0) < 99.5 && f && (f.kind === 'safe' || f.kind === 'fills') ? f.rate_per_hour : null,
-      behind: l.state === 'behind' && k === 'outdated',
+      behind: l.state === 'behind' && (k === 'outdated' || k === 'current'),
       source: has(`limits.source.${l.source}`) ? t(`limits.source.${l.source}`) : '',
       usage: l.local_usage && l.window_usage.events > 0 ? l.window_usage : null,
       projects: l.projects.length || l.unlogged_pct !== null,
@@ -124,7 +124,7 @@
   {/if}
 
   {#each group.rows as l (l.window + l.source)}
-    {@const k = rowKind(l)}
+    {@const k = kindAt(l, now)}
     {@const name = windowLabel(l.window)}
     {@const r = runway(l)}
     <div class="wrow {k}">
@@ -158,6 +158,8 @@
             {#if r.ran}<span class="num">{r.ran}</span>{/if}
             <span class="spacer"></span>
             {#if r.ahead}<span class="ahead num" class:bad={r.bad} title={t('forecast.help')}>{r.ahead}</span>{/if}
+            <!-- a full window read before later use stays full, and turning the reading on still brings a newer value -->
+            {#if l.state === 'behind' && readingOff}<button type="button" class="act" disabled={busy} onclick={turnOn}>{t('limits.row.turnOn')}</button>{/if}
           {:else if k === 'estimate'}
             <span>{t('limits.row.estimate')}</span>
             <span class="spacer"></span>
@@ -237,7 +239,6 @@
 
 <style>
   .limit {
-    --warn-ink: color-mix(in srgb, var(--serious) 70%, var(--ink));
     display: flex;
     flex-direction: column;
     margin: 0;
@@ -273,7 +274,7 @@
   .in-use {
     font-size: 12px;
     font-weight: 560;
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .seen {
     font-size: 12px;
@@ -310,7 +311,7 @@
   .act {
     font-size: 12px;
     font-weight: 600;
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .act:hover {
     text-decoration-color: currentColor;

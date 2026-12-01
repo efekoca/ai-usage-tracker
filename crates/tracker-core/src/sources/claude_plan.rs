@@ -6,7 +6,7 @@
 //! (the desktop app's sign-in) is kept as a digest.
 
 use super::{i64_at, str_at, ParseOutput};
-use crate::model::{claude_account, Accuracy, LimitSnapshot, Provider, Tool, MAX_CLOCK_SKEW_MS};
+use crate::model::{claude_account, Accuracy, LimitSnapshot, Provider, Tool};
 use serde_json::Value;
 use std::path::Path;
 
@@ -32,7 +32,9 @@ pub fn parse_file(path: &Path) -> std::io::Result<ParseOutput> {
         out.warn("claude_plan_no_samples");
         return Ok(out);
     };
-    let latest = chrono::Utc::now().timestamp_millis() + MAX_CLOCK_SKEW_MS;
+    // a reading a little ahead of the clock goes on, so the scan holds the file until the clock
+    // reaches it; one far ahead is damage
+    let latest = crate::store::latest_accepted_ms() + crate::ingest::HOLD_AHEAD_MS;
     for s in samples {
         out.lines_total += 1;
         let (Some(t), Some(u)) = (i64_at(s, "t"), s.get("u").and_then(Value::as_object)) else { continue };

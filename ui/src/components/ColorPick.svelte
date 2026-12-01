@@ -45,7 +45,7 @@
     background: var(--c);
     display: grid;
     place-items: center;
-    color: #fff;
+    color: var(--accent-ink);
     font-size: 10px;
     font-weight: 700;
     padding: 0;
@@ -56,9 +56,14 @@
       conic-gradient(from 0deg, #eb6834, #f0b429, #1baf7a, #2f6feb, #8b5cf6, #e87ba4, #eb6834)
     );
   }
-  .swatchbtn.sel,
-  .swatchbtn.custom:focus-within {
+  .swatchbtn.sel {
     outline: 2px solid var(--ink);
+  }
+  /* the swatch's own ring would hide the app's focus ring */
+  .swatchbtn:focus-visible,
+  .swatchbtn.custom:has(:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .picker {
     position: absolute;

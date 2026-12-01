@@ -161,6 +161,14 @@ export function designsFor(kind: CardKind): Design[] {
   return kind === 'year' ? ['summary', 'calendar', 'hours', 'wrapped'] : kind === 'month' ? ['summary', 'calendar', 'hours'] : ['summary', 'hours']
 }
 
+const ALL_INFO: CardInfo[] = ['cost', 'plan', 'change', 'tools', 'models', 'badges', 'arc']
+/** The "show on the card" parts a design draws, as its builder below reads them; a day has no plan multiple. */
+export function infoFor(design: Design, kind: CardKind): CardInfo[] {
+  if (design === 'hours') return []
+  if (design === 'calendar') return ['cost', 'badges', 'arc']
+  return kind === 'day' ? ALL_INFO.filter((x) => x !== 'plan') : ALL_INFO
+}
+
 export type Chronotype = 'morning' | 'day' | 'evening' | 'night' | 'balanced'
 /** The six-hour stretches a chronotype names, by their first hour. */
 const WINDOWS: [Exclude<Chronotype, 'balanced'>, number][] = [

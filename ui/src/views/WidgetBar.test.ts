@@ -81,3 +81,96 @@ describe('the Indicators page', () => {
     expect(app.widgetTab).toBe('menubar')
   })
 })
+
+const show = async () => {
+  const target = document.body.appendChild(document.createElement('div'))
+  const c = mount(WidgetBar, { target })
+  done.push(() => {
+    unmount(c)
+    target.remove()
+  })
+  await settle()
+  return target
+}
+
+describe('the menu bar tab', () => {
+  it('adds a text item again after it was removed', async () => {
+    app.widgetTab = 'menubar'
+    app.settings!.tray.title = true
+    const target = await show()
+    const picker = () => target.querySelector<HTMLButtonElement>('button.trigger[aria-label="Add an item"]')!
+    const pick = async (label?: string) => {
+      picker().click()
+      await settle()
+      const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      const o = label ? options.find((x) => x.querySelector('.lbl')?.textContent === label)! : options[0]
+      const name = o.querySelector('.lbl')!.textContent!
+      o.click()
+      await settle()
+      return name
+    }
+
+    expect(picker().textContent?.trim()).toBe('Add an item')
+    const name = await pick()
+    expect([...target.querySelectorAll('.chip .cn')].map((x) => x.textContent)).toEqual([name])
+    expect(picker().textContent?.trim(), 'back to its placeholder').toBe('Add an item')
+
+    target.querySelector<HTMLButtonElement>('.chip .cb.x')!.click()
+    await settle()
+    expect(target.querySelectorAll('.chip')).toHaveLength(0)
+    await pick(name)
+    expect([...target.querySelectorAll('.chip .cn')].map((x) => x.textContent)).toEqual([name])
+  })
+
+  it('puts the panel back and says so when its layout cannot be saved', async () => {
+    app.widgetTab = 'menubar'
+    mocks.saveSettings.mockRejectedValue('disk_full')
+    const target = await show()
+    target.querySelector<HTMLButtonElement>('.gallery button.round:not(.on)')!.click()
+    await settle()
+    expect(target.querySelectorAll('.glass [data-tile]')).toHaveLength(1)
+
+    await new Promise((r) => setTimeout(r, 300))
+    await settle()
+    expect(target.querySelector('[role="alert"]')?.textContent).toContain('disk_full')
+    expect(target.querySelectorAll('.glass [data-tile]')).toHaveLength(0)
+  })
+
+  it('moves the size choice with the arrow keys, one Tab stop for the group', async () => {
+    app.widgetTab = 'menubar'
+    app.settings!.panel.modules = [{ kind: 'usage', provider: '', pool: '', window: '', period: 'today', action: '', size: 'w', style: '', account: '' }]
+    const target = await show()
+    target.querySelector<HTMLButtonElement>('.glass .hit')!.click()
+    await settle()
+    const radios = () => [...target.querySelectorAll<HTMLButtonElement>('.sizes [role="radio"]')]
+    expect(radios().map((r) => r.tabIndex)).toEqual([-1, 0, -1])
+    radios()[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    await settle()
+    expect(radios().map((r) => r.getAttribute('aria-checked'))).toEqual(['false', 'false', 'true'])
+    expect(document.activeElement).toBe(radios()[2])
+  })
+})
+
+describe('the widget tab', () => {
+  it('puts a provider missing from the saved order last and lists only the providers read', async () => {
+    const { t } = await import('../lib/i18n.svelte')
+    const period = { tokens: 0, cost_usd: 0, has_unpriced: false, tools: [] }
+    mocks.widgetData.mockResolvedValue({ today: period, days7: period, month1: period, limits: [], providers: ['anthropic', 'google'], opencode: false, accounts: [], updated_ms: 0, cache: null })
+    app.settings!.widget.provider_order = ['google']
+    app.accounts = (['anthropic', 'openai'] as const).map((provider, i) => ({ provider, id: `a${i}`, first_ms: 0, last_ms: 0, requests: 1, active: true, read_plan: null }))
+    const target = await show()
+
+    const names = [...target.querySelectorAll(`ul[aria-label="${t('ws.providers')}"] .iname`)].map((x) => x.textContent)
+    expect(names).toEqual([t('provider.google'), t('provider.anthropic')])
+    expect(target.querySelector(`ul[aria-label="${t('accounts.title.anthropic')}"]`)).not.toBeNull()
+    expect(target.querySelector(`ul[aria-label="${t('accounts.title.openai')}"]`), 'Codex is not read').toBeNull()
+  })
+
+  it('shows no empty provider list when only OpenCode is read', async () => {
+    const { t } = await import('../lib/i18n.svelte')
+    const period = { tokens: 0, cost_usd: 0, has_unpriced: false, tools: [] }
+    mocks.widgetData.mockResolvedValue({ today: period, days7: period, month1: period, limits: [], providers: [], opencode: true, accounts: [], updated_ms: 0, cache: null })
+    const target = await show()
+    expect(target.querySelector(`ul[aria-label="${t('ws.providers')}"]`)).toBeNull()
+  })
+})

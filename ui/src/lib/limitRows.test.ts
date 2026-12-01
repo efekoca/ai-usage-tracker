@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { LimitView } from './api'
-import { elapsedPct, groupLimits, pickHeadline, rowKind } from './limitRows'
+import { elapsedPct, groupLimits, kindAt, pickHeadline, rowKind } from './limitRows'
 
 const view = (over: Partial<LimitView>): LimitView =>
   ({ provider: 'anthropic', account: null, active: true, limit_id: '', window: 'five_hour', window_minutes: 300, used_pct: 40, resets_at: 1, observed_ms: 0, source: 'claude_usage', status: null, plan: null, accuracy: 'exact', state: 'fresh', blocked: false, ...over }) as LimitView
@@ -19,6 +19,17 @@ describe('a limit row', () => {
     ['the user own limit', { source: 'user_threshold', accuracy: 'estimated', resets_at: null }, 'estimate'],
   ] as const)('reads %s as %s', (_, over, kind) => {
     expect(rowKind(view(over as Partial<LimitView>))).toBe(kind)
+  })
+
+  it('keeps an old reading of a full window current until its reset', () => {
+    const now = 1_000_000_000_000
+    const full = view({ state: 'behind', used_pct: 100, resets_at: (now + 3600e3) / 1000 })
+    expect(kindAt(full, now)).toBe('current')
+    expect(kindAt(full, now + 2 * 3600e3), 'its reset has passed').toBe('outdated')
+    expect(kindAt({ ...full, used_pct: 80 }, now)).toBe('outdated')
+    expect(kindAt({ ...full, resets_at: null }, now)).toBe('outdated')
+    expect(kindAt({ ...full, blocked: true }, now)).toBe('locked')
+    expect(pickHeadline([view({ resets_at: (now + 3600e3) / 1000 }), { ...full, window: 'seven_day', window_minutes: 10080 }], now)?.main.window).toBe('seven_day')
   })
 })
 

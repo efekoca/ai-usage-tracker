@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app, navigate, saveSettings } from '../lib/store.svelte'
+  import type { Settings } from '../lib/api'
   import { t } from '../lib/i18n.svelte'
   import AutoCard from './AutoCard.svelte'
   import Icon from './Icon.svelte'
@@ -7,6 +8,14 @@
 
   const s = $derived(app.settings)
   const notifyOn = $derived(!!(s?.notify.enabled && s?.notify.route))
+  // the switches follow the saved settings, so a save that fails says so here
+  let error = $state('')
+  function save(patch: Partial<Settings>) {
+    saveSettings(patch).then(
+      () => (error = ''),
+      (e) => (error = String(e)),
+    )
+  }
 </script>
 
 {#snippet icon()}
@@ -20,9 +29,11 @@
     help={t('settings.router.help')}
     on={s.account_router}
     inline
-    onchange={(v) => saveSettings({ account_router: v })}
+    onchange={(v) => save({ account_router: v })}
     {icon}
+    attention={!!error}
   >
+    {#if error}<p class="error small" role="alert">{t('common.error', { e: error })}</p>{/if}
     {#if s.account_router}
       <div class="router-grid">
         <div class="router-item">
@@ -30,7 +41,7 @@
           <div class="copy">
             <b>{t('settings.router.page')}</b>
           </div>
-          <Toggle small checked={s.router_page} label="{t('settings.router')}: {t('settings.router.page')}" onchange={(v) => saveSettings({ router_page: v })} />
+          <Toggle small checked={s.router_page} label="{t('settings.router')}: {t('settings.router.page')}" onchange={(v) => save({ router_page: v })} />
         </div>
         <div class="router-item">
           <span class="glyph" aria-hidden="true"><Icon name="bell" size={15} /></span>
@@ -50,6 +61,10 @@
 {/if}
 
 <style>
+  .error {
+    margin: 0 0 10px;
+    color: var(--bad-ink);
+  }
   .router-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

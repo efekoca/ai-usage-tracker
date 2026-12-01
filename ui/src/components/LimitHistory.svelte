@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api, providersOf, type LimitHistoryView, type Provider, type WindowRecord } from '../lib/api'
   import { accountKey, accountName, accountOf, app, latest, markTint, providerAccount } from '../lib/store.svelte'
-  import { fmtCompact, fmtDateTime, fmtDuration, fmtInt, fmtMoney, fmtPct, i18n, limitName, limitWindow, t, windowLabel } from '../lib/i18n.svelte'
+  import { fmtCompact, fmtDateTime, fmtDuration, fmtInt, fmtMoney, fmtPct, fmtSpan, i18n, limitName, limitWindow, t, windowLabel } from '../lib/i18n.svelte'
   import Segmented from './Segmented.svelte'
   import Select from './Select.svelte'
   import Icon from './Icon.svelte'
@@ -22,6 +22,8 @@
   let showAll = $state(false)
 
   let view = $state<LimitHistoryView | null>(null)
+  /** The range the shown view was read for: until another range's comes, its axis and title stay with its windows. */
+  let loaded = $state(28)
   let failed = $state('')
   $effect(() => {
     void app.tick
@@ -30,6 +32,7 @@
       () => api.limitHistory(days),
       (v) => {
         view = v
+        loaded = days
         failed = ''
       },
       (e) => {
@@ -62,15 +65,21 @@
     const kept = all.filter((w) =>
       status === 'full' ? w.full : status === 'high' ? w.peak_pct >= highAt : status === 'complete' ? w.complete && !w.in_progress : true,
     )
-    const key = (w: Row) => (sortKey === 'peak' ? w.peak_pct : sortKey === 'toFull' ? (toFull(w) ?? -1) : sortKey === 'local' ? w.local.cost_usd : startOf(w))
-    return kept.sort((a, b) => (sortDesc ? key(b) - key(a) : key(a) - key(b)))
+    const key = (w: Row) => (sortKey === 'peak' ? w.peak_pct : sortKey === 'toFull' ? toFull(w) : sortKey === 'local' ? w.local.cost_usd : startOf(w))
+    // a window that never filled has no time to full, so it goes last whichever way the column runs
+    return kept.sort((a, b) => {
+      const x = key(a)
+      const y = key(b)
+      if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1
+      return sortDesc ? y - x : x - y
+    })
   })
   const visible = $derived(showAll ? rows : rows.slice(0, 30))
   const keyOf = (s: { provider: Provider; limit_id: string; account: string | null }, w: WindowRecord) => `${s.provider}:${s.account ?? ''}:${s.limit_id}:${w.first_ms}:${w.resets_at_ms ?? 0}`
   const kept = $derived(new Set(rows.map((w) => keyOf(w, w))))
   // range >= 3650 means "all": start at the first window shown
   const chartFrom = $derived(
-    range >= 3650 && all.length ? Math.min(...all.map(startOf)) : (view?.history.to_ms ?? Date.now()) - range * DAY,
+    loaded >= 3650 && all.length ? Math.min(...all.map(startOf)) : (view?.history.to_ms ?? Date.now()) - loaded * DAY,
   )
 
   const stats = $derived.by(() => {
@@ -148,7 +157,7 @@
       <div class="cell">
         <span class="lab">{t('history.stat.windows')}</span>
         <b class="val">{fmtInt(stats.n)}</b>
-        <span class="sub">{t('history.stat.scope', { range: t(`history.range.${range}`), window: lower(windowLabel(win)) })}</span>
+        <span class="sub">{t('history.stat.scope', { range: t(`history.range.${loaded}`), window: lower(windowLabel(win)) })}</span>
       </div>
       <div class="cell">
         <span class="lab">{t('history.stat.full')}</span>
@@ -162,7 +171,7 @@
       </div>
       <div class="cell">
         <span class="lab">{t('history.stat.toFull')}</span>
-        <b class="val">{stats.toFull === null ? '—' : fmtDuration(stats.toFull)}</b>
+        <b class="val">{stats.toFull === null ? '—' : fmtSpan(stats.toFull)}</b>
         <span class="sub">{t('history.stat.toFullSub')}</span>
       </div>
     </div>
@@ -173,6 +182,8 @@
       <div class="cap-head">
         <h2>{t('history.cap.title')}</h2>
         <span class="sub">{t('history.cap.note')}</span>
+        <!-- worked out from every window watched to its end, whatever the status filter keeps -->
+        {#if status !== 'all'}<span class="sub">{t('history.cap.allStates')}</span>{/if}
         <span class="spacer"></span>
         <Explain text={t('history.stat.capacityHelp')} link={t('history.cap.how')} />
       </div>
@@ -263,7 +274,7 @@
                   <BarValue pct={w.peak_pct} tone={w.full ? 'critical' : 'series'} text="{w.complete || w.full || w.in_progress ? '' : '≥ '}{fmtPct(w.peak_pct)}" />
                 </td>
                 <td><span class="state {st}"><i></i>{t(`history.state.${st}`)}</span></td>
-                <td class="num">{toFull(w) === null ? '—' : fmtDuration(toFull(w)!)}</td>
+                <td class="num">{toFull(w) === null ? '—' : fmtSpan(toFull(w)!)}</td>
                 <td class="num">{w.full_minutes ? fmtDuration(w.full_minutes * 60000) : '—'}</td>
                 <td class="num">
                   {#if w.local.requests === 0}—{:else}{fmtCompact(w.local.tokens)} <span class="subtle trail">{fmtMoney(w.local.cost_usd)}</span>{/if}
@@ -280,7 +291,7 @@
     {/if}
   </section>
 {:else if failed}
-  <div class="banner error"><Icon name="warning" size={16} />{t('common.error', { e: failed })}</div>
+  <div class="banner error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: failed })}</div>
 {:else}
   <p class="muted small">{t('common.loading')}</p>
 {/if}

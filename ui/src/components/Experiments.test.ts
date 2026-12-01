@@ -146,6 +146,22 @@ describe('before and after a marker', () => {
     expect(unread.querySelector('[role=alert]')?.textContent).toContain('database is locked')
   })
 
+  it('says there is no marker only once the markers are read', async () => {
+    let answer: (rows: MarkerView[]) => void = () => {}
+    mocks.experiments.mockReturnValueOnce(new Promise<MarkerView[]>((r) => (answer = r)))
+    const target = document.body.appendChild(document.createElement('div'))
+    const c = mount(Experiments, { target })
+    done.push(() => {
+      unmount(c)
+      target.remove()
+    })
+    await settle()
+    expect(target.querySelector('.none')).toBeNull()
+    answer([])
+    await settle()
+    expect(target.querySelector('.none')?.textContent).toContain('No marker yet')
+  })
+
   it('moves on to the new day when the page stays open past midnight', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     try {

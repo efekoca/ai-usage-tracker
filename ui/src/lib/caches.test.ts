@@ -9,4 +9,8 @@ describe('clip', () => {
     expect(clip('ğüşıöçĞÜŞİÖÇğüş', 8)).toBe('ğüşıöçĞ…')
     expect(clip('🧪🧪🧪🧪', 3)).toBe('🧪🧪…')
   })
+
+  it('never leaves only the ellipsis when the cut part is all separators', () => {
+    expect(clip('______backend', 5)).toBe('____…')
+  })
 })

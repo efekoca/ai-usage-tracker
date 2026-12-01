@@ -107,10 +107,10 @@ describe('moving between pages', () => {
     app.view = 'overview'
     navigate('settings:pricing', { from: true })
     expect(app.view).toBe('settings')
-    expect(back.view).toBe('overview')
+    expect(back.trail.map((x) => x.view)).toEqual(['overview'])
     goBack()
     expect(app.view).toBe('overview')
-    expect(back.view).toBeNull()
+    expect(back.trail).toEqual([])
     navigate('limits:plans', { from: true })
     expect([app.view, app.limitsTab]).toEqual(['limits', 'plans'])
     navigate('limits:history')
@@ -137,7 +137,7 @@ describe('moving between pages', () => {
     expect(app.view).toBe('automations')
     navigate('daily')
     expect([app.view, app.usageTab]).toEqual(['usage', 'time'])
-    expect(back.view).toBeNull()
+    expect(back.trail).toEqual([])
     navigate('breakdown', { from: true })
     expect([app.view, app.usageTab]).toEqual(['usage', 'models'])
     navigate('projects')
@@ -168,7 +168,38 @@ describe('moving between pages', () => {
     app.view = 'overview'
     navigate('nowhere:pricing', { from: true })
     expect(app.view).toBe('overview')
-    expect(back.view).toBeNull()
+    expect(back.trail).toEqual([])
+  })
+
+  it('goes back step by step, to the tab each link left, also within one page', () => {
+    navigate('usage')
+    navigate('projects')
+    expect([app.view, app.usageTab]).toEqual(['usage', 'projects'])
+    navigate('overview', { from: true })
+    navigate('limits', { from: true })
+    navigate('limits:plans', { from: true })
+    expect(back.trail.map((x) => [x.view, x.tab])).toEqual([
+      ['usage', 'projects'],
+      ['overview', ''],
+      ['limits', 'current'],
+    ])
+    goBack()
+    expect([app.view, app.limitsTab]).toEqual(['limits', 'current'])
+    goBack()
+    expect(app.view).toBe('overview')
+    app.usageTab = 'time'
+    goBack()
+    expect([app.view, app.usageTab]).toEqual(['usage', 'projects'])
+    expect(back.trail).toEqual([])
+  })
+
+  it('opens the second card of a settings tab that a link names', () => {
+    navigate('settings:notify')
+    expect(app.settingsTab).toBe('notify')
+    navigate('settings:data')
+    expect(app.settingsTab).toBe('data')
+    navigate('settings:about')
+    expect(app.settingsTab).toBe('about')
   })
 })
 
@@ -214,5 +245,28 @@ describe('a new day', () => {
     await vi.waitFor(() => expect(app.loading).toBe(false))
     expect(app.report).toBeNull()
     expect(app.error).toBe('busy')
+  })
+
+  it('takes the figures of the last period down when the new period\'s report is slow, and not when it comes quickly', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    mocks.limits.mockResolvedValue([])
+    mocks.accounts.mockResolvedValue([])
+    const report = (events: number) => ({ hourly: [], range: { from_ms: 0, to_ms: 0 }, totals: { events } }) as unknown as Report
+    const events = () => (app.report as unknown as { totals: { events: number } } | null)?.totals.events
+    mocks.report.mockResolvedValue(report(1))
+    setPeriod({ kind: 'days7' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(events()).toBe(1)
+
+    let answer: (r: Report) => void = () => {}
+    mocks.report.mockReturnValueOnce(new Promise<Report>((r) => (answer = r)))
+    setPeriod({ kind: 'today' })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(events()).toBe(1)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(app.report).toBeNull()
+    answer(report(2))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(events()).toBe(2)
   })
 })

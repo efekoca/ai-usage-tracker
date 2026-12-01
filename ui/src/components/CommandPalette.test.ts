@@ -96,4 +96,48 @@ describe('CommandPalette former-name routing and focus', () => {
     expect(host.querySelector('[role=dialog]')).toBeNull()
     expect(document.activeElement).toBe(trigger)
   })
+
+  it('keeps Enter on the option the keys are on when a slower list adds options above it', async () => {
+    let projectsDone: (p: unknown[]) => void = () => {}
+    mocks.projects.mockImplementation(() => new Promise((r) => (projectsDone = r)))
+    mocks.models.mockResolvedValue(['site-model'])
+    const host = document.body.appendChild(document.createElement('div'))
+    const c = mount(CommandPalette, { target: host, props: { open: true } })
+    done.push(() => {
+      unmount(c)
+      host.remove()
+    })
+    await settle()
+    const input = host.querySelector<HTMLInputElement>('input')!
+    input.value = 'site'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    flushSync()
+    const active = () => host.querySelector('[role=option][aria-selected=true]')?.textContent
+    expect(active()).toContain('site-model')
+    projectsDone([{ id: 71, name: 'site', path: '/u/site', hidden: false }])
+    await settle()
+    expect(host.querySelector('[role=option]')?.textContent).toContain('site')
+    expect(active()).toContain('site-model')
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await settle()
+    expect(app.filter.models).toEqual(['site-model'])
+    expect(app.filter.projects).toBeUndefined()
+  })
+
+  it('opens the history and the plans of the Limits page', async () => {
+    const host = document.body.appendChild(document.createElement('div'))
+    const c = mount(CommandPalette, { target: host, props: { open: true } })
+    done.push(() => {
+      unmount(c)
+      host.remove()
+    })
+    await settle()
+    const input = host.querySelector<HTMLInputElement>('input')!
+    input.value = 'geçmiş'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    flushSync()
+    host.querySelector<HTMLElement>('[role=option]')!.click()
+    await settle()
+    expect([app.view, app.limitsTab]).toEqual(['limits', 'history'])
+  })
 })

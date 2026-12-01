@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte'
   import { app, latest, navLabel, navigate, saveSettings, setFilter } from '../lib/store.svelte'
+  import { onSubscription } from '../lib/plans'
   import { api, type ProjectRow, type SessionRow } from '../lib/api'
   import { NAV } from '../lib/nav'
   import { fmtDateTime, listText, searchKey, t, toolLabel } from '../lib/i18n.svelte'
@@ -17,7 +18,8 @@
   const PER_GROUP = 6
 
   let query = $state('')
-  let active = $state(0)
+  // the option the keys are on, by its id, so a late answer that adds options above it does not move Enter to another
+  let activeId = $state<string | null>(null)
   let input: HTMLInputElement | undefined = $state()
   let list: HTMLUListElement | undefined = $state()
   let sessions = $state<SessionRow[]>([])
@@ -26,7 +28,7 @@
   let models = $state<string[]>([])
 
   // "bütçe", "butce" and "BÜTÇE" all match
-  const norm = (s: string) => searchKey(s).normalize('NFD').replace(/\p{M}/gu, '')
+  const norm = searchKey
 
   function go(view: typeof app.view, section?: string) {
     navigate(section ? `${view}:${section}` : view, { from: true })
@@ -57,6 +59,8 @@
     ['settings.cli', 'data'],
   ]
   const sectionName: Record<string, string> = Object.fromEntries(SETTINGS.slice(0, 6).map(([k, s]) => [s, k]))
+  // a tab's own entry opens it at its first card: "notify", "data" and "about" name the card further down
+  const FIRST_CARD: Record<string, string> = { notify: 'notify-thresholds', data: 'privacy', about: 'updates' }
 
   // names a page had before when no dedicated tab entry already carries them
   const FORMER: Record<string, string> = {
@@ -90,6 +94,13 @@
     ] as const) {
       const label = t(key)
       out.push({ id: `page:efficiency:${tab}`, group: 'pages', label, detail: t('nav.efficiency'), icon, keys: `${label} ${t('nav.efficiency')} ${former}`, run: () => go('efficiency', tab) })
+    }
+    for (const [tab, key, former] of [
+      ['history', 'limits.tab.history', 'geçmiş history'],
+      ['plans', 'limits.tab.plans', 'planlar hesaplar plans accounts'],
+    ] as const) {
+      const label = t(key)
+      out.push({ id: `page:limits:${tab}`, group: 'pages', label, detail: t('nav.limits'), icon: 'limits', keys: `${label} ${t('nav.limits')} ${former}`, run: () => go('limits', tab) })
     }
     const turnsLabel = t('sessions.tab.turns')
     out.push({ id: 'page:sessions:turns', group: 'pages', label: turnsLabel, detail: t('nav.sessions'), icon: 'sessions', keys: `${turnsLabel} ${t('nav.sessions')} turlar turns`, run: () => go('sessions', 'turns') })
@@ -128,7 +139,7 @@
         detail: isSection ? t('nav.settings') : `${t('nav.settings')} › ${t(sectionName[tab])}`,
         icon: 'settings',
         keys: `${label} ${t(sectionName[tab])}`,
-        run: () => go('settings', section),
+        run: () => go('settings', isSection ? (FIRST_CARD[section] ?? section) : section),
       })
     }
     const budgetLabel = t('settings.budget')
@@ -154,7 +165,7 @@
     // only the automations the Automations page shows for these sources and plans
     const sources = app.settings?.enabled_sources ?? []
     const claude = sources.includes('claude_code')
-    const claudePlan = claude && app.settings?.plans.anthropic !== 'api'
+    const claudePlan = claude && onSubscription(app.settings, app.accounts, 'anthropic')
     const codex = sources.includes('codex')
     for (const [key, part, shown] of [
       ['limits.resume.title', 'resume', claudePlan || !!app.settings?.limit_resume],
@@ -187,10 +198,16 @@
         if (s.theme !== theme) action(`theme.${theme}`, 'eye', () => void saveSettings({ theme }))
       }
     }
-    action('updates', 'download', () => {
-      go('settings', 'updates')
-      api.checkUpdate().then((u) => (app.update = u)).catch(() => {})
-    })
+    if (app.update?.configured)
+      action('updates', 'download', () => {
+        go('settings', 'updates')
+        api
+          .checkUpdate()
+          .then((u) => {
+            app.update = u
+          })
+          .catch(() => {})
+      })
     const hideAll = !!s?.hide_project_names
     for (const p of projects) {
       const hidden = hideAll || p.hidden
@@ -240,16 +257,18 @@
     return out
   })
 
+  // normalized once per list, not on every key
+  const searchable = $derived(items.map((i) => ({ i, label: norm(i.label), keys: norm(i.keys) })))
+
   const shown = $derived.by((): Item[] => {
     const q = norm(query.trim())
     const out: Item[] = []
     for (const g of GROUPS) {
       if (!q && !BROWSE.includes(g)) continue
-      const scored = items
-        .filter((i) => i.group === g)
-        .map((i) => {
-          const label = norm(i.label)
-          const score = !q ? 0 : label.startsWith(q) ? 0 : label.split(/[\s,/›-]+/).some((w) => w.startsWith(q)) ? 1 : norm(i.keys).includes(q) ? 2 : -1
+      const scored = searchable
+        .filter(({ i }) => i.group === g)
+        .map(({ i, label, keys }) => {
+          const score = !q ? 0 : label.startsWith(q) ? 0 : label.split(/[\s,/›-]+/).some((w) => w.startsWith(q)) ? 1 : keys.includes(q) ? 2 : -1
           return { i, score }
         })
         .filter((x) => x.score >= 0)
@@ -270,9 +289,11 @@
     return out
   })
 
+  const active = $derived(Math.max(0, shown.findIndex((i) => i.id === activeId)))
+  // typing starts again from the first match
   $effect(() => {
     void query
-    active = 0
+    activeId = untrack(() => shown[0]?.id ?? null)
   })
 
   let picked = false
@@ -282,12 +303,14 @@
     // dismissing returns focus to where it was; picking a destination lets the target take focus
     const back = document.activeElement as HTMLElement | null
     query = ''
-    active = 0
+    activeId = null
     sessions = []
+    // names hidden since the last look never show from the list kept from then
+    projects = []
     tick().then(() => input?.focus())
     const [period, filter] = untrack(() => [$state.snapshot(app.period), $state.snapshot(app.filter)])
     const stop = [
-      latest(() => api.sessions(period, filter), (r) => (sessions = r.sessions.sort((a, b) => b.started_ms - a.started_ms).slice(0, 300))),
+      latest(() => api.sessions(period, filter), (r) => (sessions = r.sessions.sort((a, b) => b.started_ms - a.started_ms))),
       latest(() => api.projects(), (p) => (projects = p)),
       latest(() => api.models(), (m) => (models = m)),
     ]
@@ -315,16 +338,16 @@
     const n = shown.length
     if (e.key === 'ArrowDown' && n) {
       e.preventDefault()
-      active = (active + 1) % n
+      activeId = shown[(active + 1) % n].id
     } else if (e.key === 'ArrowUp' && n) {
       e.preventDefault()
-      active = (active - 1 + n) % n
+      activeId = shown[(active - 1 + n) % n].id
     } else if (e.key === 'Home' && n) {
       e.preventDefault()
-      active = 0
+      activeId = shown[0].id
     } else if (e.key === 'End' && n) {
       e.preventDefault()
-      active = n - 1
+      activeId = shown[n - 1].id
     } else if (e.key === 'Enter') {
       e.preventDefault()
       choose(shown[active])
@@ -388,7 +411,7 @@
                 role="option"
                 aria-selected={i === active}
                 class:active={i === active}
-                onmousemove={() => (active = i)}
+                onmousemove={() => (activeId = item.id)}
                 onclick={() => choose(item)}
               >
                 <Icon name={item.icon} size={15} />

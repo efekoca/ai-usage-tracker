@@ -42,11 +42,13 @@ pub struct AppInfo {
 
 #[tauri::command]
 pub fn app_info(app: AppHandle, state: State<AppState>) -> AppInfo {
+    // the book before the origin, in the order the price list's writers take them
+    let pricing_updated_at = state.book.read().unwrap().file().updated_at.clone();
     AppInfo {
         version: app.package_info().version.to_string(),
         data_dir: state.data_dir.to_string_lossy().into_owned(),
         pricing_origin: state.pricing_origin.read().unwrap().clone(),
-        pricing_updated_at: state.book.read().unwrap().file().updated_at.clone(),
+        pricing_updated_at,
         platform: std::env::consts::OS,
         supports_mica: windows::supports_mica(),
         accent_color: windows::accent_color(),
@@ -173,8 +175,13 @@ pub struct ParserWarning {
 pub async fn parser_warnings(window: WebviewWindow, state: State<'_, AppState>) -> Res<Vec<ParserWarning>> {
     main_only(&window)?;
     let hide = state.settings.read().unwrap().hide_project_names;
-    let rows = state.db().files_with_warnings().map_err(err)?;
-    Ok(rows.into_iter().map(|(path, parser, count, last)| ParserWarning { path: if hide { mask_project_folder(&path) } else { path }, parser, count, last }).collect())
+    let store = state.db();
+    let hidden: Vec<String> = if hide { Vec::new() } else { store.projects().map_err(err)?.into_iter().filter(|p| p.hidden).map(|p| tracker_core::sources::claude_code::encode_dir(&p.path)).filter(|e| !e.is_empty()).collect() };
+    let rows = store.files_with_warnings().map_err(err)?;
+    Ok(rows
+        .into_iter()
+        .map(|(path, parser, count, last)| ParserWarning { path: if hide || in_hidden_project(&path, &hidden) { mask_project_folder(&path) } else { path }, parser, count, last })
+        .collect())
 }
 
 /// Claude Code names each project's log folder after its path (`projects/-Users-me-app/…`).
@@ -184,10 +191,18 @@ fn mask_project_folder(path: &str) -> String {
         .map(|part| {
             let name = part.trim_end_matches(['/', '\\']);
             let out = if after_projects { part.replacen(name, "…", 1) } else { part.to_owned() };
-            after_projects = name == "projects";
+            after_projects = name.eq_ignore_ascii_case("projects");
             out
         })
         .collect()
+}
+
+/// A log in the folder of a hidden project (`hidden` holds their folder names), or of a folder
+/// inside one: the name drops which characters it stood for, so a lookalike is masked too.
+fn in_hidden_project(path: &str, hidden: &[String]) -> bool {
+    let parts: Vec<&str> = path.split(['/', '\\']).collect();
+    let Some(folder) = parts.iter().rposition(|p| p.eq_ignore_ascii_case("projects")).and_then(|at| parts.get(at + 1)) else { return false };
+    hidden.iter().any(|h| folder.get(..h.len()).is_some_and(|head| head.eq_ignore_ascii_case(h)) && matches!(folder.as_bytes().get(h.len()), None | Some(b'-')))
 }
 
 fn mask_report(r: &mut Report, hide_all: bool) {
@@ -466,6 +481,7 @@ pub async fn list_projects_for_settings(window: WebviewWindow, state: State<'_, 
 pub async fn set_project_hidden(window: WebviewWindow, app: AppHandle, state: State<'_, AppState>, id: i64, hidden: bool) -> Res<()> {
     main_only(&window)?;
     state.db().set_project_hidden(id, hidden).map_err(err)?;
+    crate::tray::refresh_soon();
     let _ = app.emit("data-changed", ());
     Ok(())
 }
@@ -496,11 +512,15 @@ pub struct PricingInfo {
     can_update: bool,
 }
 
+/// Each price as it is today: a dated price that took over shows, and saving it unchanged is no edit.
 #[tauri::command]
 pub fn get_pricing(state: State<AppState>) -> PricingInfo {
-    let base = crate::state::price_base(&state.data_dir).models.into_iter().map(|m| BaseRates { id: m.id, rates: m.rates }).collect();
+    let now = now_ms();
+    // the book first: a price list being taken holds it while it writes the new list to disk
+    let book = state.book.read().unwrap();
+    let base = tracker_core::pricing::shown_on(&crate::state::price_base(&state.data_dir), now).models.into_iter().map(|m| BaseRates { id: m.id, rates: m.rates }).collect();
     PricingInfo {
-        file: state.book.read().unwrap().file().clone(),
+        file: tracker_core::pricing::shown_on(book.file(), now),
         origin: state.pricing_origin.read().unwrap().clone(),
         base,
         status: state.prices.lock().unwrap().clone(),
@@ -525,12 +545,15 @@ pub fn catalog_prices(state: State<AppState>, models: Vec<String>) -> Vec<tracke
 #[tauri::command]
 pub async fn save_pricing(window: WebviewWindow, app: AppHandle, state: State<'_, AppState>, file: PricingFile) -> Res<()> {
     main_only(&window)?;
+    // held from reading the list underneath to taking the new book, as a price list being taken does
+    let mut held = state.book.write().unwrap();
     let base = crate::state::price_base(&state.data_dir);
     let json = serde_json::to_string_pretty(&tracker_core::pricing::user_changes(file, &base)).map_err(err)?;
     let book = PriceBook::from_user_json(&json, &base).map_err(err)?.with_catalog(crate::state::opencode_catalog()); // validate before writing
     export::write_atomically(&state.user_pricing_path(), |f| std::io::Write::write_all(f, json.as_bytes()).map_err(|e| e.to_string()))?;
-    *state.book.write().unwrap() = book;
+    *held = book;
     *state.pricing_origin.write().unwrap() = "user".into();
+    drop(held);
     let _ = app.emit("data-changed", ());
     Ok(())
 }
@@ -538,13 +561,15 @@ pub async fn save_pricing(window: WebviewWindow, app: AppHandle, state: State<'_
 #[tauri::command]
 pub async fn reset_pricing(window: WebviewWindow, app: AppHandle, state: State<'_, AppState>) -> Res<()> {
     main_only(&window)?;
+    let mut held = state.book.write().unwrap();
     let p = state.user_pricing_path();
     if p.exists() {
         std::fs::remove_file(&p).map_err(err)?;
     }
     let (book, origin) = load_price_book(&state.data_dir);
-    *state.book.write().unwrap() = book;
+    *held = book;
     *state.pricing_origin.write().unwrap() = origin;
+    drop(held);
     let _ = app.emit("data-changed", ());
     Ok(())
 }
@@ -590,7 +615,14 @@ pub async fn export_data(
 #[tauri::command]
 pub async fn backup_database(window: WebviewWindow, app: AppHandle, path: PathBuf) -> Res<()> {
     main_only(&window)?;
-    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().db().backup_to(&path).map_err(err)).await.map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let store = state.db();
+        crate::pdf::not_the_archive(&store, &path)?;
+        store.backup_to(&path).map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[derive(Serialize)]
@@ -607,8 +639,8 @@ pub async fn import_database(window: WebviewWindow, app: AppHandle, path: PathBu
         let state = worker.state::<AppState>();
         let mut db = state.db();
         let merged = db.merge_from(&path).map_err(|e| match e {
-            tracker_core::rusqlite::Error::InvalidQuery => "not an AI Usage Tracker database".to_string(),
-            tracker_core::rusqlite::Error::InvalidPath(_) => "cannot import the live database into itself".to_string(),
+            tracker_core::rusqlite::Error::InvalidQuery => "not_an_archive".to_string(),
+            tracker_core::rusqlite::Error::InvalidPath(_) => "import_is_archive".to_string(),
             e if tracker_core::store::is_newer_archive(&e) => "backup_newer".to_string(),
             e => e.to_string(),
         })?;
@@ -667,6 +699,7 @@ fn wipe_all(app: &AppHandle) -> Res<Vec<String>> {
     crate::handoff::forget(&state);
     crate::opener::forget(&state);
     crate::alerts::forget(&state.data_dir);
+    crate::caches::forget();
     state.worker.send(Msg::Reconfigure);
     // onboarding starts over: the widget hides and the tray drops the old limits
     crate::windows::apply_widget_settings(app, &s);
@@ -689,7 +722,8 @@ fn leftovers(data_dir: &std::path::Path) -> Vec<String> {
             Ok(entries) => entries.flatten().any(|e| RECORDS.iter().any(|p| e.file_name().to_string_lossy().starts_with(p))),
             Err(e) => e.kind() != std::io::ErrorKind::NotFound,
         };
-        for (path, there) in [(dir.join("handoff"), there(&dir.join("handoff"))), (refresh, records), (dir.join("unused-told.json"), there(&dir.join("unused-told.json")))] {
+        let told = |name: &str| (dir.join(name), there(&dir.join(name)));
+        for (path, there) in [(dir.join("handoff"), there(&dir.join("handoff"))), (refresh, records), told("unused-told.json"), told("cache-told.json")] {
             if there {
                 left.push(path.to_string_lossy().into_owned());
             }
@@ -758,8 +792,8 @@ pub async fn place_widget(app: AppHandle, state: State<'_, AppState>, corner: St
     if let Some(w) = tauri::Manager::get_webview_window(&app, windows::WIDGET) {
         windows::place_widget(&w, &corner);
     }
-    if remember.unwrap_or(true) && state.settings.read().unwrap().widget.anchor != corner {
-        let s = state.update_settings(|s| s.widget.anchor = corner)?;
+    if remember.unwrap_or(true) && (state.settings.read().unwrap().widget.anchor != corner || windows::drag_pending()) {
+        let s = state.update_settings(|s| windows::pick_corner(s, &corner))?;
         let _ = app.emit("settings-changed", &s);
     }
     Ok(())
@@ -1355,7 +1389,14 @@ pub async fn set_hotkey(window: WebviewWindow, app: AppHandle, hotkey: String) -
         let _ = crate::hotkey::apply(&app, &old, true);
         return Err(e);
     }
-    let s = state.update_settings(|s| s.widget.hotkey = hotkey)?;
+    // the system has the new shortcut: a setting that could not be saved takes it back
+    let s = match state.update_settings(|s| s.widget.hotkey = hotkey) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = crate::hotkey::apply(&app, &old, true);
+            return Err(e);
+        }
+    };
     let _ = app.emit("settings-changed", &s);
     crate::tray::refresh_soon();
     Ok(hotkey_status(state))
@@ -1419,6 +1460,8 @@ mod tests {
         std::fs::create_dir(d.join("handoff")).unwrap();
         let name = |p: &str| d.join(p).to_string_lossy().into_owned();
         assert_eq!(leftovers(d), [name("handoff"), name("refresh")]);
+        std::fs::write(d.join("cache-told.json"), b"{}").unwrap();
+        assert_eq!(leftovers(d), [name("handoff"), name("refresh"), name("cache-told.json")], "the cache notices' record too");
     }
 
     #[cfg(unix)]
@@ -1436,7 +1479,7 @@ mod tests {
         let all = leftovers(&d);
         mode(&d, 0o755);
         let name = |p: &str| d.join(p).to_string_lossy().into_owned();
-        assert_eq!((refresh, all), (vec![name("refresh")], vec![name("handoff"), name("refresh"), name("unused-told.json")]));
+        assert_eq!((refresh, all), (vec![name("refresh")], vec![name("handoff"), name("refresh"), name("unused-told.json"), name("cache-told.json")]));
     }
 
     #[test]
@@ -1492,5 +1535,18 @@ mod tests {
         );
         assert_eq!(mask_project_folder(r"C:\Users\me\.claude\projects\C--Work-secret\s.jsonl"), r"C:\Users\me\.claude\projects\…\s.jsonl");
         assert_eq!(mask_project_folder("/Users/me/.codex/sessions/2026/10/rollout-1.jsonl"), "/Users/me/.codex/sessions/2026/10/rollout-1.jsonl");
+        assert_eq!(mask_project_folder("/Users/me/.claude/Projects/-Users-me-app/s.jsonl"), "/Users/me/.claude/Projects/…/s.jsonl");
+    }
+
+    #[test]
+    fn a_project_hidden_on_its_own_keeps_its_log_folder_out_of_warnings() {
+        let hidden = [tracker_core::sources::claude_code::encode_dir("/Users/me/secret")];
+        let log = |folder: &str| format!("/Users/me/.claude/projects/{folder}/s.jsonl");
+        assert!(in_hidden_project(&log("-Users-me-secret"), &hidden));
+        assert!(in_hidden_project(&log("-users-me-secret-api"), &hidden), "a folder inside it");
+        assert!(!in_hidden_project(&log("-Users-me-secretary"), &hidden));
+        assert!(!in_hidden_project(&log("-Users-me-app"), &hidden));
+        assert!(!in_hidden_project("/Users/me/.codex/sessions/2026/10/rollout-1.jsonl", &hidden));
+        assert!(in_hidden_project(r"C:\Users\me\.claude\projects\-Users-me-secret\s.jsonl", &hidden));
     }
 }

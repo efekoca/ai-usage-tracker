@@ -29,13 +29,14 @@
   const range = $derived(rangeOf(which, new Date(`${app.today}T00:00:00`)))
 
   async function run() {
+    if (busy) return
+    busy = true
     status = null
     // the page may have stayed open past midnight: take the dates now, not when it was drawn
     const r = rangeOf(which)
-    const path = await saveAs(`AI-Usage_${r.from}_${r.to}.pdf`, 'PDF', 'pdf')
-    if (!path) return
-    busy = true
     try {
+      const path = await saveAs(`AI-Usage_${r.from}_${r.to}.pdf`, 'PDF', 'pdf')
+      if (!path) return
       await api.exportReport(r.from, r.to, path)
       status = { ok: true, text: t('report.saved') }
     } catch (e) {
@@ -45,10 +46,18 @@
       busy = false
     }
   }
-  async function chooseFolder() {
-    const dir = await openDialog({ directory: true })
-    if (typeof dir === 'string') saveSettings({ weekly_report_dir: dir })
+  async function attempt(task: () => Promise<unknown>) {
+    try {
+      await task()
+    } catch (e) {
+      status = { ok: false, text: t('common.error', { e: String(e) }) }
+    }
   }
+  const chooseFolder = () =>
+    attempt(async () => {
+      const dir = await openDialog({ directory: true })
+      if (typeof dir === 'string') await saveSettings({ weekly_report_dir: dir })
+    })
 </script>
 
 <section class="card group">
@@ -57,7 +66,7 @@
   <div class="item">
     <div class="row wrap">
       <Select label={t('report.period')} value={which} minWidth={150} options={PERIODS.map((p) => ({ value: p, label: t(`report.${p}`) }))} onchange={(v) => (which = v as Which)} />
-      <span class="muted small">{fmtDate(range.from, 'medium')} – {fmtDate(range.to, 'medium')}</span>
+      <span class="muted small">{t('cards.detail.span', { from: fmtDate(range.from, 'medium'), to: fmtDate(range.to, 'medium') })}</span>
     </div>
     <button class="btn primary" onclick={run} disabled={busy}>
       {#if busy}<span class="spin" aria-hidden="true"></span>{t('report.saving')}{:else}<Icon name="download" size={15} />{t('report.save')}{/if}
@@ -67,12 +76,12 @@
     <div class="status small" class:bad={!status.ok} role={status.ok ? 'status' : 'alert'}>
       <Icon name={status.ok ? 'check' : 'warning'} size={15} />
       <span class="msg">{status.text}</span>
-      {#if status.ok}<button class="btn ghost small" onclick={() => api.openLastReport()}>{t('report.open')}</button>{/if}
+      {#if status.ok}<button class="btn ghost small" onclick={() => attempt(api.openLastReport)}>{t('report.open')}</button>{/if}
     </div>
   {/if}
   <div class="item">
     <div><span>{t('report.auto')}</span><div class="subtle small">{t('report.autoHelp')}</div></div>
-    <Toggle checked={!!app.settings?.weekly_report_auto} label={t('report.auto')} onchange={(v) => saveSettings({ weekly_report_auto: v })} />
+    <Toggle checked={!!app.settings?.weekly_report_auto} label={t('report.auto')} onchange={(v) => attempt(() => saveSettings({ weekly_report_auto: v }))} />
   </div>
   {#if app.settings?.weekly_report_auto}
     <div class="item">

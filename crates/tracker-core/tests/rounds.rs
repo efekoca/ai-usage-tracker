@@ -113,3 +113,15 @@ fn a_codex_log_of_repeated_readings_is_also_read_in_rounds() {
     assert_eq!(totals(&store), (1, 10));
     assert_eq!(offset(&store, &f), len);
 }
+
+#[test]
+fn status_line_cache_reports_are_read_in_rounds_too() {
+    set_round_records(ROUND);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("statusline.jsonl");
+    let lines: Vec<String> = (0..25).map(|i| format!(r#"{{"ts":{},"session":"s","cache":{{"requests":{i},"misses":0}}}}"#, 1_790_000_000_000i64 + i)).collect();
+    fs::write(&path, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    let first = tracker_core::capture::statusline::parse_file(&path, 0).unwrap();
+    assert_eq!(first.cache_misses.len(), ROUND);
+    assert!(first.round_full() && first.next_offset < fs::metadata(&path).unwrap().len());
+}

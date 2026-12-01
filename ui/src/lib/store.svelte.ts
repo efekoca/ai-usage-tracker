@@ -50,8 +50,25 @@ export const app = $state({
   today: localDate(),
 })
 
-/** The page a link inside another page came from, so the page it opened can offer the way back. */
-export const back = $state({ view: null as View | null, top: 0 })
+/** A page and tab a link inside the app left, with where it was scrolled to. */
+export type Trip = { view: View; tab: string; top: number }
+/** The pages links inside the app came from, newest last, so each can offer the way back in turn. */
+export const back = $state({ trail: [] as Trip[] })
+
+const TABS: Partial<Record<View, 'limitsTab' | 'usageTab' | 'efficiencyTab' | 'sessionsTab' | 'shareTab' | 'widgetTab' | 'settingsTab'>> = {
+  limits: 'limitsTab',
+  usage: 'usageTab',
+  efficiency: 'efficiencyTab',
+  sessions: 'sessionsTab',
+  share: 'shareTab',
+  widget: 'widgetTab',
+  settings: 'settingsTab',
+}
+/** The tab a page is on; '' for a page without tabs. */
+export const tabOf = (view: View): string => {
+  const key = TABS[view]
+  return key ? app[key] : ''
+}
 
 const pageEl = () => document.querySelector<HTMLElement>('main.content > .page')
 
@@ -89,23 +106,29 @@ const VIEW_ALIASES: Record<string, [View, string?]> = {
 }
 
 export function navigate(target: string, { from = false } = {}) {
+  const trip: Trip = { view: app.view, tab: tabOf(app.view), top: pageEl()?.scrollTop ?? 0 }
+  if (!open(target, from)) return
+  // a link to another page, or to another tab of the same one, leaves a way back; the sidebar and the tray do not
+  if (!from) back.trail = []
+  else if (trip.view !== app.view || trip.tab !== tabOf(app.view)) back.trail = [...back.trail.slice(-9), trip]
+}
+
+function open(target: string, from: boolean): boolean {
   const [rawView, rawPart] = target.split(':')
   const alias = VIEW_ALIASES[rawView]
   const settingsShare = rawView === 'settings' && rawPart === 'report'
   const view = settingsShare ? 'share' : rawView === 'settings' && (rawPart === 'widget' || rawPart === 'hotkey') ? 'widget' : (alias?.[0] ?? rawView)
   const part = settingsShare ? 'pdf' : (rawPart ?? alias?.[1])
-  if (!(VIEWS as readonly string[]).includes(view)) return
-  if (!from) back.view = null
-  else if (view !== app.view) {
-    back.view = app.view
-    back.top = pageEl()?.scrollTop ?? 0
-  }
+  if (!(VIEWS as readonly string[]).includes(view)) return false
+  // a part still looked for from an earlier link gives way to this one
+  revealing++
   const same = view === app.view
   app.view = view as View
   const done = () => {
     // a link to another tab of the page that is open starts that tab at its top, as a new page would
     if (same && part) pageEl()?.scrollTo({ top: 0 })
     if (from) focusHeading()
+    return true
   }
   // the Limits page opens on its limits; a part lives on one of its tabs ("plans-budget" on "plans", and "plans" is that tab's plan picker)
   if (view === 'limits') {
@@ -136,7 +159,8 @@ export function navigate(target: string, { from = false } = {}) {
   if (view === 'settings') {
     const head = part?.split('-')[0] ?? 'general'
     app.settingsTab = SETTINGS_TABS[head] ?? 'general'
-    if (!part || part === app.settingsTab) return done()
+    // these tabs start with the card they are named after; "notify", "data" and "about" name the card under the first
+    if (!part || part === 'general' || part === 'appearance' || part === 'pricing') return done()
   }
   if (view === 'widget') {
     const tab = part?.split('-')[0] ?? 'widget'
@@ -144,10 +168,11 @@ export function navigate(target: string, { from = false } = {}) {
     if (part === 'hotkey') reveal('widget-hotkey')
     else if (!part || part === 'widget' || part === 'menubar') return done()
     else reveal(`${view}-${part}`)
-    return
+    return true
   }
   if (part) reveal(`${view}-${part}`)
   else done()
+  return true
 }
 
 function focusHeading() {
@@ -166,27 +191,36 @@ function focusHeading() {
 /** A page's display label in the sidebar, header, and command palette. */
 export const navLabel = (view: View) => t(view === 'widget' ? 'nav.widgetBar' : `nav.${view}`)
 
+/** Back to the page and tab the newest link came from, scrolled where it was left. */
 export function goBack() {
-  const { view, top } = back
-  if (!view) return
-  back.view = null
-  app.view = view
-  tick().then(() => requestAnimationFrame(() => scrollPageBack(top)))
+  const trip = back.trail.at(-1)
+  if (!trip) return
+  back.trail = back.trail.slice(0, -1)
+  revealing++
+  app.view = trip.view
+  const key = TABS[trip.view]
+  if (key) (app as unknown as Record<string, string>)[key] = trip.tab
+  tick().then(() => requestAnimationFrame(() => scrollPageBack(trip.top)))
   // the back link goes with the trip, so the focus goes to the page's heading, as on the way there
   focusHeading()
 }
 
+/** Bumped by each move between pages, so a part still being looked for from an earlier link stops. */
+let revealing = 0
+
 // a part that waits for its data is looked for again for a while
-function reveal(id: string, tries = 15) {
+function reveal(id: string, tries = 15, gen = revealing) {
   tick().then(() => {
     if (typeof requestAnimationFrame !== 'function' || typeof document === 'undefined') return
     requestAnimationFrame(() => {
-      if (typeof document === 'undefined') return
+      if (typeof document === 'undefined' || gen !== revealing) return
       const el = document.getElementById(id)
       if (!el) {
-        if (tries > 0) setTimeout(() => reveal(id, tries - 1), 100)
+        if (tries > 0) setTimeout(() => reveal(id, tries - 1, gen), 100)
         return
       }
+      // a part that folds (an automation card, a fold on Sources) opens for the link
+      el.dispatchEvent(new CustomEvent('reveal'))
       scrollPageTo(() => document.getElementById(id))
       const heading = el.querySelector<HTMLElement>('h1, h2, h3') ?? el
       if (!heading.hasAttribute('tabindex')) heading.tabIndex = -1
@@ -238,10 +272,12 @@ export function refresh() {
   return reload(true)
 }
 
-/** `data` is false when only the period or filter changed: views that read them reload on their own, so the tick stays. */
 /** The period and filter the shown report was read for. */
 let reportScope = ''
+/** How long a report read for another period or filter may stay up while the new one is read. */
+const STALE_MS = 400
 
+/** `data` is false when only the period or filter changed: views that read them reload on their own, so the tick stays. */
 async function reload(data: boolean) {
   if (!app.settings?.onboarded) return
   if (data) fresh = true
@@ -251,6 +287,8 @@ async function reload(data: boolean) {
   // "today" is another day after midnight, so the scope holds the date too
   const scope = JSON.stringify([$state.snapshot(app.period), $state.snapshot(app.filter), app.today])
   const mine = () => gen === refreshGen
+  // the figures of another period or filter stand under the new one only for a moment, so a quick answer does not flicker
+  const stale = reportScope !== scope ? setTimeout(() => mine() && reportScope !== scope && (app.report = null), STALE_MS) : undefined
   try {
     // each read lands as soon as it comes: a slow or failed limits read does not hold back the usage report
     const results = await Promise.allSettled([
@@ -266,13 +304,18 @@ async function reload(data: boolean) {
           throw e
         },
       ),
-      api.limits().then((l) => void (mine() && (app.limits = l))),
-      api.accounts().then((a) => void (mine() && (app.accounts = a))),
+      api.limits().then((l) => {
+        if (mine()) app.limits = l
+      }),
+      api.accounts().then((a) => {
+        if (mine()) app.accounts = a
+      }),
     ])
     if (!mine()) return
     const failed = results.find((x): x is PromiseRejectedResult => x.status === 'rejected')
     app.error = failed ? String(failed.reason) : ''
   } finally {
+    clearTimeout(stale)
     if (gen === refreshGen) {
       app.loading = false
       if (fresh) app.tick++
@@ -380,7 +423,7 @@ export async function init() {
       app.accounts = []
       app.openSession = null
       app.justOnboarded = false
-      back.view = null
+      back.trail = []
     }
   })
   await on<{ done: number; total: number }>('scan-progress', (p) => {

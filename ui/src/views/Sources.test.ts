@@ -16,7 +16,8 @@ const mocks = vi.hoisted(() => ({
   openUrl: vi.fn(),
 }))
 
-vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }))
+const dialog = vi.hoisted(() => ({ open: vi.fn() }))
+vi.mock('@tauri-apps/plugin-dialog', () => dialog)
 vi.mock('../lib/api', () => ({ api: mocks, on: () => Promise.resolve(() => {}) }))
 
 const { app } = await import('../lib/store.svelte')
@@ -108,6 +109,9 @@ describe('Sources view', () => {
 
     const extraBtn = target.querySelector<HTMLButtonElement>('.extra-card .fold-head')!
     expect(extraBtn.getAttribute('aria-expanded')).toBe('false')
+    // a heading that holds its button, never a heading inside a button
+    expect(extraBtn.parentElement?.tagName).toBe('H2')
+    expect(extraBtn.querySelector('h2')).toBeNull()
 
     const warnBtn = target.querySelector<HTMLButtonElement>('.warn-card .fold-head')!
     expect(warnBtn.getAttribute('aria-expanded')).toBe('false')
@@ -125,5 +129,21 @@ describe('Sources view', () => {
     const extraBtn = target.querySelector<HTMLButtonElement>('.extra-card .fold-head')!
     expect(extraBtn.getAttribute('aria-expanded')).toBe('true')
     expect(target.querySelector('.extra-card')?.textContent).toContain('/work/.claude')
+  })
+
+  it('opens the extra folders when a link reveals them, and a folder added for a tool that is off turns the tool on', async () => {
+    mocks.saveSettings.mockImplementation(async (next: Settings) => next)
+    app.settings = { ...app.settings!, enabled_sources: [] }
+    const target = await render([])
+    const card = target.querySelector<HTMLElement>('#sources-extra')!
+    card.dispatchEvent(new CustomEvent('reveal'))
+    flushSync()
+    expect(target.querySelector('.extra-card .fold-head')?.getAttribute('aria-expanded')).toBe('true')
+
+    dialog.open.mockResolvedValueOnce('/work/.claude')
+    ;[...target.querySelectorAll<HTMLButtonElement>('.extra-head button')][0].click()
+    await settle()
+    expect(app.settings?.extra_paths.claude_config_dirs).toEqual(['/work/.claude'])
+    expect(app.settings?.enabled_sources).toEqual(['claude_code'])
   })
 })

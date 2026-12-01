@@ -31,6 +31,7 @@
   const H = BASE + 58
   const NOTE_GAP = 150
 
+  const uid = `tl-${Math.random().toString(36).slice(2, 9)}`
   let width = $state(0)
   let hover = $state<number | null>(null)
   let tipH = $state(0)
@@ -299,7 +300,7 @@
     const top = BASE - Math.max(1, hgt(hr.context)) + layout.lift
     const above = top - 14 - tipH
     // above the column when it fits, else beside it
-    const left = above >= 0 ? Math.min(Math.max(cx - 106, 0), width - 212) : cx + 16 + 212 <= width ? cx + 16 : cx - 16 - 212
+    const left = Math.max(0, above >= 0 ? Math.min(cx - 106, width - 212) : cx + 16 + 212 <= width ? cx + 16 : cx - 16 - 212)
     const note = hr.rewritten > 0 ? t('timeline.tip.rewrite', { d: fmtDuration(hr.pause_ms ?? 0) }) : sub(hr) ? agentNote(agentOf(hr)) : hr.compacted ? t('timeline.tip.compact') : ''
     return { left, top: above >= 0 ? above : 4, note, cls: hr.rewritten > 0 ? 'rewrite' : sub(hr) ? 'agent' : '' }
   })
@@ -356,18 +357,21 @@
     {/if}
   </div>
   {#if failed}
-    <p class="muted small">{t('common.error', { e: failed })}</p>
+    <p class="muted small" role="alert">{t('common.error', { e: failed })}</p>
   {:else if !data}
     <p class="muted small">{t('common.loading')}</p>
   {:else if !n}
     <p class="muted small">{t('timeline.empty')}</p>
   {:else}
+    <!-- a slider's content is not read out, so the chart's summary describes the slider -->
+    <span class="sr-only" id="{uid}-sum">{t('timeline.aria', { n: fmtInt(n), max: fmtCompact(maxContext) })}</span>
     <div
       class="chart"
       bind:clientWidth={width}
       role="slider"
       tabindex="0"
       aria-label={t('timeline.requests')}
+      aria-describedby="{uid}-sum"
       aria-valuemin={1}
       aria-valuemax={n}
       aria-valuenow={(hover ?? n - 1) + 1}
@@ -377,7 +381,7 @@
       onblur={() => (hover = null)}
     >
       {#if width}
-        <svg {width} height={(calls.length ? H : BASE + 26) + layout.lift} role="img" aria-label={t('timeline.aria', { n: fmtInt(n), max: fmtCompact(maxContext) })}>
+        <svg {width} height={(calls.length ? H : BASE + 26) + layout.lift} aria-hidden="true">
           <g transform="translate(0 {layout.lift})">
           {#each grid as g, k (k)}
             <line class="grid" x1={L} x2={width} y1={g.y} y2={g.y} />
@@ -446,7 +450,7 @@
             <span class="time">{e.ms ? fmtClock(e.ms) : ''}</span>
             <i class={e.cls}></i>
             <span class="title">{e.title}</span>
-            <span class="detail">{e.detail}</span>
+            <span class="detail" title={e.detail || undefined}>{e.detail}</span>
             <span class="value {e.cls}">{e.value}</span>
           </li>
         {/each}
@@ -737,6 +741,6 @@
     color: var(--ink-2);
   }
   .events .value.failed {
-    color: var(--critical);
+    color: var(--bad-ink);
   }
 </style>

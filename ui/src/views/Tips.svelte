@@ -5,7 +5,9 @@
   import { fmtInt, fmtMoney, fmtPct, t } from '../lib/i18n.svelte'
   import { buildPlanItems, buildTipItems, summarizeTips } from '../lib/tips'
   import { subagentFindings } from '../lib/subagentFindings'
+  import { scrollPageTo } from '../lib/scroll'
   import BrandIcon from '../components/BrandIcon.svelte'
+  import EmptyState from '../components/EmptyState.svelte'
   import Explain from '../components/Explain.svelte'
   import Icon from '../components/Icon.svelte'
 
@@ -113,11 +115,10 @@
   }
   function focusTip(id: string) {
     openTips = { ...openTips, [id]: true }
-    if (typeof document === 'undefined') return
     const el = document.getElementById(`tip-row-${id}`)
     if (!el) return
-    const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' })
+    scrollPageTo(() => document.getElementById(`tip-row-${id}`))
+    el.querySelector<HTMLButtonElement>('.ledger-trigger')?.focus({ preventScroll: true })
   }
   function toggleHow(id: string) {
     openHow = { ...openHow, [id]: !openHow[id] }
@@ -129,7 +130,7 @@
 
 <div class="tips-page">
   {#if failed}
-    <div class="banner error"><Icon name="warning" size={16} />{t('common.error', { e: failed })}</div>
+    <div class="banner error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: failed })}</div>
   {:else if !data || !summary}
     <div class="skeleton" aria-busy="true" aria-label={t('common.loading')}>
       <div class="card sk-summary">
@@ -157,7 +158,7 @@
     </div>
   {:else if items.length === 0 && summary.requests === 0}
     <!-- nothing to look at is not a clean result -->
-    <p class="muted">{t('common.empty')}</p>
+    <EmptyState icon="tips" />
   {:else if items.length === 0}
     <section class="card healthy">
       <div class="healthy-main">
@@ -569,16 +570,24 @@
     border-left: 0.5px solid var(--hairline);
     padding-left: 20px;
   }
+  /* narrow: the leading figure takes the width, the two others share the row under it */
   @container main (max-width: 680px) {
     .summary-grid {
-      grid-template-columns: 1fr;
-      gap: 12px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px 20px;
+    }
+    .metric.lead {
+      grid-column: 1 / -1;
+      padding-bottom: 14px;
+      border-bottom: 0.5px solid var(--hairline);
     }
     .metric + .metric {
       border-left: 0;
       padding-left: 0;
-      border-top: 0.5px solid var(--hairline);
-      padding-top: 12px;
+    }
+    .metric:nth-child(3) {
+      border-left: 0.5px solid var(--hairline);
+      padding-left: 20px;
     }
   }
   .m-label {
@@ -889,7 +898,7 @@
     height: 26px;
     border-radius: 7px;
     background: color-mix(in srgb, var(--accent) 14%, var(--surface));
-    color: var(--accent);
+    color: var(--accent-text);
     flex: none;
     align-self: flex-start;
     margin-top: 1px;
@@ -1221,7 +1230,7 @@
     line-height: 1.5;
   }
   .room-strip :global(svg) {
-    color: var(--accent);
+    color: var(--accent-text);
     margin-top: 2px;
   }
 
@@ -1267,7 +1276,7 @@
   }
   .findings li.warn .badge {
     background: color-mix(in srgb, var(--serious) 14%, var(--surface-2));
-    color: var(--serious);
+    color: var(--warn-ink);
   }
 
   /* Proportional loading skeleton */

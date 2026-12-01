@@ -14,18 +14,25 @@ use tracker_core::model::Tool;
 /// Conversations the user stopped following, until the app restarts.
 static DROPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Conversation names read from transcripts, kept with the file's length so a file is read again
-/// only once it grew.
+/// Conversation names read from transcripts, kept with the file's length and time so a file is
+/// read again only once it changed.
 static TITLES: Mutex<Vec<Titled>> = Mutex::new(Vec::new());
 
 struct Titled {
     session_id: String,
     path: PathBuf,
     len: u64,
+    modified: Option<std::time::SystemTime>,
     title: Option<String>,
 }
 
 const MONTH_MS: i64 = 30 * 86_400_000;
+
+/// "Delete all data": the names and transcript paths held in memory go with it.
+pub fn forget() {
+    DROPPED.lock().unwrap().clear();
+    TITLES.lock().unwrap().clear();
+}
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Cache {
@@ -119,17 +126,19 @@ fn listed(state: &AppState, s: &Settings, now_ms: i64, keep: impl Fn(&str) -> bo
 /// holds no title for a while (a long tool result) keeps the name read before. Takes the store, so
 /// call it without holding it.
 pub fn title(state: &AppState, session_id: &str) -> Option<String> {
-    let known = TITLES.lock().unwrap().iter().find(|t| t.session_id == session_id).map(|t| (t.path.clone(), t.len, t.title.clone()));
-    // a transcript moved or deleted since it was read is looked up again where the scan last saw it
+    let known = TITLES.lock().unwrap().iter().find(|t| t.session_id == session_id).map(|t| (t.path.clone(), (t.len, t.modified), t.title.clone()));
+    // a transcript moved or deleted since it was read is looked up again where the scan saw it, the
+    // latest copy still on disk
     let moved = known.as_ref().is_some_and(|(path, ..)| !path.is_file());
     let path = match &known {
         Some((path, ..)) if !moved => path.clone(),
-        _ => state.db().claude_transcript(session_id).ok()??,
+        _ => state.db().claude_transcripts(session_id).ok()?.into_iter().find(|p| p.is_file())?,
     };
-    let len = std::fs::metadata(&path).ok()?.len();
+    let meta = std::fs::metadata(&path).ok()?;
+    let (len, modified) = (meta.len(), meta.modified().ok());
     if let Some((_, read, title)) = &known
         && !moved
-        && *read == len
+        && *read == (len, modified)
     {
         return title.clone();
     }
@@ -139,7 +148,7 @@ pub fn title(state: &AppState, session_id: &str) -> Option<String> {
     if memo.len() >= 32 {
         memo.remove(0);
     }
-    memo.push(Titled { session_id: session_id.to_owned(), path, len, title: title.clone() });
+    memo.push(Titled { session_id: session_id.to_owned(), path, len, modified, title: title.clone() });
     title
 }
 

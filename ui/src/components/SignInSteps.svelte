@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api } from '../lib/api'
   import { refresh } from '../lib/store.svelte'
-  import { t } from '../lib/i18n.svelte'
+  import { has, t } from '../lib/i18n.svelte'
 
   let { kind, binary }: { kind: 'claude' | 'codex' | 'antigravity'; binary: string | null } = $props()
 
@@ -22,8 +22,11 @@
       const done = await api.setCapture(kind, true)
       result = { ok: true, text: t(done === 'claude_wait' ? 'signin.wait' : 'signin.ok') }
       await refresh()
-    } catch {
-      result = { ok: false, text: t('signin.stillOut') }
+    } catch (e) {
+      // only a sign-in that is still missing is said as such; another reason is named
+      const [code, ...rest] = String(e).split(':')
+      const out = ['claude_no_plan_limits', 'codex_not_signed_in', 'codex_no_plan_limits', 'agy_not_signed_in'].includes(code)
+      result = { ok: false, text: out ? t('signin.stillOut') : has(`cap.msg.${code}`) ? t(`cap.msg.${code}`, { detail: rest.join(':') }) : t('common.error', { e: String(e) }) }
     } finally {
       busy = false
     }
@@ -43,7 +46,7 @@
   {/if}
   <div class="row">
     <button class="btn small" disabled={busy} onclick={retry}>{busy ? t('cap.working') : t('signin.retry')}</button>
-    {#if result}<span class="small" class:bad={!result.ok} class:good={result.ok}>{result.text}</span>{/if}
+    {#if result}<span class="small" class:bad={!result.ok} class:good={result.ok} role={result.ok ? 'status' : 'alert'}>{result.text}</span>{/if}
   </div>
 </div>
 

@@ -1,8 +1,9 @@
 <script lang="ts">
   import type { PlanAdvice, PlansFile } from '../lib/api'
   import { api } from '../lib/api'
-  import { accountName, app, markTint, navigate } from '../lib/store.svelte'
-  import { fmtDuration, fmtMoney, fmtPct, i18n, named, t } from '../lib/i18n.svelte'
+  import { app, markTint, navigate, providerAccount } from '../lib/store.svelte'
+  import { fitsReason } from '../lib/plans'
+  import { fmtDuration, fmtMoney, fmtPct, i18n, t } from '../lib/i18n.svelte'
   import Icon from './Icon.svelte'
   import BrandIcon from './BrandIcon.svelte'
 
@@ -49,9 +50,8 @@
       case 'fits': {
         const lower = list.filter((p) => p.ladder !== undefined && p.ladder < (list.find((x) => x.id === a.plan)?.ladder ?? -1)).sort((x, y) => (y.ladder ?? 0) - (x.ladder ?? 0))[0]
         if (!lower) break
-        if (a.session_ratio === null) out.push(t('advice.why.noRatio'))
-        else if (a.projected_five_hour !== null && a.projected_five_hour > 80) out.push(t('advice.why.fitsProj', { to: lower.name, proj: pct(a.projected_five_hour) }))
-        else out.push(t('advice.why.fitsNeedData'))
+        const reason = fitsReason(a)
+        if (reason) out.push(t(`advice.why.${reason.key}`, { to: lower.name, proj: pct(reason.proj ?? null) }))
         break
       }
       case 'insufficient':
@@ -77,7 +77,7 @@
     <span class="mark" aria-hidden="true"><Icon name={icon} size={16} /></span>
     <div class="titles">
       <div class="who">
-        <BrandIcon provider={a.provider} size={13} color={markTint(a.provider)} />{named(t(`provider.${a.provider}`), a.account && accountName(a.account, a.provider))}{#if a.plan}{' '}<span>{name(a.plan)}</span>{/if}
+        <BrandIcon provider={a.provider} size={13} color={markTint(a.provider)} />{a.account ? providerAccount(a.provider, a.account) : t(`provider.${a.provider}`)}{#if a.plan}{' '}<span>{name(a.plan)}</span>{/if}
         {#if a.detected}<span class="pill">{t('advice.detected')}</span>{/if}
       </div>
       <h3>{title}</h3>

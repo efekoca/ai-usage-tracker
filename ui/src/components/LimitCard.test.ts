@@ -88,6 +88,16 @@ describe('a limit card', () => {
     expect(button(on, 'Turn on limit reading')).toBeUndefined()
   })
 
+  it('draws a full window read before later use as full until its reset, and still offers the reading', () => {
+    const resets = Math.floor(Date.now() / 1000) + 2 * 3600
+    const t = render(group([view({ state: 'behind', used_pct: 100, resets_at: resets, usage_since: { total_tokens: 5e6 } as LimitView['usage_since'] })]), { claude_poll: false })
+    expect(text(t, '.wrow .side')).toEqual(['100%'])
+    expect(t.querySelector('.val.full')).not.toBeNull()
+    expect(t.querySelector('.fill.old')).toBeNull()
+    expect(text(t, '.wrow .wname')[0]).toMatch(/Resets in 2 h/)
+    expect(button(t, 'Turn on limit reading')).toBeDefined()
+  })
+
   it('runs a window that fills before its reset out to the end, with the time it has run marked', () => {
     const now = Date.now()
     const t = render(

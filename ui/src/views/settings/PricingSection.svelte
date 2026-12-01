@@ -1,8 +1,27 @@
+<script lang="ts" module>
+  import type { PricingFile, PricingInfo } from '../../lib/api'
+
+  // the draft and a running save outlive the tab: another settings tab and back keeps the edits and the lock
+  const draft = $state({
+    pricing: null as PricingFile | null,
+    /** The file as it was loaded, so an edit undone by hand leaves nothing to save. */
+    loaded: '',
+    origin: 'bundled',
+    base: [] as PricingInfo['base'],
+    status: null as PricingInfo['status'] | null,
+    canUpdate: false,
+    saving: false,
+    checking: false,
+  })
+  // the same file whatever order its matches were added in
+  const canon = (p: PricingFile) => JSON.stringify({ ...p, user_aliases: Object.fromEntries(Object.entries(p.user_aliases ?? {}).sort(([a], [b]) => (a < b ? -1 : 1))) })
+</script>
+
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { ask } from '@tauri-apps/plugin-dialog'
   import { app, refresh, saveSettings } from '../../lib/store.svelte'
-  import { api, type ModelPrice, type PricingFile, type PricingInfo } from '../../lib/api'
+  import { api, type ModelPrice } from '../../lib/api'
   import { fmtDate, fmtDuration, fmtInput, fmtInt, searchKey, t } from '../../lib/i18n.svelte'
   import { editedModels, modelKeys, ownPrice, priceRate } from '../../lib/pricing'
   import Select from '../../components/Select.svelte'
@@ -17,16 +36,20 @@
   const SOURCE_NAMES: Record<string, string> = { anthropic: 'Anthropic', openai: 'OpenAI', google: 'Google', vertex_ai: 'Vertex AI', deepseek: 'DeepSeek', moonshotai: 'Moonshot AI', zai: 'Z.ai', alibaba: 'Alibaba Cloud', xai: 'xAI', mistral: 'Mistral', minimax: 'MiniMax' }
   const RATE_KEYS = ['input', 'output', 'cache_read', 'cache_write_5m', 'cache_write_1h'] as const
 
-  let pricing: PricingFile | null = $state(null)
-  let pricingOrigin = $state('bundled')
-  /** The file as it was loaded, so an edit undone by hand leaves nothing to save. */
-  let loaded = $state('')
-  const pricingDirty = $derived(!!pricing && JSON.stringify(pricing) !== loaded)
-  let priceBase: PricingInfo['base'] = $state([])
-  let priceStatus: PricingInfo['status'] | null = $state(null)
-  let canUpdatePrices = $state(false)
-  let checkingPrices = $state(false)
+  const pricing = $derived(draft.pricing)
+  const pricingOrigin = $derived(draft.origin)
+  const priceBase = $derived(draft.base)
+  const priceStatus = $derived(draft.status)
+  const canUpdatePrices = $derived(draft.canUpdate)
+  const checkingPrices = $derived(draft.checking)
+  /** The cell being typed in when its text is not its price yet, so Save works before the cell is left. */
+  let typed = $state<string | null>(null)
+  /** Cells whose text is not a price, by `model:rate`: the text stays so it can be fixed. */
+  let bad = $state<Record<string, string>>({})
+  const hasBad = $derived(Object.keys(bad).length > 0)
+  const pricingDirty = $derived(!!pricing && canon(pricing) !== draft.loaded)
   let priceCheck = $state('')
+  let checkError = $state('')
   let loadFailed = $state('')
   let models: string[] = $state([])
   let cataloged: ModelPrice[] = $state([])
@@ -36,31 +59,28 @@
   let own = $state({ model: '', input: '', output: '', cache_read: '', cache_write_5m: '' })
   let ownError = $state('')
   let query = $state('')
-  let cellError = $state('')
-  // the cell the message is about, so a screen reader hears it there
-  let cellBad = $state('')
   /** The missing-price row opened to type a price in or to pick a model whose price it takes. */
   let open = $state<{ id: string; mode: 'price' | 'alias' } | null>(null)
 
   /** `keepDraft`: a read that comes back after the user edited the list only updates the status. */
   async function loadPricing(keepDraft = false) {
     const p = await api.pricing()
-    if (keepDraft && pricingDirty) {
-      priceStatus = p.status
+    if (keepDraft && (pricingDirty || typed !== null || hasBad)) {
+      draft.status = p.status
       return
     }
-    cellError = ''
-    cellBad = ''
-    pricing = p.file
-    loaded = JSON.stringify(p.file)
-    pricingOrigin = p.origin
-    priceBase = p.base
-    priceStatus = p.status
-    canUpdatePrices = p.can_update
+    bad = {}
+    draft.pricing = p.file
+    draft.loaded = canon(p.file)
+    draft.origin = p.origin
+    draft.base = p.base
+    draft.status = p.status
+    draft.canUpdate = p.can_update
   }
   onMount(async () => {
     try {
-      await loadPricing()
+      // edits left on another tab are still here; only the status is read again
+      await loadPricing(true)
       models = await api.models()
     } catch (e) {
       loadFailed = String(e)
@@ -101,16 +121,24 @@
     const k = modelKeys(id)
     return cataloged.find((c) => k.includes(c.id.toLowerCase()))
   }
-  /** Models the list does not price: those the OpenCode catalog prices (counted, but unchecked), then those with no price at all. Once each. */
+  /**
+   * Models the list does not price: those the OpenCode catalog prices (counted, but unchecked), then those with no
+   * price at all. Once each: dated versions of one model share a row under its undated name, which prices them all.
+   */
   const offList = $derived.by(() => {
     if (!pricing) return []
     const rows: { id: string; catalog: ModelPrice | undefined }[] = []
-    const seen = new Set<string>()
+    const seen = new Map<string, { id: string; catalog: ModelPrice | undefined }>()
     const add = (id: string, catalog: ModelPrice | undefined) => {
       const key = catalog ? catalog.id.toLowerCase() : modelKeys(id).at(-1)!
-      if (seen.has(key)) return
-      seen.add(key)
-      rows.push({ id, catalog })
+      const row = seen.get(key)
+      if (row) {
+        if (!catalog && row.id.toLowerCase() !== id.toLowerCase()) row.id = key
+        return
+      }
+      const next = { id, catalog }
+      seen.set(key, next)
+      rows.push(next)
     }
     for (const id of unpriced) add(id, catalogFor(id))
     for (const c of cataloged) if (!listedAs(c.id) && !aliasOf(c.id)) add(c.id, c)
@@ -147,14 +175,19 @@
   })
   const num = priceRate
 
+  const forget = (id: string) => {
+    for (const k of RATE_KEYS) delete bad[`${id}:${k}`]
+  }
   function revert(m: ModelPrice) {
     const b = baseOf(m)
     if (!b) return
     for (const k of RATE_KEYS) m[k] = b[k] as number
+    forget(m.id)
     focusOn(listHead)
   }
   function removeOwn(id: string) {
     if (!pricing) return
+    forget(id)
     pricing.models = pricing.models.filter((m) => m.id !== id)
     // a match to the removed price would point nowhere, which the save refuses; its model goes back to the missing ones
     const aliases = Object.entries(pricing.user_aliases ?? {}).filter(([, to]) => to.toLowerCase() !== id.toLowerCase())
@@ -188,54 +221,93 @@
     pricing.user_aliases = next
     focusOn(offHead)
   }
+  /** A cell's typed text: a price goes into the list, anything else stays in the cell, marked, until it is fixed. */
+  function commit(m: ModelPrice, k: (typeof RATE_KEYS)[number], raw: string) {
+    typed = null
+    const v = num(raw)
+    if (v === null && (raw.trim() !== '' || k === 'input' || k === 'output')) {
+      bad[`${m.id}:${k}`] = raw
+      return
+    }
+    delete bad[`${m.id}:${k}`]
+    m[k] = v as number
+  }
+  const firstBad = $derived.by(() => {
+    const key = Object.keys(bad)[0]
+    if (!key) return ''
+    const at = key.lastIndexOf(':')
+    return t('settings.pricing.cellInvalid', { model: key.slice(0, at), field: priceLabel[key.slice(at + 1) as (typeof RATE_KEYS)[number]] })
+  })
+
   /** What the last save or reset did, by its buttons, since the page top may be out of view. */
   let result = $state<{ text: string; error: boolean } | null>(null)
   let resultTimer: ReturnType<typeof setTimeout> | undefined
+  $effect(() => () => clearTimeout(resultTimer))
   function show(text: string, error: boolean) {
     clearTimeout(resultTimer)
     result = { text, error }
     resultTimer = setTimeout(() => (result = null), error ? 8000 : 4000)
   }
   /** While a save or a reset runs the list takes no edits, so the file read back after it cannot drop one. */
-  let saving = $state(false)
+  const saving = $derived(draft.saving)
   async function savePricing() {
-    if (!pricing || saving) return
-    saving = true
+    // a cell left with text that is not a price is fixed first; its line says so
+    if (!pricing || draft.saving || hasBad) return
+    draft.saving = true
     const failed = await guard(async () => {
       const file = $state.snapshot(pricing) as PricingFile
       await api.savePricing({ ...file, models: editedModels(file.models, $state.snapshot(priceBase)) })
       await loadPricing()
       await refresh()
     })
-    saving = false
+    draft.saving = false
     show(failed || t('settings.data.done'), !!failed)
   }
-  // own prices, changed prices and matches all go, so it asks first
+  // own prices, changed prices and matches all go, so it asks first; the lock is on before the question, so a second click asks nothing
   async function resetPricing() {
-    if (saving || !(await ask(t('settings.pricing.resetConfirm'), { title: t('settings.pricing.reset'), kind: 'warning' }))) return
-    saving = true
+    if (draft.saving) return
+    draft.saving = true
+    let asked = false
     const failed = await guard(async () => {
+      if (!(await ask(t('settings.pricing.resetConfirm'), { title: t('settings.pricing.reset'), kind: 'warning' }))) return
+      asked = true
       await api.resetPricing()
       await loadPricing()
       await refresh()
     })
-    saving = false
-    show(failed || t('settings.data.done'), !!failed)
+    draft.saving = false
+    if (asked || failed) show(failed || t('settings.data.done'), !!failed)
   }
   async function checkPrices() {
-    checkingPrices = true
+    draft.checking = true
     priceCheck = ''
+    checkError = ''
     try {
       const changedList = await api.checkPrices()
       priceCheck = t(changedList ? 'settings.pricing.checkUpdated' : 'settings.pricing.checkUpToDate')
       if (changedList) await refresh()
-    } catch {
-      // the status line below gives the reason
+    } catch (e) {
+      // the status line gives the reason the check kept; this one stands in when it kept none
+      checkError = String(e)
     } finally {
-      checkingPrices = false
-      await loadPricing(true)
+      draft.checking = false
+      await loadPricing(true).catch(() => {})
     }
   }
+  const checkFailed = $derived(priceStatus?.last_error || checkError)
+  /** The row to type a price in: Enter adds it, Escape closes it. */
+  function ownKey(e: KeyboardEvent) {
+    if (e.isComposing) return
+    if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') {
+      e.preventDefault()
+      addOwn()
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      open = null
+      focusOn(offHead)
+    }
+  }
+  const dirty = $derived(pricingDirty || typed !== null)
 </script>
 
 {#if loadFailed}
@@ -266,8 +338,8 @@
           <span class="with-help"><span class="sync-title">{t('settings.pricing.follow')}</span><Explain wide text={t('settings.pricing.follow.help')} /></span>
           <span class="sync-meta" aria-live="polite">
             {t('settings.pricing.listDate', { d: fmtDate(pricing.updated_at) })}
-            <span class:ok={!!priceCheck} class:bad={!!priceStatus?.last_error && !priceCheck}>
-              {#if priceCheck}{priceCheck}{:else if priceStatus?.last_error}{t('settings.pricing.checkFailed', { e: priceStatus.last_error })}{:else if priceStatus?.last_check_ms}{t('settings.pricing.lastCheck', { t: fmtDuration(Date.now() - priceStatus.last_check_ms) })}{:else}{t('settings.pricing.notChecked')}{/if}
+            <span class:ok={!!priceCheck} class:bad={!!checkFailed && !priceCheck}>
+              {#if priceCheck}{priceCheck}{:else if checkFailed}{t('settings.pricing.checkFailed', { e: checkFailed })}{:else if priceStatus?.last_check_ms}{t('settings.pricing.lastCheck', { t: fmtDuration(Date.now() - priceStatus.last_check_ms) })}{:else}{t('settings.pricing.notChecked')}{/if}
             </span>
           </span>
         </div>
@@ -325,29 +397,18 @@
                 </span>
               </th>
               {#each RATE_KEYS as k (k)}
+                {@const key = `${m.id}:${k}`}
                 <td class="num">
                   <input
                     class="cell"
                     class:edited={cellChanged(m, k)}
                     inputmode="decimal"
                     aria-label="{m.id}: {priceLabel[k]}"
-                    aria-invalid={cellBad === `${m.id}:${k}` || undefined}
-                    aria-describedby={cellBad === `${m.id}:${k}` ? 'price-cell-error' : undefined}
-                    value={fmtInput(m[k])}
-                    onchange={(e) => {
-                      const raw = e.currentTarget.value
-                      const v = num(raw)
-                      if (v === null && (raw.trim() !== '' || k === 'input' || k === 'output')) {
-                        // the cell goes back to its price, and the line under the list says why
-                        e.currentTarget.value = fmtInput(m[k])
-                        cellError = t('settings.pricing.cellInvalid', { model: m.id, field: priceLabel[k] })
-                        cellBad = `${m.id}:${k}`
-                        return
-                      }
-                      cellError = ''
-                      cellBad = ''
-                      m[k] = v as number
-                    }}
+                    aria-invalid={key in bad || undefined}
+                    aria-describedby={key in bad ? 'price-cell-error' : undefined}
+                    value={bad[key] ?? fmtInput(m[k])}
+                    oninput={(e) => (typed = e.currentTarget.value !== (bad[key] ?? fmtInput(m[k])) ? key : null)}
+                    onchange={(e) => commit(m, k, e.currentTarget.value)}
                   />
                 </td>
               {/each}
@@ -364,7 +425,6 @@
       </table>
       {#if !listed.length}<p class="empty">{t('settings.pricing.noMatch')}</p>{/if}
     </div>
-    {#if cellError}<p class="bad small cell-error" id="price-cell-error" role="alert">{cellError}</p>{/if}
     <p class="note">{t('settings.pricing.editHint')}</p>
 
     {#if offList.length || Object.keys(pricing.user_aliases ?? {}).length}
@@ -395,7 +455,7 @@
               </span>
             </div>
             {#if here && open?.mode === 'price'}
-              <div class="own">
+              <div class="own" role="presentation" onkeydown={ownKey}>
                 {#each [['input', t('metric.input')], ['output', t('metric.output')], ['cache_read', t('settings.pricing.fieldRead')], ['cache_write_5m', t('settings.pricing.fieldWrite')]] as const as [k, label] (k)}
                   <label class="own-field">
                     <span>{label}</span>
@@ -439,12 +499,14 @@
       </p>
     {/if}
 
-    <div class="bar">
-      {#if result}<span class="bar-note" class:bad={result.error} role={result.error ? undefined : 'status'}>{result.text}</span>
-      {:else if pricingDirty}<span class="bar-note">{t('settings.pricing.unsaved')}</span>{/if}
+    <!-- with edits to save the bar stays in view at the window's bottom, so Save and a cell's error are never out of sight -->
+    <div class="bar" class:float={dirty || hasBad}>
+      {#if hasBad}<span class="bar-note bad" id="price-cell-error" role="alert">{firstBad}</span>
+      {:else if result}<span class="bar-note" class:bad={result.error} role={result.error ? undefined : 'status'}>{result.text}</span>
+      {:else if dirty}<span class="bar-note">{t('settings.pricing.unsaved')}</span>{/if}
       <span class="spacer"></span>
-      <button type="button" class="txt" onclick={resetPricing} disabled={saving || (pricingOrigin !== 'user' && !pricingDirty)}>{t('settings.pricing.reset')}</button>
-      <button type="button" class="btn primary" onclick={savePricing} disabled={saving || !pricingDirty}>{t('settings.pricing.save')}</button>
+      <button type="button" class="txt" onclick={resetPricing} disabled={saving || (pricingOrigin !== 'user' && !dirty && !hasBad)}>{t('settings.pricing.reset')}</button>
+      <button type="button" class="btn primary" onclick={savePricing} disabled={saving || hasBad || !dirty}>{t('settings.pricing.save')}</button>
     </div>
   </section>
 {:else}
@@ -458,6 +520,8 @@
   #settings-pricing {
     padding-bottom: 0;
     overflow: hidden;
+    /* clips the corners like hidden, but lets the bar stick to the page's scroll */
+    overflow: clip;
   }
   .head {
     display: flex;
@@ -567,7 +631,7 @@
   }
   .count.bad,
   .miss-note.bad {
-    color: color-mix(in srgb, var(--serious) 70%, var(--ink));
+    color: var(--warn-ink);
   }
   .part-head h3:focus {
     outline: none;
@@ -650,7 +714,7 @@
     color: var(--ink-3);
   }
   .tag.edited {
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .cell {
     width: 62px;
@@ -665,12 +729,16 @@
   }
   .cell:hover,
   .cell:focus {
-    border-color: var(--hairline-strong);
+    border-color: var(--control-edge);
     background: var(--surface);
   }
   .cell.edited {
-    color: var(--accent);
+    color: var(--accent-text);
     font-weight: 650;
+  }
+  .cell[aria-invalid='true'] {
+    border-color: var(--bad-ink);
+    color: var(--bad-ink);
   }
   /* a fixed width, so the columns stay put when an Undo or Remove appears */
   .prices th:last-child,
@@ -728,13 +796,12 @@
     flex-direction: column;
     gap: 2px;
   }
-  /* the actions move under the name together, never one by one */
+  /* the actions move under the name together, never one by one; beside it the name's width keeps them at the right,
+     under it they start where the name starts */
   .miss-acts {
     display: flex;
     flex-wrap: wrap;
-    justify-content: flex-end;
     gap: 6px 16px;
-    margin-left: auto;
   }
   .miss-note {
     font-size: 12px;
@@ -813,16 +880,17 @@
     border-top: 0.5px solid var(--hairline);
     background: var(--surface-2);
   }
+  .bar.float {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+  }
   .bar-note {
     margin-right: auto;
     font-size: 12.5px;
     color: var(--ink-2);
   }
-  .bar-note.bad,
-  .cell-error {
+  .bar-note.bad {
     color: var(--bad-ink);
-  }
-  .cell-error {
-    margin: 8px 0 0;
   }
 </style>

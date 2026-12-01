@@ -155,9 +155,27 @@ impl ModelPrice {
     /// The dated entries begun by a request's day, newest first. A request without a time takes
     /// today's.
     fn dated(&self, c: &CostInput) -> impl Iterator<Item = &LaterRates> + use<'_> {
-        let ms = c.ts_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+        self.begun_by(c.ts_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis()))
+    }
+
+    fn begun_by(&self, ms: i64) -> impl Iterator<Item = &LaterRates> + use<'_> {
         let day = chrono::DateTime::from_timestamp_millis(ms).map(|t| t.date_naive());
         self.later.iter().rev().filter(move |l| day.is_some_and(|d| l.from <= d))
+    }
+
+    /// This model with the rates and long-context tier in force at `ms` in place of its first ones,
+    /// as the settings show it; the dated entries stay.
+    pub fn in_force(&self, ms: i64) -> ModelPrice {
+        match self.begun_by(ms).next() {
+            Some(l) => ModelPrice { rates: l.rates.clone(), long_context: l.long_context.clone(), ..self.clone() },
+            None => self.clone(),
+        }
+    }
+
+    /// Whether `rates` are among this list entry's own, from any of its days: rates shown as they
+    /// were in force are no edit.
+    fn lists(&self, rates: &Rates) -> bool {
+        self.rates == *rates || self.later.iter().any(|l| l.rates == *rates)
     }
 
     /// The rates and long-context tier in force on a request's day.
@@ -385,11 +403,16 @@ pub fn catalog_prices(json: &str) -> HashMap<String, ModelPrice> {
 /// them. A full list saved before the fix holds the old value, which the user never typed.
 const FIXED_CACHE_READS: [(&str, f64, &str); 1] = [("claude-sonnet-5-5", 0.2, "2026-10-10")];
 
-/// What a saved price list needs to keep: the models whose rates differ from `base` and the
-/// models it does not have. The rest follows `base` on every load.
+/// What a saved price list needs to keep: the models whose rates differ from every rate `base`
+/// lists for them and the models it does not have. The rest follows `base` on every load.
 pub fn user_changes(mut file: PricingFile, base: &PricingFile) -> PricingFile {
-    file.models.retain(|m| base.models.iter().find(|b| b.id.eq_ignore_ascii_case(&m.id)).is_none_or(|b| b.rates != m.rates));
+    file.models.retain(|m| base.models.iter().find(|b| b.id.eq_ignore_ascii_case(&m.id)).is_none_or(|b| !b.lists(&m.rates)));
     file
+}
+
+/// The list as the settings show it: each model at the rates in force at `ms`.
+pub fn shown_on(file: &PricingFile, ms: i64) -> PricingFile {
+    PricingFile { models: file.models.iter().map(|m| m.in_force(ms)).collect(), ..file.clone() }
 }
 
 impl PriceBook {
@@ -418,8 +441,8 @@ impl PriceBook {
 
     /// A saved price list keeps its edits but still learns models and aliases added to `base`
     /// after it was saved; a name it already uses keeps its meaning. A saved model whose rates the
-    /// user never changed takes the `base` entry, so later corrections and dated price changes
-    /// reach it. An edited model keeps the user's price on every day; of the dated changes only the
+    /// user never changed (any of the rates `base` lists for it) takes the `base` entry, so later
+    /// corrections and dated price changes reach it. An edited model keeps the user's price on every day; of the dated changes only the
     /// list's speed multipliers reach it, since the settings edit rates, not speeds.
     pub fn from_user_json(s: &str, base: &PricingFile) -> Result<PriceBook, PricingError> {
         let mut file: PricingFile = serde_json::from_str(s)?;
@@ -434,7 +457,7 @@ impl PriceBook {
                 if shipped_wrong {
                     m.rates.cache_read = b.rates.cache_read;
                 }
-                if m.rates == b.rates {
+                if b.lists(&m.rates) {
                     let aliases = std::mem::take(&mut m.aliases);
                     *m = ModelPrice { aliases, ..b.clone() };
                 } else {
@@ -984,6 +1007,29 @@ mod tests {
         let t = tokens(1_000_000, 0, 0, 0, 0);
         let ms = chrono::DateTime::parse_from_rfc3339(rfc).unwrap().timestamp_millis();
         book.cost(&CostInput { model, tokens: &t, request_input, web_search_requests: 0, speed: None, inference_geo: None, ts_ms: Some(ms) }).unwrap().total()
+    }
+
+    #[test]
+    fn a_price_shown_as_it_is_in_force_and_saved_unchanged_keeps_its_dated_prices() {
+        // Gemini 4 Carbon's introductory price ended on 2026-12-01
+        let dec = chrono::DateTime::parse_from_rfc3339("2026-12-05T00:00:00Z").unwrap().timestamp_millis();
+        let shown = shown_on(&bundled(), dec);
+        let carbon = shown.models.iter().find(|m| m.id == "gemini-4-carbon").unwrap();
+        assert_eq!((carbon.rates.input, carbon.rates.output), (4.0, 20.0), "the price in force");
+        assert!(user_changes(shown.clone(), &bundled()).models.is_empty(), "nothing the user changed");
+        let check = |book: &PriceBook| {
+            assert!((cost_on(book, "gemini-4-carbon", 0, "2026-11-20T00:00:00Z") - 2.0).abs() < 1e-9, "November keeps the introductory price");
+            assert!((cost_on(book, "gemini-4-carbon", 0, "2026-12-05T00:00:00Z") - 4.0).abs() < 1e-9);
+        };
+        check(&PriceBook::from_user_json(&serde_json::to_string(&user_changes(shown.clone(), &bundled())).unwrap(), &bundled()).unwrap());
+        // a whole list saved as shown reads the same
+        check(&PriceBook::from_user_json(&serde_json::to_string(&shown).unwrap(), &bundled()).unwrap());
+
+        // a price typed over the one shown is the user's on every day, as before
+        let mut mine = shown;
+        mine.models.iter_mut().find(|m| m.id == "gemini-4-carbon").unwrap().rates.input = 5.0;
+        let book = PriceBook::from_user_json(&serde_json::to_string(&user_changes(mine, &bundled())).unwrap(), &bundled()).unwrap();
+        assert!((cost_on(&book, "gemini-4-carbon", 0, "2026-11-20T00:00:00Z") - 5.0).abs() < 1e-9);
     }
 
     #[test]

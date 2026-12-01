@@ -63,7 +63,31 @@ describe('the starting load of each project', () => {
     const sparks = [...target.querySelectorAll('.spark')]
     expect(sparks.map((s) => [!!s.querySelector('.since'), !!s.querySelector('polyline')])).toEqual([[true, true], [true, true], [false, false]])
     expect(sparks[0].querySelector('polyline')?.getAttribute('points')?.split(' ')).toHaveLength(6)
-    expect(sparks[0].getAttribute('aria-label')).toBe('First requests of 6 conversations: the first 38K, the latest 49.9K tokens')
+    expect(target.querySelector('[role="slider"]')?.getAttribute('aria-label')).toBe('First requests of 6 conversations: the first 38K, the latest 49.9K tokens')
+  })
+
+  it('moves along the line with the keyboard and reads out each conversation', async () => {
+    const target = await render([load({}, [38_000, 38_400, 37_900, 50_200, 50_600, 49_900])])
+    const slider = target.querySelector<HTMLElement>('[role="slider"]')!
+    const press = (key: string) => {
+      slider.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+      flushSync()
+    }
+    slider.dispatchEvent(new FocusEvent('focus'))
+    flushSync()
+    expect(slider.getAttribute('aria-valuenow')).toBe('6')
+    expect(target.querySelector('.tip')?.textContent).toMatch(/^49\.9K/)
+    press('Home')
+    expect(slider.getAttribute('aria-valuenow')).toBe('1')
+    expect(slider.getAttribute('aria-valuetext')).toMatch(/^Nov 1, .*: 38K tokens$/)
+    press('ArrowRight')
+    expect(slider.getAttribute('aria-valuenow')).toBe('2')
+    press('End')
+    press('ArrowRight')
+    expect(slider.getAttribute('aria-valuenow')).toBe('6')
+    slider.dispatchEvent(new FocusEvent('blur'))
+    flushSync()
+    expect(target.querySelector('.tip')).toBeNull()
   })
 
   it('tells the conversation under the pointer', async () => {
@@ -99,6 +123,9 @@ describe('the starting load of each project', () => {
     more.click()
     flushSync()
     expect(rows(target)).toHaveLength(13)
-    expect(target.querySelector('.more')).toBeNull()
+    expect(more.textContent).toBe('Show fewer')
+    more.click()
+    flushSync()
+    expect(rows(target)).toHaveLength(10)
   })
 })

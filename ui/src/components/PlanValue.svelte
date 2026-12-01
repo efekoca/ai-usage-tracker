@@ -2,8 +2,8 @@
   // Chat use is not in local logs, so the figure is a lower bound.
   import { untrack } from 'svelte'
   import { accountName, app, latest, markTint, navigate, providerColor, saveSettings, tint } from '../lib/store.svelte'
-  import { api, providersOf, type PlansFile, type PlanValue, type Provider, type ProviderValue } from '../lib/api'
-  import { cycleOf, priceKey, valueRow, valueSplit, type Cycle } from '../lib/plans'
+  import { api, providersOf, type PlanDef, type PlansFile, type PlanValue, type Provider, type ProviderValue } from '../lib/api'
+  import { choosePlan, cycleOf, priceKey, valueRow, valueSplit, type Cycle } from '../lib/plans'
   import { fmtDate, fmtDec, fmtInt, fmtMoney, i18n, listText, localDate, parseNumber, t } from '../lib/i18n.svelte'
   import Icon from './Icon.svelte'
   import BrandIcon from './BrandIcon.svelte'
@@ -47,27 +47,29 @@
   const used = $derived(providers.filter((p) => (value?.providers.find((x) => x.provider === p)?.events ?? 0) > 0))
 
   function setPlan(p: Provider, id: string) {
-    saveSettings((c) => ({ plans: { ...c.plans, [p]: id } }))
+    saveSettings((c) => choosePlan(c, p, id))
   }
-  function setPrice(p: Provider, raw: string) {
-    // an empty field removes the custom price; text that is not a price changes nothing
+  /** False for text that is not a price, which changes nothing; an empty field removes the custom price. */
+  function setPrice(p: Provider, raw: string): boolean {
     const v = parseNumber(raw)
-    if (raw.trim() !== '' && !(v !== null && v > 0)) return
+    if (raw.trim() !== '' && !(v !== null && v > 0)) return false
     saveSettings((c) => {
       const next = { ...c.plan_prices }
       if (v !== null && v > 0) next[p] = v
       else delete next[p]
       return { plan_prices: next }
     })
+    return true
   }
 
   function setAccountPlan(id: string, plan: string) {
     saveSettings((c) => ({ account_plans: { ...c.account_plans, [id]: plan } }))
   }
-  function setAccountPrice(key: string, raw: string) {
+  function setAccountPrice(key: string, raw: string): boolean {
     const v = parseNumber(raw)
-    if (!(v !== null && v > 0)) return
+    if (!(v !== null && v > 0)) return false
     saveSettings((c) => ({ account_prices: { ...c.account_prices, [key]: v } }))
+    return true
   }
 
   const input = $derived({ plans, settings: app.settings, accounts: app.accounts, value, cycles: true, today })
@@ -94,23 +96,40 @@
   const cycles = $derived(used.map((p) => (app.accounts.some((a) => a.provider === p) && split(p).parts.length ? split(p).cycle : row(p).cycle)))
   const lead = $derived(cycles.length && cycles.every(Boolean) ? 'value.leadCycle' : cycles.some(Boolean) ? 'value.leadMixed' : 'value.lead')
   const anyRenewal = $derived(Object.keys(app.settings?.renewal_days ?? {}).length > 0)
+  // a renewal day matters only to a plan that is paid for
+  const onPaid = (plan: PlanDef | undefined, usd: number | null) => !!plan && plan.id !== 'api' && usd !== 0
+  const paid = $derived(
+    used.some((p) => {
+      const m = app.accounts.some((a) => a.provider === p) ? split(p) : null
+      if (m && m.parts.length) return m.parts.some((x) => onPaid(x.plan, x.price.usd))
+      const r = row(p)
+      return onPaid(r.plan, r.price.usd)
+    }),
+  )
   const summary = $derived.by(() => {
-    const lines: { provider: Provider; ratio: number; cycle: boolean }[] = []
+    const lines: { provider: Provider; ratio: number; cycle: boolean; plan: string }[] = []
     let missing = false
     if (!value || !plans) return { lines, missing }
     for (const p of used) {
       const m = app.accounts.some((a) => a.provider === p) ? split(p) : null
       if (m && m.parts.length) {
         if (m.missing) missing = true
-        else if (m.share > 0 && m.events > 0 && m.ratio !== null) lines.push({ provider: p, ratio: m.ratio, cycle: !!m.cycle })
+        else if (m.share > 0 && m.events > 0 && m.ratio !== null)
+          lines.push({ provider: p, ratio: m.ratio, cycle: !!m.cycle, plan: listText([...new Set(m.parts.map((x) => x.plan?.name).filter((n): n is string => !!n))]) })
       } else {
         const r = row(p)
         if (!r.plan || (r.plan.id !== 'api' && r.price.usd === null)) missing = true
-        else if (r.share && r.share > 0 && r.pv && r.pv.events > 0 && r.ratio !== null) lines.push({ provider: p, ratio: r.ratio, cycle: !!r.cycle })
+        else if (r.share && r.share > 0 && r.pv && r.pv.events > 0 && r.ratio !== null) lines.push({ provider: p, ratio: r.ratio, cycle: !!r.cycle, plan: r.plan.name })
       }
     }
     return { lines, missing }
   })
+  // one scale for every row, so the plan mark sits at the same place and the bars compare: whole multiples, at least 2
+  const scale = $derived(Math.max(2, Math.ceil(Math.max(0, ...summary.lines.map((l) => l.ratio)))))
+  const at = (x: number) => `${Math.min(100, (x / scale) * 100)}%`
+  const period = $derived(
+    summary.lines.every((l) => l.cycle) ? 'cycle' : summary.lines.every((l) => !l.cycle) ? 'rolling' : 'mixed',
+  )
 </script>
 
 {#snippet usage(p: Provider, pv: ProviderValue | undefined)}
@@ -176,26 +195,41 @@
 
 {#if compact}
   {#if value && plans && (summary.lines.length || summary.missing)}
-    <section class="card value-strip">
-      <div class="strip-lines">
+    <!-- each provider's use against its plan on one scale: the white mark is the plan price, the bar how far use goes past it -->
+    <section class="card value-strip" aria-label={t('value.title')}>
+      <div class="vs-row">
+        <div class="vs-head">
+          <span class="vs-title with-help">
+            {t('value.title')}
+            <Explain>
+              <p>{t('value.notSavings')}</p>
+              <p>{t('value.lowerBound')}</p>
+            </Explain>
+          </span>
+          <span class="vs-lead">{t(!summary.lines.length ? 'value.compact.none' : period === 'cycle' ? 'value.compact.leadCycle' : period === 'rolling' ? 'value.compact.lead' : 'value.compact.leadMixed')}</span>
+        </div>
         {#if summary.lines.length}
-          {#each summary.lines as item (item.provider)}
-            <span class="cline">
-              <BrandIcon provider={item.provider} size={13} color={markTint(item.provider)} />
-              <span>{t(item.cycle ? 'value.compact.cycle' : 'value.compact.rolling', { provider: t(`provider.${item.provider}`), n: fmtDec(item.ratio, item.ratio < 10 ? 1 : 0) })}</span>
-            </span>
-          {/each}
-        {:else}
-          <span class="cline muted">{t('value.compact.none')}</span>
+          <div class="vs-gauges">
+            {#each summary.lines as item, i (item.provider)}
+              <div class="vs-line">
+                <span class="vs-name">
+                  <BrandIcon provider={item.provider} size={13} color={markTint(item.provider)} />
+                  <span class="vs-prov">{t(`provider.${item.provider}`)}</span>
+                  {#if item.plan}<span class="vs-plan">{item.plan}</span>{/if}
+                  {#if period === 'mixed'}<span class="vs-plan">{t(item.cycle ? 'value.compact.thisCycle' : 'value.compact.last30')}</span>{/if}
+                </span>
+                <span class="vs-track" role="img" aria-label={t('value.compact.aria', { provider: t(`provider.${item.provider}`), x: fmtDec(item.ratio, item.ratio < 10 ? 1 : 0) })}>
+                  <i class="vs-fill" style="width:{at(item.ratio)};background:{tint(item.provider) ?? providerColor[item.provider]}"></i>
+                  <i class="vs-mark" style="left:{at(1)}"></i>
+                  {#if i === 0}<span class="vs-mark-label" style="left:{at(1)}">{t('value.compact.planMark')}</span>{/if}
+                </span>
+                <b class="vs-val num">{multiple(item.ratio)}</b>
+              </div>
+            {/each}
+          </div>
         {/if}
-      </div>
-      <div class="strip-acts">
-        <Explain>
-          <p>{t('value.notSavings')}</p>
-          <p>{t('value.lowerBound')}</p>
-        </Explain>
-        <button class="btn ghost small" onclick={() => navigate(summary.missing && !summary.lines.length ? 'limits:plans' : 'limits:plans-value', { from: true })}>
-          {t(summary.missing && !summary.lines.length ? 'value.pickPlan' : 'limits.details')}<Icon name="chevron" size={13} />
+        <button type="button" class="vs-more" onclick={() => navigate(summary.missing && !summary.lines.length ? 'limits:plans' : 'limits:plans-value', { from: true })}>
+          {t(summary.missing && !summary.lines.length ? 'value.pickPlan' : 'limits.details')}<Icon name="chevron" size={12} />
         </button>
       </div>
     </section>
@@ -237,7 +271,7 @@
               {@render usage(p, m.pv)}
               {#key miss.id}
               <div class="pick">
-                <span class="small"><b>{accountName(miss.id, p)}</b>: {miss.plan ? (miss.plan.price_note?.[i18n.lang] ?? t('value.enterPrice')) : t('value.pickAccount')}</span>
+                <span class="pick-text"><b>{accountName(miss.id, p)}</b><span>{miss.plan ? (miss.plan.price_note?.[i18n.lang] ?? t('value.enterPrice')) : t('value.pickAccount')}</span></span>
                 {#if !miss.plan}
                   <Select
                     label={listText([accountName(miss.id, p), t('limits.plan')])}
@@ -251,7 +285,7 @@
                   {#each plan.price_options ?? [] as o (o)}
                     <button class="btn small" onclick={() => setAccountPrice(priceKey(miss.id, plan.id), String(o))}>{fmtMoney(o)}</button>
                   {/each}
-                  <input class="field price" inputmode="decimal" placeholder={t('value.price')} aria-label={listText([accountName(miss.id, p), t('value.price')])} onchange={(e) => setAccountPrice(priceKey(miss.id, plan.id), e.currentTarget.value)} />
+                  <input class="field price" inputmode="decimal" placeholder="USD" aria-label={listText([accountName(miss.id, p), t('value.price')])} onchange={(e) => { if (!setAccountPrice(priceKey(miss.id, plan.id), e.currentTarget.value)) e.currentTarget.value = '' }} />
                 {/if}
               </div>
               {/key}
@@ -295,7 +329,7 @@
           {#if !r.plan}
             {@render usage(p, r.pv)}
             <div class="pick">
-              <span class="small">{t('value.pickLead')}</span>
+              <span class="pick-text"><b>{t('limits.plan')}</b><span>{t('value.pickLead')}</span></span>
               <Select
                 label={listText([t(`provider.${p}`), t('limits.plan')])}
                 placeholder={t('value.pickPlan')}
@@ -311,11 +345,11 @@
           {:else if r.price.usd === null}
             {@render usage(p, r.pv)}
             <div class="pick">
-              <span class="small">{r.plan.price_note?.[i18n.lang] ?? t('value.enterPrice')}</span>
+              <span class="pick-text"><b>{t('value.price')}</b><span>{r.plan.price_note?.[i18n.lang] ?? t('value.enterPrice')}</span></span>
               {#each r.plan.price_options ?? [] as o (o)}
                 <button class="btn small" onclick={() => setPrice(p, String(o))}>{fmtMoney(o)}</button>
               {/each}
-              <input class="field price" inputmode="decimal" placeholder={t('value.price')} aria-label={t('value.price')} onchange={(e) => setPrice(p, e.currentTarget.value)} />
+              <input class="field price" inputmode="decimal" placeholder="USD" aria-label={listText([t(`provider.${p}`), t('value.price')])} onchange={(e) => { if (!setPrice(p, e.currentTarget.value)) e.currentTarget.value = '' }} />
             </div>
           {:else if !r.pv || r.pv.events === 0}
             <p class="muted small">{t('value.noUse')}</p>
@@ -327,10 +361,10 @@
         {/if}
       {/each}
     </div>
-    {#if !anyRenewal && used.length}
+    {#if !anyRenewal && paid}
       <p class="subtle small hint">
-        <span>{t('value.cycleHint')}</span>
-        <button class="btn ghost small" onclick={() => navigate('limits:plans', { from: true })}>{t('value.cycleHintAction')}</button>
+        {t('value.cycleHint')}
+        <button type="button" class="txt" onclick={() => navigate('limits:plans', { from: true })}>{t('value.cycleHintAction')}</button>
       </p>
     {/if}
   {/if}
@@ -338,33 +372,162 @@
 {/if}
 
 <style>
+  /* the card is the container, so the row below follows the card's own width */
   .value-strip {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 12px 16px;
+    container-type: inline-size;
+    padding: 0;
     margin-bottom: 16px;
-    flex-wrap: wrap;
   }
-  .strip-lines {
-    flex: 1 1 280px;
+  .vs-row {
+    display: flex;
+    align-items: stretch;
+  }
+  .vs-head {
+    flex: 0 0 250px;
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    justify-content: center;
+    gap: 5px;
     min-width: 0;
+    padding: 16px 20px;
   }
-  .cline {
-    display: inline-flex;
+  .vs-title {
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .vs-lead,
+  .vs-plan {
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .vs-lead {
+    line-height: 1.45;
+  }
+  .vs-gauges {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 12px;
+    padding: 18px 22px 14px;
+    border-left: 0.5px solid var(--hairline);
+  }
+  .vs-line {
+    display: grid;
+    grid-template-columns: minmax(0, 150px) minmax(0, 1fr) 56px;
     align-items: center;
-    gap: 7px;
-    font-size: 13.5px;
-    line-height: 1.4;
+    gap: 16px;
   }
-  .strip-acts {
+  .vs-name {
     display: flex;
     align-items: center;
-    gap: 6px;
-    margin-left: auto;
+    gap: 8px;
+    min-width: 0;
+  }
+  .vs-prov {
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .vs-plan {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .vs-track {
+    position: relative;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--surface-hover);
+  }
+  .vs-track i {
+    position: absolute;
+    display: block;
+  }
+  .vs-fill {
+    left: 0;
+    top: 0;
+    bottom: 0;
+    border-radius: 3px;
+  }
+  .vs-mark {
+    top: -4px;
+    width: 2px;
+    height: 14px;
+    margin-left: -1px;
+    border-radius: 1px;
+    background: var(--ink);
+  }
+  .vs-mark-label {
+    position: absolute;
+    bottom: 12px;
+    transform: translateX(-50%);
+    font-size: 10.5px;
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+  .vs-val {
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    text-align: right;
+  }
+  .vs-more {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 20px;
+    border: 0;
+    border-left: 0.5px solid var(--hairline);
+    border-radius: 0 var(--radius) var(--radius) 0;
+    background: none;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 520;
+    color: var(--ink-2);
+    white-space: nowrap;
+    transition:
+      background var(--dur) var(--ease),
+      color var(--dur) var(--ease);
+  }
+  .vs-more:hover {
+    background: var(--surface-hover);
+    color: var(--ink);
+  }
+  /* narrow: the words on top, the gauges under them without the plan names, the link last */
+  @container (max-width: 640px) {
+    .vs-row {
+      flex-wrap: wrap;
+    }
+    .vs-head {
+      flex: 1 1 100%;
+      padding-bottom: 6px;
+    }
+    .vs-gauges {
+      flex: 1 1 100%;
+      padding: 18px 18px 14px;
+      border-left: 0;
+    }
+    .vs-line {
+      grid-template-columns: 84px minmax(0, 1fr) 48px;
+      gap: 12px;
+    }
+    .vs-plan {
+      display: none;
+    }
+    .vs-val {
+      font-size: 17px;
+    }
+    .vs-more {
+      flex: 1 1 100%;
+      justify-content: flex-end;
+      padding: 10px 18px;
+      border-left: 0;
+      border-top: 0.5px solid var(--hairline);
+      border-radius: 0 0 var(--radius) var(--radius);
+    }
   }
   section {
     margin-bottom: 16px;
@@ -483,21 +646,33 @@
     color: var(--good-ink);
   }
   .price {
-    width: 150px;
+    width: 110px;
+    text-align: right;
   }
+  /* what to enter and why on the left, the choices and the field on the right */
   .pick {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 8px 12px;
     flex-wrap: wrap;
-    padding: 10px 12px;
-    border: 0.5px dashed var(--hairline);
+    padding: 12px 14px;
     border-radius: 10px;
     background: var(--surface-2);
   }
-  .pick span {
-    flex: 1 1 180px;
-    color: var(--ink-2);
+  .pick-text {
+    flex: 1 1 200px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .pick-text b {
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .pick-text span {
+    font-size: 12px;
+    color: var(--ink-3);
   }
   .parts {
     list-style: none;
@@ -523,11 +698,26 @@
     white-space: nowrap;
   }
   .hint {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 4px 10px;
-    margin: 6px 0 0;
+    margin: 10px 0 0;
+  }
+  .txt {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-weight: 520;
+    color: var(--ink-2);
+    white-space: nowrap;
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 3px;
+    transition:
+      color var(--dur) var(--ease),
+      text-decoration-color var(--dur) var(--ease);
+  }
+  .txt:hover {
+    color: var(--ink);
+    text-decoration-color: var(--hairline-strong);
   }
   .spacer {
     flex: 1;

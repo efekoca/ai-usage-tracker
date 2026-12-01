@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte'
+  import { onDestroy, tick, untrack } from 'svelte'
   import { app, latest, nameAccount, navigate, saveSettings } from '../lib/store.svelte'
   import { api, type PanelData, type PanelModule, type PanelSize, type Provider, type TrayItem, type TrayMark, type TrayPreview, type TraySettings } from '../lib/api'
   import { fmtClock, fmtPct, limitName, limitWindow, named, searchKey, t, toolLabel } from '../lib/i18n.svelte'
@@ -25,17 +25,25 @@
   const PANEL = 'panel'
   const pending = new Map<Key | typeof PANEL, number>()
   let edits = 0
-  $effect(() => {
+  function sync() {
     const s = app.settings
     if (!s) return
     const saved = $state.snapshot(s.tray) as TraySettings
-    const savedModules = $state.snapshot(s.panel.modules) as PanelModule[]
-    untrack(() => {
-      for (const k of Object.keys(saved) as Key[]) if (!pending.has(k)) (tray as Record<Key, unknown>)[k] = $state.snapshot(saved[k])
-      if (!pending.has(PANEL)) modules = $state.snapshot(savedModules)
-    })
+    for (const k of Object.keys(saved) as Key[]) if (!pending.has(k)) (tray as Record<Key, unknown>)[k] = $state.snapshot(saved[k])
+    if (!pending.has(PANEL)) {
+      modules = $state.snapshot(s.panel.modules) as PanelModule[]
+      panelValue = s.panel.value
+    }
+  }
+  $effect(() => {
+    const s = app.settings
+    if (!s) return
+    void $state.snapshot(s.tray)
+    void $state.snapshot(s.panel.modules)
+    untrack(sync)
   })
   let timer: ReturnType<typeof setTimeout> | undefined
+  let saveError = $state('')
   function flush() {
     clearTimeout(timer)
     timer = undefined
@@ -43,10 +51,17 @@
     const marks = [...pending]
     const trayPatch = Object.fromEntries(marks.filter(([k]) => k !== PANEL).map(([k]) => [k, $state.snapshot(tray[k as Key])])) as Partial<TraySettings>
     const panel = pending.has(PANEL) ? { modules: $state.snapshot(modules) as PanelModule[], value: panelValue } : null
+    let failed = false
     saveSettings((c) => ({ tray: { ...c.tray, ...trayPatch }, ...(panel ? { panel } : {}) }))
-      .catch(() => {})
+      .then(() => (saveError = ''))
+      .catch((e) => {
+        failed = true
+        saveError = t('common.saveFailed', { e: String(e) })
+      })
       .finally(() => {
         for (const [k, n] of marks) if (pending.get(k) === n) pending.delete(k)
+        // a refused save puts back what is saved, so the preview never shows a layout that is not
+        if (failed) sync()
       })
   }
   function later(k: Key | typeof PANEL) {
@@ -144,6 +159,7 @@
   const actionIcon: Record<string, string> = { open: 'app', widget: 'pip', rescan: 'sync', settings: 'gear' }
   const has = (m: PanelModule) => modules.some((x) => moduleKey(x) === moduleKey(m))
 
+  const CATS = ['all', 'limits', 'forecast', 'usage', 'controls']
   let cat = $state('all')
   let query = $state('')
   const groups = $derived.by(() => {
@@ -168,6 +184,25 @@
     if (i < 0) return
     if (moduleKey(modules[i]) === selected) selected = null
     setModules(modules.filter((_, k) => k !== i))
+  }
+  // a removed control takes the focus with it: it goes to the one now in its place (called before the DOM updates)
+  async function refocus(from: HTMLElement | undefined, box: HTMLElement | undefined, selector: string, i: number, fallback?: () => HTMLElement | null | undefined) {
+    if (!from?.contains(document.activeElement)) return
+    await tick()
+    const all = [...(box?.querySelectorAll<HTMLElement>(selector) ?? [])].filter((el) => el.isConnected)
+    ;(all[Math.min(i, all.length - 1)] ?? fallback?.())?.focus()
+  }
+  let glass: HTMLElement | undefined = $state()
+  let inspector: HTMLElement | undefined = $state()
+  let chipList: HTMLElement | undefined = $state()
+  let addBox: HTMLElement | undefined = $state()
+  function removeTile(i: number, from = glass) {
+    refocus(from, glass, '[data-tile] .hit', i)
+    remove(i)
+  }
+  function removeItem(i: number) {
+    refocus(chipList, chipList, '.cb.x', i, () => addBox?.querySelector('button'))
+    set('items', tray.items.filter((_, k) => k !== i))
   }
   function move(i: number, d: -1 | 1) {
     const j = i + d
@@ -232,6 +267,9 @@
     retarget(drag)
     raf = requestAnimationFrame(autoscroll)
   }
+  // leaving the page mid-drag must not leave the listeners and the grabbing cursor behind
+  let quitDrag: (() => void) | null = null
+  onDestroy(() => quitDrag?.())
   function grab(e: PointerEvent, from: Drag['from'], m: PanelModule) {
     if (e.button !== 0) return
     const [sx, sy] = [e.clientX, e.clientY]
@@ -267,6 +305,7 @@
     }
     const onUp = end(true)
     const onCancel = end(false)
+    quitDrag = onCancel
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onCancel)
@@ -282,7 +321,7 @@
   function keys(e: KeyboardEvent, i: number) {
     if (e.key === 'Delete' || e.key === 'Backspace') {
       e.preventDefault()
-      remove(i)
+      removeTile(i)
     } else if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowUp')) {
       e.preventDefault()
       move(i, -1)
@@ -292,6 +331,15 @@
     } else if (e.key === 'Escape') {
       selected = null
     }
+  }
+  // a radio group is one Tab stop; the arrow keys pick within it, as in Segmented
+  function arrows<T extends string>(e: KeyboardEvent, values: T[], current: T, pick: (v: T) => void) {
+    const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0
+    const at = e.key === 'Home' ? 0 : e.key === 'End' ? values.length - 1 : step ? (values.indexOf(current) + step + values.length) % values.length : -1
+    if (at < 0) return
+    e.preventDefault()
+    pick(values[at])
+    ;(e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('[role="radio"]')[at]?.focus()
   }
   const editApi = $derived({
     selected,
@@ -303,7 +351,7 @@
       const k = moduleKey(modules[i])
       selected = selected === k ? null : k
     },
-    onremove: remove,
+    onremove: (i: number) => removeTile(i),
     ongrab: (e: PointerEvent, i: number) => grab(e, 'panel', modules[i]),
     onkey: keys,
   })
@@ -345,6 +393,7 @@
     return `${it.provider === 'opencode' ? `${toolLabel('opencode')} ` : ''}${t(`menubar.item.${it.kind}`)}: ${t(`widget.period.${it.period}`)}`
   }
   const addable = $derived(textCatalog.filter((it) => !tray.items.some((x) => itemKey(x) === itemKey(it))))
+  let adding = $state('')
   function moveItem(i: number, d: -1 | 1) {
     const j = i + d
     if (j < 0 || j >= tray.items.length) return
@@ -438,6 +487,7 @@
 {:else}
   <p class="subtle small" style="margin:-4px 0 14px">{t('menubar.subtitle')}</p>
 {/if}
+{#if saveError}<p class="small err" role="alert">{saveError}</p>{/if}
 
 <section class="card studio">
   <div class="sh">
@@ -447,10 +497,10 @@
     </div>
     <span class="spacer"></span>
     <div class="controls">
-      <label class="ctl">
+      <div class="ctl">
         <span class="subtle small">{t('menubar.backdrop')}</span>
         <Segmented label={t('menubar.backdrop')} bind:value={backdrop} options={[{ value: 'light', label: t('settings.theme.light') }, { value: 'dark', label: t('settings.theme.dark') }]} />
-      </label>
+      </div>
     </div>
   </div>
 
@@ -476,7 +526,7 @@
         </span>
         <span class="clock">{clock}</span>
       </div>
-      <div class="glass">
+      <div class="glass" bind:this={glass}>
         {#if previewSettings}
           {#if shown.length}
             <PanelGrid modules={shown} {data} settings={previewSettings} {now} edit={editApi} />
@@ -491,7 +541,7 @@
     </div>
 
     <aside class="side">
-      <div class="inspector" aria-live="polite">
+      <div class="inspector" bind:this={inspector}>
         {#if sel}
           <div class="ih">
             <span class="disc">{@render modGlyph(sel)}</span>
@@ -501,11 +551,12 @@
             </div>
           </div>
           {#if SIZES[sel.kind].length > 1}
+            {@const sizes = ORDER.filter((z) => SIZES[sel.kind].includes(z))}
             <div class="field-row">
               <span>{t('menubar.panel.size')}</span>
-              <div class="sizes" role="radiogroup" aria-label={t('menubar.panel.size')}>
-                {#each ORDER.filter((z) => SIZES[sel.kind].includes(z)) as z (z)}
-                  <button class="size" role="radio" aria-checked={sel.size === z} class:on={sel.size === z} onclick={() => patch({ size: z })}>
+              <div class="sizes" role="radiogroup" aria-label={t('menubar.panel.size')} tabindex="-1" onkeydown={(e) => arrows(e, sizes, sel.size, (z) => patch({ size: z }))}>
+                {#each sizes as z, i (z)}
+                  <button class="size" role="radio" aria-checked={sel.size === z} tabindex={sel.size === z || (i === 0 && !sizes.includes(sel.size)) ? 0 : -1} class:on={sel.size === z} onclick={() => patch({ size: z })}>
                     <span class="shape {z}" aria-hidden="true"></span>
                     <span class="small">{t(`menubar.panel.size.${z}`)}</span>
                   </button>
@@ -523,7 +574,7 @@
             <button class="btn ghost small" disabled={selIndex === 0} onclick={() => move(selIndex, -1)}><Icon name="up" size={13} />{t('menubar.panel.earlier')}</button>
             <button class="btn ghost small" disabled={selIndex === modules.length - 1} onclick={() => move(selIndex, 1)}><Icon name="down" size={13} />{t('menubar.panel.later')}</button>
             <span class="spacer"></span>
-            <button class="btn small danger" onclick={() => remove(selIndex)}>{t('menubar.panel.removeShort')}</button>
+            <button class="btn small danger" onclick={() => removeTile(selIndex, inspector)}>{t('menubar.panel.removeShort')}</button>
           </div>
         {:else}
           <p class="subtle small hint">{t('menubar.panel.select')}</p>
@@ -540,9 +591,9 @@
           <Icon name="search" size={14} />
           <input class="field" type="search" placeholder={t('menubar.gallery.search')} aria-label={t('menubar.gallery.search')} bind:value={query} />
         </label>
-        <div class="cats" role="radiogroup" aria-label={t('menubar.gallery')}>
-          {#each ['all', 'limits', 'forecast', 'usage', 'controls'] as c (c)}
-            <button class="cat" role="radio" aria-checked={cat === c} class:on={cat === c} onclick={() => (cat = c)}>{t(`menubar.cat.${c}`)}</button>
+        <div class="cats" role="radiogroup" aria-label={t('menubar.gallery')} tabindex="-1" onkeydown={(e) => arrows(e, CATS, cat, (c) => (cat = c))}>
+          {#each CATS as c (c)}
+            <button class="cat" role="radio" aria-checked={cat === c} tabindex={cat === c ? 0 : -1} class:on={cat === c} onclick={() => (cat = c)}>{t(`menubar.cat.${c}`)}</button>
           {/each}
         </div>
         <div class="list">
@@ -551,6 +602,7 @@
             <ul role="list">
               {#each g.items as m (moduleKey(m))}
                 {@const inside = has(m)}
+                {@const what = t(inside ? 'menubar.panel.remove' : 'menubar.panel.add', { name: modName(m) })}
                 <li>
                   <!-- svelte-ignore a11y_no_static_element_interactions -->
                   <div class="gi" class:inside onpointerdown={(e) => !inside && grab(e, 'gallery', m)}>
@@ -559,11 +611,15 @@
                       <span class="gn">{modName(m)}</span>
                       <span class="subtle small">{inside ? t('menubar.panel.added') : t(`menubar.mod.desc.${m.kind}`)}</span>
                     </span>
-                    {#if inside}
-                      <button class="round on" aria-label={t('menubar.panel.remove', { name: modName(m) })} title={t('menubar.panel.remove', { name: modName(m) })} onclick={() => remove(modules.findIndex((x) => moduleKey(x) === moduleKey(m)))}><Icon name="check" size={12} /></button>
-                    {:else}
-                      <button class="round" aria-label={t('menubar.panel.add', { name: modName(m) })} title={t('menubar.panel.add', { name: modName(m) })} disabled={modules.length >= MAX} onclick={() => !dragged && add(m)}><Icon name="plus" size={12} /></button>
-                    {/if}
+                    <!-- one button for both states, so the focus stays on it after a click -->
+                    <button
+                      class="round"
+                      class:on={inside}
+                      aria-label={what}
+                      title={what}
+                      disabled={!inside && modules.length >= MAX}
+                      onclick={() => (inside ? remove(modules.findIndex((x) => moduleKey(x) === moduleKey(m))) : !dragged && add(m))}><Icon name={inside ? 'check' : 'plus'} size={12} /></button
+                    >
                   </div>
                 </li>
               {/each}
@@ -598,18 +654,18 @@
         <span>{t('menubar.text.show')}</span>
         <Toggle checked={tray.title} label={t('menubar.text.show')} onchange={(v) => set('title', v)} />
       </div>
-      <div class="textbody" class:off={!tray.title}>
+      <div class="textbody" class:off={!tray.title} inert={!tray.title}>
         <div class="item col">
           <span>{t('menubar.text.items')}</span>
           {#if tray.items.length}
-            <ul class="chips" role="list">
+            <ul class="chips" role="list" bind:this={chipList}>
               {#each tray.items as it, i (itemKey(it))}
                 <li class="chip">
                   <span class="cn">{itemName(it)}</span>
                   <span class="cv">{preview?.parts[i] || '—'}</span>
                   <button class="cb" aria-label="{itemName(it)}: {t('menubar.panel.earlier')}" title={t('menubar.panel.earlier')} disabled={i === 0} onclick={() => moveItem(i, -1)}><Icon name="up" size={11} /></button>
                   <button class="cb" aria-label="{itemName(it)}: {t('menubar.panel.later')}" title={t('menubar.panel.later')} disabled={i === tray.items.length - 1} onclick={() => moveItem(i, 1)}><Icon name="down" size={11} /></button>
-                  <button class="cb x" aria-label={t('menubar.panel.remove', { name: itemName(it) })} title={t('menubar.panel.remove', { name: itemName(it) })} onclick={() => set('items', tray.items.filter((_, k) => k !== i))}><Icon name="close" size={10} /></button>
+                  <button class="cb x" aria-label={t('menubar.panel.remove', { name: itemName(it) })} title={t('menubar.panel.remove', { name: itemName(it) })} onclick={() => removeItem(i)}><Icon name="close" size={10} /></button>
                 </li>
               {/each}
             </ul>
@@ -617,8 +673,20 @@
             <p class="subtle small">{t('menubar.text.empty')}</p>
           {/if}
           {#if addable.length && tray.items.length < 12}
-            <div>
-              <Select label={t('menubar.text.add')} value="" minWidth={260} options={[{ value: '', label: t('menubar.text.add') }, ...addable.map((it) => ({ value: itemKey(it), label: itemName(it) }))]} onchange={(v) => v && set('items', [...tray.items, addable.find((it) => itemKey(it) === v)!])} />
+            <!-- back to its placeholder after each pick, so an item removed later can be added again -->
+            <div bind:this={addBox}>
+              <Select
+                label={t('menubar.text.add')}
+                bind:value={adding}
+                placeholder={t('menubar.text.add')}
+                minWidth={260}
+                options={addable.map((it) => ({ value: itemKey(it), label: itemName(it) }))}
+                onchange={(v) => {
+                  const it = addable.find((x) => itemKey(x) === v)
+                  if (it) set('items', [...tray.items, it])
+                  adding = ''
+                }}
+              />
             </div>
           {/if}
           {#if tray.title && tray.items.length && preview && !preview.title}<p class="subtle small">{t('menubar.text.none')}</p>{/if}
@@ -648,7 +716,15 @@
               }}
             />
             {#if customSep || sepChoice === 'custom'}
-              <input class="field tiny" type="text" maxlength="6" value={tray.separator} aria-label={t('menubar.separator.custom')} oninput={(e) => e.currentTarget.value && set('separator', e.currentTarget.value)} />
+              <input
+                class="field tiny"
+                type="text"
+                maxlength="6"
+                value={tray.separator}
+                aria-label={t('menubar.separator.custom')}
+                oninput={(e) => e.currentTarget.value && set('separator', e.currentTarget.value)}
+                onblur={(e) => !e.currentTarget.value && (e.currentTarget.value = tray.separator)}
+              />
             {/if}
           </div>
         </div>
@@ -733,6 +809,13 @@
   .sh {
     flex-wrap: wrap;
     margin-bottom: 14px;
+  }
+  .inline {
+    flex-wrap: wrap;
+  }
+  .err {
+    margin: 0 0 12px;
+    color: var(--bad-ink);
   }
   .sh h2 {
     margin-bottom: 2px;
@@ -991,6 +1074,10 @@
   .shape.l {
     width: 48px;
     height: 12px;
+  }
+  .shape.t {
+    width: 48px;
+    height: 26px;
   }
   .actions {
     padding-top: 14px;

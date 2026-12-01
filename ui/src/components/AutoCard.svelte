@@ -47,16 +47,23 @@
     open = v
     onchange(v)
   }
+  // a link to this card (a notification) shows the card's details
+  let card: HTMLElement | undefined = $state()
+  $effect(() => {
+    const el = card
+    const show = () => (open = true)
+    el?.addEventListener('reveal', show)
+    return () => el?.removeEventListener('reveal', show)
+  })
 </script>
 
-<section class="card auto" class:off={!on} {id}>
+<section class="card auto" class:off={!on} {id} bind:this={card}>
   <div class="head">
     <span class="tile" aria-hidden="true">{@render icon()}</span>
     <div class="what">
       <div class="line">
         <div class="with-help">
-          <!-- a link to this card (a notification) focuses the title, which shows the card's details -->
-          <h2 onfocus={() => (open = true)}>{title}</h2>
+          <h2>{title}</h2>
           {#if about}
             <Explain wide label={aboutLabel || t('limits.resume.how')}>
               {@render about()}

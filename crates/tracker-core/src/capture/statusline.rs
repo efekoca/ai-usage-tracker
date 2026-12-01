@@ -371,6 +371,9 @@ pub fn parse_file(path: &Path, offset: u64) -> std::io::Result<ParseOutput> {
                 causes,
             });
             out.lines_recognised += 1;
+            if out.round_full() {
+                break;
+            }
             continue;
         }
         let Some(windows) = v.get("windows").and_then(Value::as_object) else { continue };

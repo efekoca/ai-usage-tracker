@@ -86,6 +86,8 @@ async fn fetch() -> Result<String, String> {
 fn take(app: &AppHandle, text: &str) -> Result<bool, String> {
     let state = app.state::<AppState>();
     let fetched = tracker_core::pricing::checked_list(text).map_err(|e| e.to_string())?;
+    // held while the list on disk and the book change, so the prices page never reads one without the other
+    let mut held = state.book.write().unwrap();
     let path = state.data_dir.join(FETCHED_PRICING);
     // a list from the same day can still carry corrections, so the text decides
     let same = |kept: &str| kept.trim() == text.trim();
@@ -97,8 +99,9 @@ fn take(app: &AppHandle, text: &str) -> Result<bool, String> {
     }
     tracker_core::export::write_atomically(&path, |f| std::io::Write::write_all(f, text.as_bytes()).map_err(|e| e.to_string()))?;
     let (book, origin) = load_price_book(&state.data_dir);
-    *state.book.write().unwrap() = book;
+    *held = book;
     *state.pricing_origin.write().unwrap() = origin;
+    drop(held);
     let _ = app.emit("data-changed", ());
     Ok(true)
 }

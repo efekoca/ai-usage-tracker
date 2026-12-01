@@ -194,4 +194,13 @@ describe('the window scheduler', () => {
     expect(none.querySelector<HTMLButtonElement>('.btn.try')!.disabled).toBe(true)
     expect(none.textContent).toContain('Claude Code was not found')
   })
+
+  it('says why nothing runs while Claude Code is off on the Sources page', async () => {
+    app.settings = { ...settings(), enabled_sources: ['codex'] } as unknown as Settings
+    const target = await render(info({ next_ms: null }))
+    expect(target.querySelector('#automations-opener [role=status]')?.textContent).toContain('Claude Code is off on the Sources page')
+    app.settings = { ...settings(), enabled_sources: ['claude_code'] } as unknown as Settings
+    flushSync()
+    expect(target.querySelector('#automations-opener [role=status]')).toBeNull()
+  })
 })

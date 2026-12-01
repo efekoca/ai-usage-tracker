@@ -82,6 +82,8 @@ describe('warningText', () => {
     expect(warningText('3 sessions from OpenCode before 1.3.16 are not counted')).toBe("OpenCode 1.3.16'dan eski 3 konuşma sayıma girmiyor.")
     expect(warningText('unknown plan-usage-history version Some(7); parsing best-effort')).toBe('Plan geçmişi dosya biçimi tanınmıyor (7), okunabilen kısım alındı.')
     expect(warningText('unknown plan-usage-history version None; parsing best-effort')).toBe('Plan geçmişi dosya biçimi tanınmıyor (none), okunabilen kısım alındı.')
+    expect(warningText('step: Invalid column type Text at index: 2')).toBe('Beklenmeyen alan türü nedeniyle bir satır atlandı (step: Invalid column type Text at index: 2).')
+    expect(warningText('generation -1: no model id')).not.toContain('Beklenmeyen')
     i18n.lang = 'en'
     expect(warningText('opencode_old_sessions:1')).toBe('1 session made with OpenCode before 1.3.16 is left out.')
     expect(warningText('undated_lines:1')).toBe('1 line skipped because the timestamp could not be read.')

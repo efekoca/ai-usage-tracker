@@ -56,16 +56,16 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
     let _one_at_a_time = crate::capture::state_lock();
     let state = app.state::<AppState>();
     let s = state.settings.read().unwrap().clone();
-    let mut st = cs::read_state(&state.data_dir).map_err(|e| e.to_string())?;
+    let mut st = cs::read_state(&state.data_dir).map_err(crate::capture::code)?;
     let command = crate::capture::handoff_hook_command(&crate::app_path()?);
     let file = crate::capture::claude_settings_file(&s);
     if st.handoff.as_ref().is_some_and(|c| c.settings_file != file || !cs::refresh_hook_in_place(c)) {
-        cs::uninstall_hook(&mut st, cs::Hook::Handoff, &state.data_dir).map_err(|e| e.to_string())?;
+        cs::uninstall_hook(&mut st, cs::Hook::Handoff, &state.data_dir).map_err(crate::capture::code)?;
     }
     if st.handoff.is_none() {
-        cs::install_hook(&mut st, cs::Hook::Handoff, &state.data_dir, &file, &command, now_ms()).map_err(|e| e.to_string())?;
+        cs::install_hook(&mut st, cs::Hook::Handoff, &state.data_dir, &file, &command, now_ms()).map_err(crate::capture::code)?;
     } else {
-        cs::refresh_hook(&mut st, cs::Hook::Handoff, &state.data_dir, &command).map_err(|e| e.to_string())?;
+        cs::refresh_hook(&mut st, cs::Hook::Handoff, &state.data_dir, &command).map_err(crate::capture::code)?;
     }
     Ok(())
 }
@@ -119,7 +119,7 @@ pub fn install_codex(app: &AppHandle) -> Result<usize, String> {
     let s = state.settings.read().unwrap().clone();
     let file = codex_home(&s).map(|h| ch::hooks_file(&h)).ok_or("codex_not_found")?;
     let command = crate::capture::codex_handoff_hook_command(&crate::app_path()?);
-    let mut st = cs::read_state(&state.data_dir).map_err(|e| e.to_string())?;
+    let mut st = cs::read_state(&state.data_dir).map_err(crate::capture::code)?;
     // a hook in another file goes first; one of another copy of the app is changed where it is
     let moved = match st.codex_handoff.clone().filter(|c| c.file != file) {
         Some(old) => ch::uninstall(&old).map_err(codex_error)?,
@@ -134,6 +134,8 @@ pub fn install_codex(app: &AppHandle) -> Result<usize, String> {
 fn codex_error(e: cs::SettingsError) -> String {
     match e {
         cs::SettingsError::Unparseable(d) => format!("codex_hooks_unparseable:{d}"),
+        // the other codes' words name Claude Code's settings.json
+        e @ cs::SettingsError::StateUnreadable(_) => crate::capture::code(e),
         e => e.to_string(),
     }
 }
@@ -323,11 +325,10 @@ pub async fn set_limit_handoff(window: WebviewWindow, app: AppHandle, on: bool) 
         install(&app)?;
     } else {
         let _one_at_a_time = crate::capture::state_lock();
-        let mut st = cs::read_state(&state.data_dir).map_err(|e| e.to_string())?;
-        cs::uninstall_hook(&mut st, cs::Hook::Handoff, &state.data_dir).map_err(|e| e.to_string())?;
+        let mut st = cs::read_state(&state.data_dir).map_err(crate::capture::code)?;
+        cs::uninstall_hook(&mut st, cs::Hook::Handoff, &state.data_dir).map_err(crate::capture::code)?;
     }
     let s = state.update_settings(|s| s.limit_handoff = on)?;
-    crate::capture::write_statusline_options(&state.data_dir, &s);
     let _ = app.emit("settings-changed", &s);
     Ok(info(&state))
 }
@@ -344,11 +345,10 @@ pub async fn set_codex_handoff(window: WebviewWindow, app: AppHandle, on: bool) 
         install_codex(&app)?
     } else {
         let _one_at_a_time = crate::capture::state_lock();
-        let mut st = cs::read_state(&state.data_dir).map_err(|e| e.to_string())?;
+        let mut st = cs::read_state(&state.data_dir).map_err(crate::capture::code)?;
         uninstall_codex(&state.data_dir, &mut st)?
     };
     let s = state.update_settings(|s| s.codex_handoff = on)?;
-    crate::capture::write_statusline_options(&state.data_dir, &s);
     let _ = app.emit("settings-changed", &s);
     Ok(HandoffInfo { codex_moved: moved, ..info(&state) })
 }

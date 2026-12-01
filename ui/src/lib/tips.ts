@@ -1,6 +1,7 @@
 import type { PlanAdvice, PlansFile, Tip, Tips } from './api'
-import { fmtCompact, fmtDuration, fmtInt, fmtMoney, fmtPct, has, i18n, named, t, toolLabel } from './i18n.svelte'
-import { accountName, markTint } from './store.svelte'
+import { fmtCompact, fmtDuration, fmtInt, fmtMoney, fmtPct, has, i18n, t, toolLabel } from './i18n.svelte'
+import { fitsReason } from './plans'
+import { markTint, providerAccount } from './store.svelte'
 
 export interface TipView {
   icon: string
@@ -296,9 +297,8 @@ export function buildPlanItems(adviceList: PlanAdvice[], plans: PlansFile | null
           .filter((p) => p.ladder !== undefined && p.ladder < (list.find((x) => x.id === a.plan)?.ladder ?? -1))
           .sort((x, y) => (y.ladder ?? 0) - (x.ladder ?? 0))[0]
         if (!lower) break
-        if (a.session_ratio === null) why.push(t('advice.why.noRatio'))
-        else if (a.projected_five_hour !== null && a.projected_five_hour > 80) why.push(t('advice.why.fitsProj', { to: lower.name, proj: pct(a.projected_five_hour) }))
-        else why.push(t('advice.why.fitsNeedData'))
+        const r = fitsReason(a)
+        if (r) why.push(t(`advice.why.${r.key}`, r.proj === undefined ? {} : { to: lower.name, proj: pct(r.proj) }))
         break
       }
       case 'insufficient':
@@ -328,7 +328,7 @@ export function buildPlanItems(adviceList: PlanAdvice[], plans: PlansFile | null
       advice: a,
       provider: a.provider,
       providerColor: markTint(a.provider),
-      who: named(t(`provider.${a.provider}`), a.account && accountName(a.account, a.provider)),
+      who: a.account ? providerAccount(a.provider, a.account) : t(`provider.${a.provider}`),
       planName: a.plan ? name(a.plan) : '',
       detected: a.detected,
       tone,

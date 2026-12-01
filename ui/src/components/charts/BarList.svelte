@@ -41,11 +41,12 @@
       >
         <span class="lbl" class:muted={it.muted}>
           {#if it.color}<i class="swatch" style="background:{it.color}"></i>{/if}
-          <span class="txt">{it.label}</span>
+          <span class="txt" title={it.label}>{it.label}</span>
           {#if it.sub}<span class="sub">{it.sub}</span>{/if}
         </span>
         <span class="val num">{format(it.value)}</span>
-        <span class="track" aria-hidden="true"><span class="fill" style:width="{Math.max(0.5, (it.value / top) * 100)}%" style:background={it.color}></span></span>
+        <!-- a sliver keeps a small value visible; nothing stays empty -->
+        <span class="track" aria-hidden="true"><span class="fill" style:width="{it.value > 0 ? Math.max(0.5, (it.value / top) * 100) : 0}%" style:background={it.color}></span></span>
       </svelte:element>
     </li>
   {/each}

@@ -24,17 +24,22 @@
   }
 
   let copied = $state(-1)
+  // a copy the clipboard refused says so on its button
+  let failed = $state(false)
   let timer: ReturnType<typeof setTimeout> | undefined
+  $effect(() => () => clearTimeout(timer))
   async function copy(i: number, code: string) {
     try {
       await navigator.clipboard.writeText(code)
-      copied = i
-      clearTimeout(timer)
-      timer = setTimeout(() => (copied = -1), 1500)
+      failed = false
     } catch {
-      /* clipboard unavailable */
+      failed = true
     }
+    copied = i
+    clearTimeout(timer)
+    timer = setTimeout(() => (copied = -1), failed ? 4000 : 1500)
   }
+  const copyText = (i: number) => (copied !== i ? t('settings.cli.copy') : failed ? t('settings.cli.copyFailed') : t('settings.cli.copied'))
 
   const lines = (code: string) => code.split('\n').map((text) => ({ text, comment: text.trimStart().startsWith('#') }))
   /** `text` in a hint is set as code. */
@@ -67,8 +72,8 @@
       <div class="file">
         <div class="bar">
           <span class="name">{f.name}</span>
-          <button class="copy" class:done={copied === i} onclick={() => copy(i, f.code)} aria-label="{t('settings.cli.copy')}: {f.name}">
-            <Icon name={copied === i ? 'check' : 'copy'} size={13} />{copied === i ? t('settings.cli.copied') : t('settings.cli.copy')}
+          <button class="copy" class:done={copied === i && !failed} class:bad={copied === i && failed} onclick={() => copy(i, f.code)} aria-label="{copyText(i)}: {f.name}">
+            <Icon name={copied === i && !failed ? 'check' : 'copy'} size={13} />{copyText(i)}
           </button>
         </div>
         <pre><code>{#each lines(f.code) as l, n}{#if n}{'\n'}{/if}<span class:comment={l.comment}>{l.text}</span>{/each}</code></pre>
@@ -76,6 +81,8 @@
     {/each}
   </div>
 </div>
+<!-- the button's new word, said once -->
+<span class="sr-only" role="status">{copied >= 0 ? copyText(copied) : ''}</span>
 <p class="hint subtle small">{#each marked(hint) as p}{#if p.code}<code>{p.text}</code>{:else}{p.text}{/if}{/each}</p>
 
 <style>
@@ -150,6 +157,9 @@
   }
   .copy.done {
     color: var(--good-ink);
+  }
+  .copy.bad {
+    color: var(--bad-ink);
   }
   pre {
     margin: 0;

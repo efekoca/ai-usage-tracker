@@ -33,7 +33,7 @@
 
   let gen = 0
   async function load() {
-    if (strip && !app.settings?.cache_timer) {
+    if (!app.settings?.cache_timer) {
       caches = []
       return
     }
@@ -58,13 +58,11 @@
     load()
     const subs = [on('data-changed', load)]
     const poll = setInterval(load, 20_000)
-    const tick = strip ? undefined : setInterval(() => (now = Date.now()), 1000)
     const away = (e: PointerEvent) => {
       if (!(e.target as Element | null)?.closest?.('.menu-wrap')) menu = null
     }
     if (!strip) window.addEventListener('pointerdown', away)
     return () => {
-      if (tick) clearInterval(tick)
       clearInterval(poll)
       if (!strip) window.removeEventListener('pointerdown', away)
       subs.forEach((p) => p.then((u) => u()))
@@ -72,9 +70,9 @@
   })
 
   const live = $derived(caches.filter((c) => c.expires_ms > now))
-  // in strip mode only tick while a countdown is actually visible
+  // the clock runs only while the card shows, and in strip mode only while a countdown is visible
   $effect(() => {
-    if (!strip || !live.length) return
+    if (!app.settings?.cache_timer || (strip && !live.length)) return
     const id = setInterval(() => (now = Date.now()), 1000)
     return () => clearInterval(id)
   })
@@ -121,7 +119,7 @@
   async function flipAuto(c: LiveCache) {
     menu = null
     if (!c.auto && !(await ensureRefresh())) return
-    await api.setCacheAuto(c.session_id, !c.auto).catch(() => {})
+    await api.setCacheAuto(c.session_id, !c.auto).catch((e) => showError(c.session_id, e))
     triggers[c.session_id]?.focus()
     load()
   }
@@ -242,7 +240,7 @@
                   <span class="meta spaced" title={listText(meta(c))}>{#each meta(c, 28) as x, i}{#if i > 0}{' '}{/if}<span>{x}</span>{/each}</span>
                 </span>
               </button>
-              <span class="status {st.tone}" class:urgent={tone === 'urgent' && !st.auto && !st.tone} title={st.help}>
+              <span class="status {st.tone}" class:urgent={tone === 'urgent' && !st.auto && !st.tone} title={st.help} role={st.tone === 'bad' ? 'alert' : undefined}>
                 {#if st.auto}<Icon name="refresh" size={12} />{/if}{st.text}
               </span>
               <button
@@ -439,10 +437,10 @@
     font-variant-numeric: tabular-nums;
   }
   .time.soon {
-    color: color-mix(in srgb, var(--warning) 72%, var(--ink));
+    color: var(--warn-ink);
   }
   .time.urgent {
-    color: color-mix(in srgb, var(--critical) 82%, var(--ink));
+    color: var(--bad-ink);
   }
   .txt {
     min-width: 0;
@@ -521,7 +519,7 @@
     color: var(--bad-ink);
   }
   .status.busy {
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .status.bad {
     color: var(--bad-ink);
@@ -538,7 +536,7 @@
     flex: none;
     border-color: transparent;
     background: color-mix(in srgb, var(--accent) 14%, transparent);
-    color: var(--accent);
+    color: var(--accent-text);
     font-weight: 600;
   }
   .go:hover:not(:disabled) {
@@ -702,7 +700,7 @@
     border: 0;
     border-radius: 7px;
     background: transparent;
-    color: var(--accent);
+    color: var(--accent-text);
     font: inherit;
     font-size: 12.5px;
     font-weight: 500;
@@ -742,8 +740,18 @@
     font-weight: 600;
     font-variant-numeric: tabular-nums;
   }
+  /* a narrow row drops the plain end time but keeps an error or a refresh under way, on a line of its own */
   @container main (max-width: 760px) {
+    .row {
+      flex-wrap: wrap;
+      row-gap: 0;
+    }
     .status {
+      order: 1;
+      flex-basis: 100%;
+      padding: 0 8px 4px;
+    }
+    .status:not(.bad):not(.busy) {
       display: none;
     }
     .facts {

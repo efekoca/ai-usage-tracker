@@ -30,4 +30,12 @@ describe('how the subagents hit the cache next to the main conversation', () => 
     expect(line(data(totals(30, 70), totals(5, 95)))).toEqual({ tone: 'good', text: 'Subagents hit the cache more often than the main conversation: 95.0% and 70.0%.' })
     expect(line(data(totals(10, 90), totals(40, 60), 0))).toMatchObject({ tone: 'warn', text: expect.stringMatching(/30\.0 points less often/) })
   })
+
+  it('gives the cache write share only when the main conversation has a price too', () => {
+    i18n.lang = 'en'
+    const writing = (t: Totals, usd: number, unpriced = 0): Totals => ({ ...t, cost: { ...t.cost, cache_write: usd }, unpriced_events: unpriced })
+    const shareLine = (d: SubagentCache) => subagentFindings(d).find((f) => /of the cache write cost/.test(f.text))?.text
+    expect(shareLine(data(writing(totals(30, 70), 3), writing(totals(28, 72), 1)))).toMatch(/^25\.0%/)
+    expect(shareLine(data(writing(totals(30, 70, 4), 0, 4), writing(totals(28, 72), 1)))).toBeUndefined()
+  })
 })

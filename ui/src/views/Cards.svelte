@@ -5,7 +5,7 @@
   import { saveAs } from '../lib/dialogs'
   import { fmtDate, fmtInt, i18n, localDate, t } from '../lib/i18n.svelte'
   import { planMultiple } from '../lib/plans'
-  import { buildCalendar, buildHours, buildSummary, buildWrapped, designsFor, periodBounds, previousPeriod, weekTitle, type Card, type CardKind, type Design, type Facts } from '../lib/cards'
+  import { buildCalendar, buildHours, buildSummary, buildWrapped, designsFor, infoFor, periodBounds, previousPeriod, weekTitle, type Card, type CardKind, type Design, type Facts } from '../lib/cards'
   import { ACCENTS, drawCard, sizeOf, THEME_ACCENT, themeSwatch, type DrawOptions } from '../lib/cardCanvas'
   import Segmented from '../components/Segmented.svelte'
   import Toggle from '../components/Toggle.svelte'
@@ -16,7 +16,6 @@
   const KINDS: CardKind[] = ['day', 'week', 'month', 'year']
   const FORMATS: CardFormat[] = ['story', 'square', 'landscape', 'wallpaper']
   const THEMES: CardTheme[] = ['navy', 'light', 'sunset', 'aurora']
-  const INFO: CardInfo[] = ['cost', 'plan', 'change', 'tools', 'models', 'badges', 'arc']
   const ACCENT_NAMES = ['blue', 'violet', 'mint', 'amber', 'orange', 'pink']
   const DESIGN_ICON: Record<Design, string> = { summary: 'chart', calendar: 'daily', hours: 'clock', wrapped: 'report' }
   const DEFAULT_PREFS: CardSettings = { theme: 'navy', accent: 'theme', format: 'story', hide: [] }
@@ -43,6 +42,7 @@
   const prefs = $derived(chosen ?? app.settings?.cards ?? DEFAULT_PREFS)
   const designs = $derived(designsFor(kind))
   const active = $derived(designs.includes(design) ? design : 'summary')
+  const infos = $derived(infoFor(active, kind))
   const format = $derived<CardFormat>(active === 'wrapped' ? 'story' : prefs.format)
   /** The sizes this card can take; a year story is only a story. */
   const formats = $derived<CardFormat[]>(active === 'wrapped' ? ['story'] : FORMATS)
@@ -74,20 +74,26 @@
     }
     return latest(
       async (): Promise<Facts> => {
-        // without the earlier period the card simply leaves the change out
+        // without the earlier period, the plan list, the conversations or the days before, the card leaves that part out
         const earlier = api.earlierTotals(period, previous).catch(() => null)
         if (k === 'day') {
           const [report, day, prior, e] = await Promise.all([
             api.report(period),
             api.dayDetail(period.from),
-            api.report({ kind: 'custom', from: localDate(addDays(from, -30)), to: localDate(addDays(from, -1)) }),
+            api.report({ kind: 'custom', from: localDate(addDays(from, -30)), to: localDate(addDays(from, -1)) }).catch(() => null),
             earlier,
           ])
           return { kind: k, from, to, now: new Date(), report, day, prior, sessions: day.sessions, begun: 1, multiple: null, earlier: e, hide: [] }
         }
-        const [report, value, p, sessions, e] = await Promise.all([api.report(period), api.planValue(period), plans ?? api.plans(), k === 'year' ? null : api.sessions(period), earlier])
-        plans = p
-        const multiple = planMultiple({ plans: p, settings: app.settings, accounts: app.accounts, value, fromFirstSeen: true }, providersOf(app.settings?.enabled_sources ?? []))
+        const [report, value, p, sessions, e] = await Promise.all([
+          api.report(period),
+          api.planValue(period),
+          plans ?? api.plans().catch(() => null),
+          k === 'year' ? null : api.sessions(period).catch(() => null),
+          earlier,
+        ])
+        if (p) plans = p
+        const multiple = p ? planMultiple({ plans: p, settings: app.settings, accounts: app.accounts, value, fromFirstSeen: true }, providersOf(app.settings?.enabled_sources ?? [])) : null
         return { kind: k, from, to, now: new Date(), report, day: null, prior: null, sessions: sessions?.sessions.length ?? null, begun: value.dates.length, multiple, earlier: e, hide: [] }
       },
       (f) => {
@@ -181,9 +187,9 @@
   const fileName = (f: CardFormat, i = 0) =>
     `AI-Usage_${stem}${active === 'summary' ? '' : `_${active}`}${active === 'wrapped' ? `_${i + 1}` : f === 'story' ? '' : `_${f}`}.png`
 
-  async function png(card: Card, f: CardFormat): Promise<Uint8Array> {
+  async function png(card: Card, o: DrawOptions): Promise<Uint8Array> {
     const canvas = document.createElement('canvas')
-    drawCard(canvas, card, options(f))
+    drawCard(canvas, card, o)
     const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, 'image/png'))
     if (!blob) throw new Error('png')
     return new Uint8Array(await blob.arrayBuffer())
@@ -202,34 +208,47 @@
     }
   }
 
+  // drawn before the dialog opens, so a data refresh meanwhile does not change what is saved
   const save = () =>
     run('save', async () => {
       if (!current) return null
-      const path = await saveAs(fileName(format, slide), 'PNG', 'png')
+      const name = fileName(format, slide)
+      const bytes = await png(current, options(format))
+      const path = await saveAs(name, 'PNG', 'png')
       if (!path) return null
-      await api.saveImage(path, await png(current, format))
+      await api.saveImage(path, bytes)
       return { text: t('cards.saved'), open: true }
     })
 
   const copy = () =>
     run('copy', async () => {
       if (!current) return null
-      await api.copyImage(await png(current, format))
+      await api.copyImage(await png(current, options(format)))
       return { text: t('cards.copied') }
     })
 
   const saveAll = () =>
     run('all', async () => {
       if (!built || !current) return null
+      const one = current
+      const parts =
+        active === 'wrapped'
+          ? built.map((c, i) => ({ name: fileName('story', i), card: c, o: options('story') }))
+          : FORMATS.map((f) => ({ name: fileName(f), card: one, o: options(f) }))
       const dir = await open({ directory: true, title: t('cards.chooseFolder') })
       if (typeof dir !== 'string') return null
-      const images =
-        active === 'wrapped'
-          ? await Promise.all(built.map(async (c, i) => ({ name: fileName('story', i), bytes: await png(c, 'story') })))
-          : await Promise.all(FORMATS.map(async (f) => ({ name: fileName(f), bytes: await png(current, f) })))
+      const images = await Promise.all(parts.map(async (p) => ({ name: p.name, bytes: await png(p.card, p.o) })))
       const written = await api.saveImages(dir, images)
       return { text: t('cards.savedAll', { n: written.length }), open: true }
     })
+
+  async function openImage() {
+    try {
+      await api.openLastImage()
+    } catch (e) {
+      status = { ok: false, text: t('common.error', { e: String(e) }) }
+    }
+  }
 </script>
 
 {#if !embedded}
@@ -255,7 +274,7 @@
 <div class="studio">
   <section class="stage" aria-label={t('cards.preview')}>
     {#if failed}
-      <p class="note muted small"><Icon name="warning" size={15} />{t('common.error', { e: failed })}</p>
+      <p class="note muted small" role="alert"><Icon name="warning" size={15} />{t('common.error', { e: failed })}</p>
     {:else if built === null}
       <p class="note muted small"><Icon name="info" size={15} />{t('cards.empty')}</p>
     {:else}
@@ -345,17 +364,19 @@
       </div>
     </div>
 
-    <div class="group">
-      <span class="glabel">{t('cards.show')}</span>
-      <ul class="info">
-        {#each INFO as x (x)}
-          <li>
-            <span class="small">{t(`cards.info.${x}`)}</span>
-            <Toggle checked={!prefs.hide.includes(x)} label={t(`cards.info.${x}`)} onchange={(v) => toggleInfo(x, v)} />
-          </li>
-        {/each}
-      </ul>
-    </div>
+    {#if infos.length}
+      <div class="group">
+        <span class="glabel">{t('cards.show')}</span>
+        <ul class="info">
+          {#each infos as x (x)}
+            <li>
+              <span class="small">{t(`cards.info.${x}`)}</span>
+              <Toggle checked={!prefs.hide.includes(x)} label={t(`cards.info.${x}`)} onchange={(v) => toggleInfo(x, v)} />
+            </li>
+          {/each}
+        </ul>
+      </div>
+    {/if}
 
     <div class="actions">
       <button class="btn primary" onclick={save} disabled={!current || busy !== null}>
@@ -371,7 +392,7 @@
     {#if status}
       <p class="small state" class:bad={!status.ok} role={status.ok ? 'status' : 'alert'}>
         <Icon name={status.ok ? 'check' : 'warning'} size={14} /><span>{status.text}</span>
-        {#if status.ok && status.open}<button class="btn ghost open" onclick={() => api.openLastImage()}>{t('cards.open')}</button>{/if}
+        {#if status.ok && status.open}<button class="btn ghost open" onclick={openImage}>{t('cards.open')}</button>{/if}
       </p>
     {/if}
   </aside>
@@ -745,7 +766,7 @@
       opacity: 0.9;
     }
   }
-  @media (max-width: 920px) {
+  @container main (max-width: 860px) {
     .studio {
       grid-template-columns: 1fr;
     }

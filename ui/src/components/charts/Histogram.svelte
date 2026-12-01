@@ -1,5 +1,6 @@
 <script lang="ts">
   import { scaleLinear } from 'd3-scale'
+  import { stepIndex } from '../../lib/axis'
   import Parts from '../Parts.svelte'
 
   type Bar = { key: string; label: string; value: number; detail?: string[] }
@@ -22,6 +23,19 @@
 
   let width = $state(600)
   let hover: number | null = $state(null)
+  const hi = $derived(hover !== null && hover < bars.length ? hover : null)
+  const spoken = (b: Bar) => [`${b.label}: ${format(b.value)}`, ...(b.detail ?? [])].join(', ')
+  // the arrow keys move along the bars, and a screen reader hears each one
+  function key(e: KeyboardEvent) {
+    if (e.key === 'Escape' && hover !== null) {
+      hover = null
+      return
+    }
+    const i = stepIndex(e.key, hi ?? bars.length - 1, bars.length)
+    if (i === null) return
+    e.preventDefault()
+    hover = i
+  }
   const m = { top: 22, right: 8, left: 8 }
   const iw = $derived(Math.max(10, width - m.left - m.right))
   const band = $derived(iw / Math.max(1, bars.length))
@@ -57,19 +71,30 @@
 </script>
 
 <div class="wrap" bind:clientWidth={width}>
-  <svg {width} {height} role="img" aria-label={ariaLabel}>
+  <svg
+    {width}
+    {height}
+    role="slider"
+    tabindex="0"
+    aria-label={ariaLabel}
+    aria-valuemin={1}
+    aria-valuemax={Math.max(1, bars.length)}
+    aria-valuenow={(hi ?? Math.max(0, bars.length - 1)) + 1}
+    aria-valuetext={bars.length ? spoken(bars[hi ?? bars.length - 1]) : ''}
+    onkeydown={key}
+    onfocus={() => {
+      if (hover === null && bars.length) hover = bars.length - 1
+    }}
+    onblur={() => (hover = null)}
+  >
     <g transform="translate({m.left},{m.top})">
       <line x1="0" x2={iw} y1={ih} y2={ih} class="base" />
       {#each bars as b, i (b.key)}
         {@const cx = i * band + band / 2}
         {@const h = ih - y(b.value)}
-        <g
-          role="presentation"
-          onmouseenter={() => (hover = i)}
-          onmouseleave={() => (hover = null)}
-        >
+        <g role="presentation" onpointerenter={() => (hover = i)} onpointerleave={() => (hover = null)}>
           <rect x={i * band} y="0" width={band} height={ih + bottom} fill="transparent" />
-          <path d={bar(cx - bw / 2, y(b.value), bw, h)} fill={color} opacity={hover === null || hover === i ? 1 : 0.55} />
+          <path d={bar(cx - bw / 2, y(b.value), bw, h)} fill={color} opacity={hi === null || hi === i ? 1 : 0.55} />
           {#if b.value > 0}
             <text x={cx} y={y(b.value) - 6} text-anchor="middle" class="val">{format(b.value)}</text>
           {/if}
@@ -78,9 +103,9 @@
       {/each}
     </g>
   </svg>
-  {#if hover !== null && bars[hover]}
-    {@const b = bars[hover]}
-    <div class="tip" style="left:{Math.min(width - 180, Math.max(0, m.left + hover * band + band / 2 - 90))}px">
+  {#if hi !== null}
+    {@const b = bars[hi]}
+    <div class="tip" style="left:{Math.min(width - 180, Math.max(0, m.left + hi * band + band / 2 - 90))}px">
       <b>{b.label}</b>
       <span>{format(b.value)}</span>
       {#if b.detail}<span class="subtle"><Parts items={b.detail} /></span>{/if}
@@ -96,6 +121,9 @@
   svg {
     display: block;
     overflow: visible;
+  }
+  svg:focus-visible {
+    outline-offset: 4px;
   }
   .base {
     stroke: var(--hairline-strong);
@@ -118,9 +146,9 @@
     gap: 2px;
     padding: 8px 10px;
     border-radius: 8px;
-    background: var(--surface-raised, var(--surface));
+    background: var(--surface);
     border: 0.5px solid var(--hairline-strong);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+    box-shadow: var(--shadow-pop);
     font-size: 12px;
     pointer-events: none;
   }

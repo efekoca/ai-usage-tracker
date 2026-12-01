@@ -48,7 +48,7 @@
   <p class="subtle small lead">{t('compare.lead')}</p>
 
   {#if failed}
-    <p class="muted small">{t('common.error', { e: failed })}</p>
+    <p class="muted small" role="alert">{t('common.error', { e: failed })}</p>
   {:else if !c}
     <p class="muted small">{t('common.loading')}</p>
   {:else if c.basis_events === 0}
@@ -254,7 +254,7 @@
     color: var(--good-ink);
   }
   .delta.up :global(svg) {
-    color: var(--serious);
+    color: var(--warn-ink);
   }
   .excluded {
     margin: 10px 0 0;
@@ -283,13 +283,20 @@
       gap: 10px;
     }
   }
+  /* narrow: the two figures stay side by side in two equal columns, and their lines wrap */
   @container main (max-width: 700px) {
     .sum {
-      flex-direction: column;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
     .fig {
-      padding: 0;
-      border-left: 0;
+      padding: 0 0 0 16px;
+    }
+    .val {
+      font-size: 22px;
+    }
+    .sub {
+      white-space: normal;
     }
     li,
     .list-head {

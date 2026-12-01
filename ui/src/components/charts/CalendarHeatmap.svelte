@@ -76,14 +76,22 @@
     if (e.key in map) {
       e.preventDefault()
       hover = Math.max(0, Math.min(days.length - 1, h + map[e.key]))
-    } else if (e.key === 'Enter' && hi !== null) onselect?.(days[hi].date)
-    else if (e.key === 'Escape') hover = null
+    } else if ((e.key === 'Enter' || e.key === ' ') && hi !== null) {
+      e.preventDefault()
+      onselect?.(days[hi].date)
+    } else if (e.key === 'Escape') hover = null
+  }
+  // focus lands on the chosen day, else the last, so a screen reader names a day at once
+  function start() {
+    if (hover !== null || !days.length) return
+    const at = selected ? days.findIndex((d) => d.date === selected) : -1
+    hover = at >= 0 ? at : days.length - 1
   }
 </script>
 
 <div class="wrap">
   <div class="scroller">
-    <svg bind:this={svg} width={svgW} height={svgH} role="listbox" aria-label={ariaLabel} aria-activedescendant={hi !== null ? `${uid}-${hi}` : undefined} tabindex="0" onkeydown={key} onblur={() => (hover = null)}>
+    <svg bind:this={svg} width={svgW} height={svgH} role="listbox" aria-label={ariaLabel} aria-activedescendant={hi !== null ? `${uid}-${hi}` : undefined} tabindex="0" onkeydown={key} onfocus={start} onblur={() => (hover = null)}>
       {#each months as m (m.c)}
         <text class="axis month" x={36 + m.c * (CELL + GAP)} y="10">{m.label}</text>
       {/each}
@@ -93,7 +101,7 @@
       {#each days as d, i (d.date)}
         {@const p = pos(i)}
         {@const v = value(i)}
-        <!-- keyboard access is on the list itself (arrow keys + Enter) -->
+        <!-- keyboard access is on the list itself (arrow keys, Enter and Space) -->
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <rect
           x={36 + p.c * (CELL + GAP)}

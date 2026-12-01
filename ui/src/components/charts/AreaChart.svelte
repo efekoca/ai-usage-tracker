@@ -1,8 +1,8 @@
 <script lang="ts">
   import { area, line, curveMonotoneX } from 'd3-shape'
   import { scaleLinear } from 'd3-scale'
-  import { fmtDate } from '../../lib/i18n.svelte'
-  import { axisPicks, labelWidth } from '../../lib/axis'
+  import { fmtDate, t } from '../../lib/i18n.svelte'
+  import { axisPicks, labelWidth, stepIndex } from '../../lib/axis'
 
   type Series = { key: string; label: string; color: string }
   let {
@@ -74,8 +74,27 @@
     hover = Math.max(0, Math.min(dates.length - 1, i))
   }
 
-
-  const total = (i: number) => series.reduce((a, s) => a + (values[i]?.[s.key] ?? 0), 0)
+  const n = $derived(Math.min(dates.length, values.length))
+  const val = (i: number, k: string) => values[i]?.[k] ?? 0
+  const shown = (v: number) => (Number.isFinite(v) ? format(v) : '—')
+  // a series with no value at a point adds nothing to its sum
+  const total = (i: number) => {
+    const vs = series.map((s) => val(i, s.key)).filter(Number.isFinite)
+    return vs.length ? vs.reduce((a, v) => a + v, 0) : NaN
+  }
+  const spoken = (i: number) =>
+    [tipLabel(dates[i]), ...[...series].reverse().map((s) => `${s.label} ${shown(val(i, s.key))}`), ...(sum && series.length > 1 ? [`${t('metric.total')} ${shown(total(i))}`] : [])].join(', ')
+  // the arrow keys move along the points, and a screen reader hears each one
+  function key(e: KeyboardEvent) {
+    if (e.key === 'Escape' && hover !== null) {
+      hover = null
+      return
+    }
+    const i = stepIndex(e.key, hi ?? n - 1, n)
+    if (i === null) return
+    e.preventDefault()
+    hover = i
+  }
 </script>
 
 <div class="wrap" bind:clientWidth={width}>
@@ -86,7 +105,22 @@
       {/each}
     </div>
   {/if}
-  <svg {width} {height} role="img" aria-label={ariaLabel}>
+  <svg
+    {width}
+    {height}
+    role="slider"
+    tabindex="0"
+    aria-label={ariaLabel}
+    aria-valuemin={1}
+    aria-valuemax={Math.max(1, n)}
+    aria-valuenow={(hi ?? Math.max(0, n - 1)) + 1}
+    aria-valuetext={n ? spoken(hi ?? n - 1) : ''}
+    onkeydown={key}
+    onfocus={() => {
+      if (hover === null && n) hover = n - 1
+    }}
+    onblur={() => (hover = null)}
+  >
     <g transform="translate({m.left},{m.top})">
       {#each ticks as tk (tk)}
         <line class="grid" x1="0" x2={iw} y1={y(tk)} y2={y(tk)} />
@@ -122,10 +156,10 @@
     <div class="tip" style="left:{Math.min(Math.max(left, 90), width - 90)}px">
       <div class="tip-date">{tipLabel(dates[hi])}</div>
       {#each [...series].reverse() as s (s.key)}
-        <div class="tip-row"><i style="background:{s.color}"></i><span>{s.label}</span><b class="num">{Number.isFinite(values[hi]?.[s.key] ?? 0) ? format(values[hi]?.[s.key] ?? 0) : '—'}</b></div>
+        <div class="tip-row"><i style="background:{s.color}"></i><span>{s.label}</span><b class="num">{shown(val(hi, s.key))}</b></div>
       {/each}
       {#if sum && series.length > 1}
-        <div class="tip-row total"><span>Σ</span><b class="num">{format(total(hi))}</b></div>
+        <div class="tip-row total"><span>Σ</span><b class="num">{shown(total(hi))}</b></div>
       {/if}
     </div>
   {/if}

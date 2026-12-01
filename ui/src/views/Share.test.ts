@@ -65,4 +65,33 @@ describe('the Share page', () => {
     expect(app.shareTab).toBe('pdf')
     expect(target.textContent).toContain('PDF report')
   })
+
+  it('asks for one file at a time and says why a save dialog failed', async () => {
+    const { saveAs } = await import('../lib/dialogs')
+    let answer: (v: string | null) => void = () => {}
+    vi.mocked(saveAs).mockReturnValueOnce(new Promise((r) => (answer = r)))
+    const target = document.body.appendChild(document.createElement('div'))
+    const c = mount(Share, { target })
+    done.push(() => {
+      unmount(c)
+      target.remove()
+    })
+    await settle()
+    const save = () => [...target.querySelectorAll<HTMLButtonElement>('#share-export button')].find((b) => b.textContent?.trim() === 'Save')!
+    save().click()
+    save().click()
+    flushSync()
+    expect(saveAs).toHaveBeenCalledTimes(1)
+    expect(save().disabled).toBe(true)
+    answer(null)
+    await settle()
+    expect(save().disabled).toBe(false)
+    expect(mocks.exportData).not.toHaveBeenCalled()
+
+    vi.mocked(saveAs).mockRejectedValueOnce('dialog unavailable')
+    save().click()
+    await settle()
+    expect(target.querySelector('#share-export [role="alert"]')?.textContent).toContain('dialog unavailable')
+    expect(save().disabled).toBe(false)
+  })
 })

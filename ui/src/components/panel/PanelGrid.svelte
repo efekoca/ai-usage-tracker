@@ -169,6 +169,13 @@
     top: 1px;
     left: 1px;
   }
+  /* the badge stays small; what takes the press is 24px, the smallest comfortable target */
+  .minus::before {
+    content: '';
+    position: absolute;
+    inset: -3px;
+    border-radius: 50%;
+  }
   .cell:hover .minus,
   .cell:focus-within .minus,
   .cell.selected .minus {

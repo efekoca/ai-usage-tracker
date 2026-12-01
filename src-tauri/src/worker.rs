@@ -136,6 +136,8 @@ fn run(app: AppHandle, db_path: PathBuf, rx: std::sync::mpsc::Receiver<Msg>, tx:
 }
 
 fn scan(app: &AppHandle, store: &mut Store) {
+    // a copy of Antigravity's conversations a killed read left in the temp folder, whatever is read now
+    tracker_core::sources::antigravity::remove_stale_snapshots();
     let state = app.state::<AppState>();
     // "delete all data" waits for a running scan; one that waited for it sees onboarding undone
     let _writing = state.writers.read().unwrap_or_else(|e| e.into_inner());

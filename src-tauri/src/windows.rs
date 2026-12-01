@@ -133,8 +133,13 @@ static BUILDING_MAIN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn build_main(app: &AppHandle, view: Option<&str>) {
     let _one_at_a_time = BUILDING_MAIN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if app.get_webview_window(MAIN).is_some() {
-        return; // a concurrent request already built it
+    if let Some(w) = app.get_webview_window(MAIN) {
+        // a concurrent request already built it; this one's page is still shown
+        let _ = w.set_focus();
+        if let Some(v) = view {
+            let _ = app.emit_to(MAIN, "navigate", v);
+        }
+        return;
     }
     let (w, h, min_w, min_h) = match app.primary_monitor() {
         Ok(Some(m)) => {
@@ -308,6 +313,17 @@ static DRAG_SAVE_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 /// settings before the drag would otherwise put the old position back. Taken and cleared only under
 /// the settings lock, so a corner picked after the drag cannot be overwritten by its delayed save.
 static DRAGGED_TO: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
+
+/// A corner picked after a drag: the drag's delayed save must not put its position back. Call it
+/// under the settings lock (`update_settings`).
+pub(crate) fn pick_corner(s: &mut Settings, corner: &str) {
+    DRAGGED_TO.lock().unwrap().take();
+    s.widget.anchor = corner.to_owned();
+}
+
+pub(crate) fn drag_pending() -> bool {
+    DRAGGED_TO.lock().unwrap().is_some()
+}
 
 fn apply_pending_drag(s: &mut Settings) {
     if let Some((x, y)) = DRAGGED_TO.lock().unwrap().take() {
@@ -600,10 +616,7 @@ fn menu_change(id: &str) -> Option<SettingsChange<'_>> {
                 })
             } else {
                 let corner = other.strip_prefix("w:pos:")?;
-                Box::new(move |s| {
-                    DRAGGED_TO.lock().unwrap().take();
-                    s.widget.anchor = corner.to_owned();
-                })
+                Box::new(move |s| pick_corner(s, corner))
             }
         }
     })
@@ -1018,6 +1031,13 @@ mod tests {
         *DRAGGED_TO.lock().unwrap() = Some((40, 50));
         apply_pending_drag(&mut s);
         assert_eq!((s.widget.anchor.as_str(), s.widget.x, s.widget.y), ("", Some(40), Some(50)));
+
+        // a corner picked on the Widget page, as from the menu
+        *DRAGGED_TO.lock().unwrap() = Some((60, 70));
+        assert!(drag_pending());
+        pick_corner(&mut s, "bottom-left");
+        apply_pending_drag(&mut s);
+        assert_eq!((s.widget.anchor.as_str(), s.widget.x, drag_pending()), ("bottom-left", Some(40), false));
     }
     use super::*;
 

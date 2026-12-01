@@ -58,6 +58,18 @@
     const i = last < 1 ? 0 : Math.min(last, Math.max(0, Math.round(((px - PAD) / (W - 2 * PAD)) * last)))
     hover = { row: rowKey(l), i }
   }
+  const STEPS: Record<string, number> = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 10, PageDown: -10 }
+  function key(e: KeyboardEvent, l: StartingLoad) {
+    const last = l.starts.length - 1
+    const from = hover?.row === rowKey(l) ? hover.i : last
+    let i: number
+    if (e.key in STEPS) i = Math.min(last, Math.max(0, from + STEPS[e.key]))
+    else if (e.key === 'Home') i = 0
+    else if (e.key === 'End') i = last
+    else return
+    e.preventDefault()
+    hover = { row: rowKey(l), i }
+  }
 </script>
 
 {#if loads.length}
@@ -81,6 +93,7 @@
           {#each all ? loads : loads.slice(0, FIRST) as l (rowKey(l))}
             {@const s = line(l)}
             {@const over = hover?.row === rowKey(l) && hover.i < l.starts.length ? hover.i : -1}
+            {@const at = over >= 0 ? over : l.starts.length - 1}
             <tr>
               <th scope="row">
                 <span class="project">{name(l)}</span>
@@ -91,14 +104,26 @@
               <td class="num">{fmtCompact(l.smallest)}</td>
               <td class="num">{l.cost_usd === null ? '—' : fmtMoney(l.cost_usd)}</td>
               <td>
-                <span class="chart">
+                <!-- as in the session timeline, the arrow keys move along the line and each conversation is read out -->
+                <span
+                  class="chart"
+                  role="slider"
+                  tabindex="0"
+                  aria-label={t('context.start.courseOf', { n: l.starts.length, from: fmtCompact(l.starts[0].tokens), to: fmtCompact(l.starts[l.starts.length - 1].tokens) })}
+                  aria-valuemin={1}
+                  aria-valuemax={l.starts.length}
+                  aria-valuenow={at + 1}
+                  aria-valuetext={t('context.start.point', { at: fmtDateTime(l.starts[at].ts_ms), v: fmtCompact(l.starts[at].tokens) })}
+                  onkeydown={(e) => key(e, l)}
+                  onfocus={() => (hover = { row: rowKey(l), i: l.starts.length - 1 })}
+                  onblur={() => (hover = null)}
+                >
                   <svg
                     class="spark"
                     width={W}
                     height={H}
                     viewBox="0 0 {W} {H}"
-                    role="img"
-                    aria-label={t('context.start.courseOf', { n: l.starts.length, from: fmtCompact(l.starts[0].tokens), to: fmtCompact(l.starts[l.starts.length - 1].tokens) })}
+                    aria-hidden="true"
                     onpointermove={(e) => point(e, l)}
                     onpointerdown={(e) => point(e, l)}
                     onpointerleave={() => (hover = null)}
@@ -131,8 +156,8 @@
         </tbody>
       </table>
     </div>
-    {#if !all && loads.length > FIRST}
-      <button class="btn ghost small more" onclick={() => (all = true)}>{t('tools.showAll', { n: loads.length })}</button>
+    {#if loads.length > FIRST}
+      <button class="btn ghost small more" onclick={() => (all = !all)}>{all ? t('tools.showLess') : t('tools.showAll', { n: loads.length })}</button>
     {/if}
   </section>
 {/if}
@@ -201,6 +226,7 @@
   .chart {
     position: relative;
     display: inline-block;
+    border-radius: 4px;
   }
   .spark {
     display: block;

@@ -261,7 +261,23 @@ pub(crate) fn check(app: &AppHandle, s: &Settings, readings: &[Reading], caches:
         log::info!("cache notification");
         let refresh = [(REFRESH, refresh_label(f.tr))];
         let buttons: &[(&str, &str)] = if c.refreshable { &refresh } else { &[] };
-        send_with(app, &format!("cache-{}", c.session_id), &title, &body, buttons, |_| {});
+        let (data_dir, id) = (app.state::<crate::state::AppState>().data_dir.clone(), c.session_id.clone());
+        send_with(app, &format!("cache-{}", c.session_id), &title, &body, buttons, move |sent| {
+            // one the system did not take is told again while there is time
+            if matches!(sent, Sent::Failed) {
+                untell_cache(&data_dir, &id);
+            }
+        });
+    }
+}
+
+fn untell_cache(data_dir: &std::path::Path, session_id: &str) {
+    let mut told = CACHE_TOLD.lock().unwrap();
+    if let Some(told) = told.as_mut()
+        && told.remove(session_id).is_some()
+        && let Ok(bytes) = serde_json::to_vec(&*told)
+    {
+        let _ = std::fs::write(cache_file(data_dir), bytes);
     }
 }
 
@@ -345,16 +361,25 @@ fn route_text(r: &tracker_core::analytics::Route, names: &HashMap<String, String
         let v = shown_value(v, false);
         if tr { format!("%{v}") } else { format!("{v}%") }
     };
-    match (r.renewed, tr) {
-        (true, true) => format!("“{to}” ile devam edin: haftalık limiti sıfırlandı."),
-        (true, false) => format!("Continue with “{to}”: its week has started again."),
-        (false, true) => match r.five_hour {
+    // requests after its reading: the figures are the reading's, not today's
+    match (r.renewed, r.behind, tr) {
+        (true, _, true) => format!("“{to}” ile devam edin: haftalık limiti sıfırlandı."),
+        (true, _, false) => format!("Continue with “{to}”: its week has started again."),
+        (false, false, true) => match r.five_hour {
             Some(five) => format!("“{to}” ile devam edin: haftalık {}, 5 saatlik {} dolu.", pct(r.seven_day), pct(five)),
             None => format!("“{to}” ile devam edin: haftalık {} dolu.", pct(r.seven_day)),
         },
-        (false, false) => match r.five_hour {
+        (false, false, false) => match r.five_hour {
             Some(five) => format!("Continue with “{to}”: weekly {}, 5-hour {} used.", pct(r.seven_day), pct(five)),
             None => format!("Continue with “{to}”: weekly {} used.", pct(r.seven_day)),
+        },
+        (false, true, true) => match r.five_hour {
+            Some(five) => format!("“{to}” ile devam edin: son okumada haftalık {}, 5 saatlik {} doluydu. Sonra da kullanıldı.", pct(r.seven_day), pct(five)),
+            None => format!("“{to}” ile devam edin: son okumada haftalık {} doluydu. Sonra da kullanıldı.", pct(r.seven_day)),
+        },
+        (false, true, false) => match r.five_hour {
+            Some(five) => format!("Continue with “{to}”: weekly {}, 5-hour {} used at its last reading. It was used after that too.", pct(r.seven_day), pct(five)),
+            None => format!("Continue with “{to}”: weekly {} used at its last reading. It was used after that too.", pct(r.seven_day)),
         },
     }
 }
@@ -1235,10 +1260,14 @@ mod tests {
             seven_day: 12.4,
             renewed: false,
             observed_ms: None,
+            behind: false,
         };
         let names = HashMap::from([("b".to_owned(), "Kişisel".to_owned())]);
         assert_eq!(route_text(&r, &names, true), "“Kişisel” ile devam edin: haftalık %12, 5 saatlik %0 dolu.");
-        assert_eq!(route_text(&tracker_core::analytics::Route { renewed: true, ..r }, &HashMap::new(), false), "Continue with “b”: its week has started again.");
+        assert_eq!(route_text(&tracker_core::analytics::Route { renewed: true, ..r.clone() }, &HashMap::new(), false), "Continue with “b”: its week has started again.");
+        let behind = tracker_core::analytics::Route { behind: true, ..r };
+        assert_eq!(route_text(&behind, &names, true), "“Kişisel” ile devam edin: son okumada haftalık %12, 5 saatlik %0 doluydu. Sonra da kullanıldı.");
+        assert_eq!(route_text(&behind, &HashMap::new(), false), "Continue with “b”: weekly 12%, 5-hour 0% used at its last reading. It was used after that too.");
     }
 
     #[test]

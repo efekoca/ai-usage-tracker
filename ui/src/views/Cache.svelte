@@ -1,7 +1,8 @@
 <script lang="ts">
   import { app, navigate, toolColor } from '../lib/store.svelte'
   import { clientLabel, fmtCompact, fmtDec, fmtMoney, fmtPct, hourLabels, named, t, toolLabel } from '../lib/i18n.svelte'
-  import { refresh as hook } from '../lib/refresh.svelte'
+  import { onMount } from 'svelte'
+  import { loadRefreshInfo, refresh as hook } from '../lib/refresh.svelte'
   import type { Group, Tokens } from '../lib/api'
   import StatTile from '../components/StatTile.svelte'
   import AreaChart from '../components/charts/AreaChart.svelte'
@@ -13,8 +14,10 @@
   import EmptyState from '../components/EmptyState.svelte'
   import Explain from '../components/Explain.svelte'
 
+  onMount(loadRefreshInfo)
+
   const r = $derived(app.report)
-  const prompt = (k: Tokens) => k.input + k.cache_read + k.cache_write
+  const prompt =(k: Tokens) => k.input + k.cache_read + k.cache_write
   const hit = (k: Tokens) => (prompt(k) > 0 ? (k.cache_read / prompt(k)) * 100 : null)
   // reads ÷ writes over Claude only: OpenAI caches implicitly and logs no writes
   const reuse = (x: { cache_read_with_writes: number; cache_write_with_reads: number }) => (x.cache_write_with_reads > 0 ? x.cache_read_with_writes / x.cache_write_with_reads : null)
@@ -73,10 +76,10 @@
       <div class="part">
         <h2>{t('cache.mix')}</h2>
         <div class="mixbar" role="img" aria-label="{t('metric.cacheRead')} {fmtPct((tk.cache_read / prompt(tk)) * 100, 1)}, {t('metric.cacheWrite')} {fmtPct((tk.cache_write / prompt(tk)) * 100, 1)}, {t('cache.uncached')} {fmtPct((tk.input / prompt(tk)) * 100, 1)}">
-          <span style="flex:{tk.cache_read};background:var(--s3)"></span>
-          <span style="flex:{tk.cache_write - tk.cache_write_1h};background:var(--s4)"></span>
-          <span style="flex:{tk.cache_write_1h};background:var(--s2)"></span>
-          <span style="flex:{tk.input};background:var(--s1)"></span>
+          <!-- an empty part draws nothing, so it leaves no gap in the bar -->
+          {#each [[tk.cache_read, 'var(--s3)'], [tk.cache_write - tk.cache_write_1h, 'var(--s4)'], [tk.cache_write_1h, 'var(--s2)'], [tk.input, 'var(--s1)']].filter(([v]) => (v as number) > 0) as [v, c] (c)}
+            <span style="flex:{v};background:{c}"></span>
+          {/each}
         </div>
         <table class="legend">
           <tbody>
@@ -261,10 +264,10 @@
   }
   .table-card {
     padding: 0;
-    overflow: hidden;
   }
   .th {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 10px;
     padding: 18px 20px 10px;
@@ -275,8 +278,10 @@
   .spacer {
     flex: 1;
   }
+  /* the card no longer clips, so the scrolling table keeps its rounded bottom corners itself */
   .scroll {
     overflow-x: auto;
+    border-radius: 0 0 var(--radius) var(--radius);
   }
   table {
     width: 100%;

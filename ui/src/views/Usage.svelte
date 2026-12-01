@@ -10,6 +10,7 @@
 <div class="tabs">
   <Segmented
     tabs
+    id="usage"
     label={t('nav.usage')}
     bind:value={app.usageTab}
     options={[
@@ -20,7 +21,7 @@
   />
 </div>
 
-<div role="tabpanel">
+<div role="tabpanel" id="usage-panel" aria-labelledby="usage-tab-{app.usageTab}">
   {#if app.usageTab === 'time'}
     <Daily />
   {:else if app.usageTab === 'models'}

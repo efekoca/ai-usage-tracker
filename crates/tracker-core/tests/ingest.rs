@@ -214,6 +214,24 @@ fn a_record_dated_ahead_of_the_clock_is_read_again_until_the_clock_reaches_it() 
 }
 
 #[test]
+fn a_claude_desktop_reading_dated_ahead_of_the_clock_is_read_once_the_clock_reaches_it() {
+    let m = machine();
+    let mut store = Store::open_in_memory().unwrap();
+    run(&mut store, &m.env);
+    let ahead = (chrono::Utc::now() + chrono::Duration::days(2)).timestamp_millis();
+    let doc = format!(r#"{{"version":2,"samples":[{{"t":{ahead},"org":"o","u":{{"fh":12}}}}]}}"#);
+    fs::write(m.roaming.join("Claude").join("plan-usage-history.json"), doc).unwrap();
+    let rep = run(&mut store, &m.env);
+    assert_eq!(rep.limits_after, rep.limits_before);
+    assert!(rep.warnings.iter().any(|(_, w)| w == "future_records"), "{:?}", rep.warnings);
+    assert_eq!(run(&mut store, &m.env).files_read, 1, "the file is read again");
+    tracker_core::store::shift_clock_for_tests(3 * 86_400_000);
+    let rep = run(&mut store, &m.env);
+    tracker_core::store::shift_clock_for_tests(0);
+    assert_eq!(rep.limits_after, rep.limits_before + 1);
+}
+
+#[test]
 fn a_log_rewritten_in_place_past_its_old_end_is_read_from_the_start() {
     let m = machine();
     let mut store = Store::open_in_memory().unwrap();
@@ -1605,6 +1623,8 @@ fn a_conversation_is_found_by_its_own_transcript() {
     tx.commit().unwrap();
     assert_eq!(store.claude_transcript(id).unwrap(), Some(root.join(format!("{id}.jsonl"))));
     assert_eq!(store.claude_transcript("0199aaaa-0000-4000-8000-000000000002").unwrap(), None);
+    // the older copy is there to fall back on when the latest is gone from the disk
+    assert_eq!(store.claude_transcripts(id).unwrap(), [root.join(format!("{id}.jsonl")), std::path::Path::new("/home/u/claude-work/projects/-p-app").join(format!("{id}.jsonl"))]);
 }
 
 #[test]
