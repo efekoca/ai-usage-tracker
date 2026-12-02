@@ -62,6 +62,8 @@
   const nav = NAV
   const withToolbar: View[] = ['overview', 'usage', 'efficiency', 'sessions']
   const showToolbar = $derived(withToolbar.includes(app.view))
+  // only a page that reads the period and filter shows the figures of the ones left behind
+  const staleShown = $derived(showToolbar && app.stale)
   // Before and after compares its own date ranges, so the shared period and filter controls hide while keeping the header aligned
   const toolbarControls = $derived(!(app.view === 'efficiency' && app.efficiencyTab === 'experiments'))
 
@@ -181,18 +183,19 @@
       {#if lastTrip}
         <div class="back">
           <button onclick={goBack}><Icon name="chevron" size={12} />{backTo(lastTrip)}</button>
+          <!-- beside the link, so the title below keeps its place -->
+          {#if staleShown}<p class="stale-note" role="status">{t('common.staleScope')}</p>{/if}
+        </div>
+      {:else if staleShown}
+        <!-- over the bar's top edge, not in the page: it neither moves nor covers the cards, nor dims with them -->
+        <div class="stale-at">
+          <p class="stale-note" role="status">{t('common.staleScope')}</p>
         </div>
       {/if}
       {#if showToolbar}
         <Toolbar controls={toolbarControls} />
       {/if}
-      <!-- over the page, not in it: it neither moves the cards nor dims with them -->
-      {#if app.stale}
-        <div class="stale-at">
-          <p class="stale-note" role="status">{t('common.staleScope')}</p>
-        </div>
-      {/if}
-      <div class="page" class:titled={!showToolbar} class:stale={app.stale} bind:this={page} aria-busy={app.loading}>
+      <div class="page" class:titled={!showToolbar} class:stale={staleShown} bind:this={page} aria-busy={app.loading}>
         {#if app.error}
           <div class="banner error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: app.error })}</div>
         {/if}
@@ -430,28 +433,48 @@
     height: 0;
     z-index: 5;
   }
+  /* hung from the top edge in the bar's margin, above its title and buttons, so it covers no title, time or button */
   .stale-note {
     position: absolute;
-    top: 10px;
+    top: 0;
     left: 50%;
     transform: translateX(-50%);
+    width: max-content;
+    max-width: calc(100% - 32px);
+    box-sizing: border-box;
     margin: 0;
-    padding: 5px 12px;
+    padding: 1px 12px 2px;
     border: 0.5px solid var(--hairline-strong);
-    border-radius: 999px;
+    border-top: 0;
+    border-radius: 0 0 9px 9px;
     background: var(--surface);
     box-shadow: var(--shadow-pop);
-    font-size: 12px;
+    font-size: 11.5px;
+    line-height: 14px;
     color: var(--ink-2);
-    white-space: nowrap;
+    text-align: center;
+  }
+  /* too narrow for one line: it takes its own room above the bar instead of covering the title */
+  @container main (max-width: 359px) {
+    .stale-at {
+      display: flex;
+      justify-content: center;
+      height: auto;
+    }
+    .stale-at .stale-note {
+      position: static;
+      transform: none;
+    }
   }
   /* icon-only sidebar; names remain as tooltips and, visually hidden, for screen readers */
   @media (max-width: 1100px) {
     .shell {
       grid-template-columns: 60px minmax(0, 1fr);
     }
+    /* room for a scrollbar that takes space (Windows), so the icons never run past it */
     .sidebar {
-      padding: 14px 8px;
+      padding: 14px 3px;
+      overflow-x: hidden;
     }
     .sidebar .label {
       position: absolute;
@@ -476,7 +499,7 @@
     .section {
       height: 0;
       padding: 0;
-      margin: 10px 6px;
+      margin: 10px 11px;
       border-top: 0.5px solid var(--hairline);
     }
     ul {
@@ -494,11 +517,16 @@
       display: none;
     }
     .scan {
-      padding: 8px 4px;
+      padding: 8px 9px;
     }
+    /* on the same 38px column as the buttons above it */
     .update-pill {
+      flex: none;
       justify-content: center;
-      padding: 9px 0;
+      width: 38px;
+      height: 38px;
+      margin-inline: auto;
+      padding: 0;
     }
   }
   .banner {
@@ -506,7 +534,19 @@
   }
   /* a quiet link above the title, with no box, so nothing sticks out past the page's left edge */
   .back {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 12px;
     padding: 14px 28px 0;
+  }
+  .back .stale-note {
+    position: static;
+    transform: none;
+    border-top: 0.5px solid var(--hairline-strong);
+    border-radius: 999px;
+    padding: 1.5px 10px;
   }
   .back button {
     display: inline-flex;

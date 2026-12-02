@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
   getSettings: vi.fn(),
   scanStatus: vi.fn(),
   updateStatus: vi.fn(),
-  pendingView: vi.fn((): Promise<string | null> => Promise.resolve(null)),
+  pendingView: vi.fn((_shown?: number): Promise<string | null> => Promise.resolve(null)),
   report: vi.fn(),
   limits: vi.fn(),
   accounts: vi.fn(),
@@ -22,7 +22,7 @@ vi.mock('./api', () => ({
   },
 }))
 
-const { app, back, goBack, init, inkOn, navigate, readableShare, refresh, restartCount, saveSettings, setFilter, setPeriod } = await import('./store.svelte')
+const { app, back, goBack, hoverOn, init, inkOn, navigate, readableShare, refresh, restartCount, saveSettings, setFilter, setPeriod } = await import('./store.svelte')
 
 afterEach(() => {
   vi.useRealTimers()
@@ -78,10 +78,18 @@ describe('the app state', () => {
     app.view = 'overview'
     const started = init()
     await vi.waitFor(() => expect(mocks.pendingView).toHaveBeenCalled())
-    handlers.get('navigate')!('settings:pricing')
+    handlers.get('navigate')!({ view: 'settings:pricing', id: 2 })
     answer('limits')
     await started
     expect(app.view).toBe('settings')
+  })
+
+  it('clears a page an event brought, so a reload of the window does not open it again', async () => {
+    mocks.pendingView.mockClear()
+    handlers.get('navigate')!({ view: 'limits', id: 7 })
+    expect(app.view).toBe('limits')
+    // by its number, so a newer page asked for meanwhile stays
+    expect(mocks.pendingView.mock.calls).toEqual([[7]])
   })
 
   it('does not bring back data a refresh asked for before "Delete all data"', async () => {
@@ -316,5 +324,20 @@ describe('a new day', () => {
     expect(dark('#003e92')).toBeLessThan(70)
     // a button's label on the color itself: the near-black misses 4.5:1 on mid grey, pure black does not
     expect([inkOn('#2f6feb'), inkOn('#ffcc00'), inkOn('#777777')]).toEqual(['#ffffff', '#0b0b0b', '#000000'])
+  })
+
+  it('keeps an accent button readable under the pointer', () => {
+    const lin = (c: number) => (c / 255 <= 0.03928 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4)
+    const lum = (hex: string) => [1, 3, 5].map((i) => lin(parseInt(hex.slice(i, i + 2), 16))).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0)
+    const ratio = (a: string, b: string) => {
+      const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p)
+      return (x + 0.05) / (y + 0.05)
+    }
+    for (const c of ['#2f6feb', '#767676', '#777777', '#2270b8', '#ffcc00', '#34c759']) {
+      const ink = inkOn(c)
+      expect(ratio(ink, hoverOn(c)), c).toBeGreaterThan(ratio(ink, c))
+      expect(ratio(ink, hoverOn(c)), c).toBeGreaterThanOrEqual(4.5)
+    }
+    expect(hoverOn('#2f6feb'), 'as the CSS default mixes it').toBe('#2a64d4')
   })
 })

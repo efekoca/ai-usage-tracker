@@ -458,6 +458,23 @@ fn a_claude_ultra_account_without_a_five_hour_limit_is_weighed_on_its_week() {
     let settled = |p: Provider, account: Option<&str>, read: Option<&str>| plans.account_plan(p, (account == Some("home")).then_some("max20x"), read, Some("max5x"));
     let r = tracker_core::analytics::route_with(&views, &settled);
     assert_eq!(r.iter().map(|r| (r.to.as_str(), r.five_hour, r.to_room)).collect::<Vec<_>>(), [("home", None, 90.0)]);
+
+    // a five-hour reading left from its Max days is past; a current one (before the account is verified) still counts
+    let old = LimitView { state: LimitState::Stale, ..max("home", false, "five_hour", 40.0) };
+    let r = tracker_core::analytics::route_with(&[views.as_slice(), &[old]].concat(), &settled);
+    assert_eq!(r.iter().map(|r| (r.to.as_str(), r.five_hour, r.to_room)).collect::<Vec<_>>(), [("home", None, 90.0)], "a stale five-hour reading");
+    let ended = LimitView { state: LimitState::Reset, ..max("home", false, "five_hour", 40.0) };
+    let r = tracker_core::analytics::route_with(&[views.as_slice(), &[ended]].concat(), &settled);
+    assert_eq!(r.iter().map(|r| (r.to.as_str(), r.five_hour, r.to_room)).collect::<Vec<_>>(), [("home", None, 90.0)], "a five-hour window that ended");
+    let held = max("home", false, "five_hour", 40.0);
+    let r = tracker_core::analytics::route_with(&[views.as_slice(), &[held]].concat(), &settled);
+    assert_eq!(r.iter().map(|r| (r.to.as_str(), r.five_hour, r.to_room)).collect::<Vec<_>>(), [("home", Some(40.0), 60.0)], "a current five-hour reading");
+    // the account in use on Ultra is weighed the same way
+    let mine = |account: Option<&str>| (account == Some("work")).then_some("max20x");
+    let ultra = |p: Provider, account: Option<&str>, read: Option<&str>| plans.account_plan(p, mine(account), read, Some("max5x"));
+    let in_use = [max("work", true, "seven_day", 100.0), LimitView { state: LimitState::Stale, ..max("work", true, "five_hour", 10.0) }, max("home", false, "five_hour", 0.0), max("home", false, "seven_day", 10.0)];
+    let r = tracker_core::analytics::route_with(&in_use, &ultra);
+    assert_eq!(r.iter().map(|r| (r.to.as_str(), r.from_room)).collect::<Vec<_>>(), [("home", 0.0)], "the full Ultra week in use");
 }
 
 #[test]
@@ -569,6 +586,19 @@ fn backup_merges_back_without_duplicates() {
             .unwrap();
     }
     assert!(not_backup("damaged.db"), "a backup missing a column its version has");
+    // a backup whose tables are all there but whose usage page is damaged
+    let hurt = dir.path().join("hurt.db");
+    store.backup_to(&hurt).unwrap();
+    let (root, size): (i64, i64) = {
+        let c = tracker_core::rusqlite::Connection::open(&hurt).unwrap();
+        (c.query_row("SELECT rootpage FROM sqlite_master WHERE name = 'usage_event'", [], |r| r.get(0)).unwrap(), c.pragma_query_value(None, "page_size", |r| r.get(0)).unwrap())
+    };
+    let mut bytes = std::fs::read(&hurt).unwrap();
+    bytes[((root - 1) * size) as usize] = 0xff;
+    std::fs::write(&hurt, bytes).unwrap();
+    assert!(not_backup("hurt.db"), "a backup damaged inside its data");
+    assert_eq!(fresh.event_count().unwrap(), 9, "nothing of it was kept");
+    assert!(fresh.merge_from(&backup).is_ok(), "a sound backup is read after it");
     // the live file itself, under another spelling of its path, is refused before it is attached
     let other_spelling = dir.path().join(".").join("fresh.db");
     assert!(matches!(fresh.merge_from(&other_spelling), Err(tracker_core::rusqlite::Error::InvalidPath(_))));

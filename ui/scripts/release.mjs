@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { homedir, tmpdir } from 'node:os'
 import { gzipSync } from 'node:zlib'
 import { join, resolve } from 'node:path'
-import { releaseBase, tauri } from './release-common.mjs'
+import { archProblem, releaseBase, tauri } from './release-common.mjs'
 
 const repo = resolve(import.meta.dirname, '..', '..')
 const cargoHome = process.env.CARGO_HOME ?? join(homedir(), '.cargo')
@@ -139,9 +139,11 @@ if (mac) {
     const archive = `${conf.productName}.app.tar.gz`
     if (!existsSync(join(app, archive))) fail(`No update archive in ${app}`)
     const asset = `AI-Usage-Tracker_${version}_${arch}.app.tar.gz`
+    const keys = arch === 'universal' ? ['darwin-aarch64', 'darwin-x86_64'] : [arch === 'aarch64' ? 'darwin-aarch64' : 'darwin-x86_64']
+    const wrong = archProblem(asset, readFileSync(join(app, archive)), keys)
+    if (wrong) fail(`${archive} ${wrong}: not publishing a Mac update`)
     take(app, archive, asset)
     take(app, `${archive}.sig`, `${asset}.sig`)
-    const keys = arch === 'universal' ? ['darwin-aarch64', 'darwin-x86_64'] : [arch === 'aarch64' ? 'darwin-aarch64' : 'darwin-x86_64']
     for (const k of keys) platforms[k] = { signature: readFileSync(join(app, `${archive}.sig`), 'utf8').trim(), asset }
   }
   // the disk image and the update archive carry the app; the loose copy would show up in Launchpad

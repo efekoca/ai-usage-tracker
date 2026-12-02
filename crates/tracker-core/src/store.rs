@@ -1041,11 +1041,6 @@ impl Store {
         if !other.is_file() {
             return Err(rusqlite::Error::InvalidQuery);
         }
-        // a file that is no database at all, or a damaged one, is not a backup either
-        let not_ours = |e: rusqlite::Error| match e {
-            rusqlite::Error::SqliteFailure(f, _) if matches!(f.code, rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt) => rusqlite::Error::InvalidQuery,
-            e => e,
-        };
         self.conn.execute("ATTACH DATABASE ?1 AS other", [other.to_string_lossy()]).map_err(not_ours)?;
         let result = (|| {
             let theirs: i64 = self.conn.query_row("PRAGMA other.user_version", [], |r| r.get(0)).map_err(not_ours)?;
@@ -1240,11 +1235,7 @@ impl Store {
         self.conn.execute("DETACH DATABASE other", [])?;
         let _ = self.conn.execute("DROP TABLE IF EXISTS temp.codex_sessions", []);
         self.project_cache.get_mut().clear();
-        // a backup that lacks a table or column its version has is damaged: no SQL text to show
-        result.map_err(|e| {
-            let text = e.to_string();
-            if text.starts_with("no such column") || text.starts_with("no such table") { rusqlite::Error::InvalidQuery } else { e }
-        })
+        result.map_err(not_ours)
     }
 
     /// Works while the app is running; an existing `dest` is replaced only once the copy is complete.
@@ -1652,6 +1643,16 @@ pub fn project_name(path: &str) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or(path)
         .to_owned()
+}
+
+/// A file that is no database at all, one damaged anywhere, or one that lacks a table or column its
+/// version has is not a backup: there is no SQLite text to show for it.
+fn not_ours(e: rusqlite::Error) -> rusqlite::Error {
+    match e {
+        rusqlite::Error::SqliteFailure(f, _) if matches!(f.code, rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt) => rusqlite::Error::InvalidQuery,
+        e if e.to_string().starts_with("no such column") || e.to_string().starts_with("no such table") => rusqlite::Error::InvalidQuery,
+        e => e,
+    }
 }
 
 #[cfg(test)]

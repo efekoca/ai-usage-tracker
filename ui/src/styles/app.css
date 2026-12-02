@@ -6,6 +6,8 @@
   --font: 'Inter Variable', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
   --accent: #2f6feb;
   --accent-ink: #ffffff;
+  /* under the pointer: away from the white text, as hoverOn() does for a system color */
+  --accent-hover: color-mix(in srgb, var(--accent) 90%, #000000);
 
   --window: #f2f3f6;
   --sidebar: rgba(245, 246, 249, 0.72);
@@ -289,7 +291,7 @@ button {
   border-color: transparent;
 }
 .btn.primary:hover {
-  filter: brightness(1.06);
+  background: var(--accent-hover);
 }
 .btn.danger {
   color: var(--bad-ink);

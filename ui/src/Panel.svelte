@@ -224,7 +224,7 @@
     text-align: left;
   }
   .update:hover {
-    filter: brightness(1.06);
+    background: var(--accent-hover);
   }
   .update .dot {
     display: grid;

@@ -1289,10 +1289,15 @@ export function installMock() {
           return [...models.map((m) => m[0]), ...(ocMissing ? [] : ['deepseek-chat'])]
         case 'get_pricing':
           return { file: pricing, origin: pricingOrigin, base: priceBase, status: { last_check_ms: Date.now() - 2 * 3600e3, last_error: null }, can_update: true }
-        case 'save_pricing':
-          Object.assign(pricing, a.file)
+        case 'save_pricing': {
+          // the page sends only the edited models; the rest come from the list, as the app does
+          const file = a.file as typeof pricing
+          const edited = new Map(file.models.map((m) => [m.id, m]))
+          const listed = new Set(priceBase.map((m) => m.id))
+          Object.assign(pricing, file, { models: [...priceBase.map((m) => ({ ...(edited.get(m.id) ?? m) })), ...file.models.filter((m) => !listed.has(m.id))] })
           pricingOrigin = 'user'
           return null
+        }
         case 'reset_pricing':
           Object.assign(pricing, { models: priceBase.map((m) => ({ ...m })), user_aliases: {} })
           pricingOrigin = 'bundled'

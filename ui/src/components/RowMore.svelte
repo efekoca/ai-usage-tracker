@@ -62,7 +62,14 @@
     leaving = true
     clearTimeout(leaveTimer)
     leaveTimer = setTimeout(() => (leaving = false), 120)
-    if (refocus) button?.focus()
+    if (refocus) giveBack()
+  }
+  // the keyboard goes back to the button, or to the row's first other control once a wider table hides its column
+  function giveBack() {
+    const cell = button?.closest<HTMLElement>('td, th')
+    if (!cell || getComputedStyle(cell).display !== 'none') return button?.focus()
+    const controls = button?.closest('tr')?.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])') ?? []
+    ;[...controls].find((c) => !cell.contains(c))?.focus()
   }
   $effect(() => {
     if (!open) return
@@ -80,9 +87,15 @@
       if (e.key === 'Escape') {
         e.preventDefault()
         hide(true)
+      } else if (e.key === 'Tab' && document.getElementById(id)?.contains(document.activeElement)) {
+        // the box sits at the page's end but belongs right after its button: Tab goes on from the
+        // button, Shift+Tab back to it
+        if (e.shiftKey) e.preventDefault()
+        hide(true)
       }
     }
-    const resize = () => hide()
+    // the box closes as the window changes size; a keyboard in it is not dropped to the page's start
+    const resize = () => hide(!!document.getElementById(id)?.contains(document.activeElement))
     document.addEventListener('pointerdown', outside, true)
     document.addEventListener('scroll', away, true)
     document.addEventListener('focusin', focusAway)
