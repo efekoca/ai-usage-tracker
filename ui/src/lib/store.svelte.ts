@@ -240,12 +240,14 @@ export function applyAppearance(s: Settings, info: AppInfo | null) {
   if (s.theme === 'system') delete root.dataset.theme
   else root.dataset.theme = s.theme
   root.dataset.mica = String(!!info?.supports_mica && !root.classList.contains('widget'))
-  if (s.accent === 'system' && info?.accent_color) {
-    root.style.setProperty('--accent', info.accent_color)
-    root.style.setProperty('--accent-ink', inkOn(info.accent_color))
-    // a light system color (yellow, green) is darkened, a dark one lightened, until its text reads at 4.5:1
-    root.style.setProperty('--accent-share-light', `${readableShare(info.accent_color, '#0e1220', '#f3f4f8', 85)}%`)
-    root.style.setProperty('--accent-share-dark', `${readableShare(info.accent_color, '#ffffff', '#1e222d', 70)}%`)
+  if (s.accent === 'system' && /^#[0-9a-f]{6}$/i.test(info?.accent_color ?? '')) {
+    const color = info!.accent_color!
+    root.style.setProperty('--accent', color)
+    root.style.setProperty('--accent-ink', inkOn(color))
+    // a light system color (yellow, green) is darkened, a dark one lightened, until its text reads at
+    // 4.5:1 on the surfaces it sits on, a row under the pointer (the darkest in light, the lightest in dark) included
+    root.style.setProperty('--accent-share-light', `${readableShare(color, '#0e1220', '#e9eaee', 85)}%`)
+    root.style.setProperty('--accent-share-dark', `${readableShare(color, '#ffffff', '#2b2f3a', 70)}%`)
   } else {
     for (const v of ['--accent', '--accent-ink', '--accent-share-light', '--accent-share-dark']) root.style.removeProperty(v)
   }
@@ -271,10 +273,11 @@ const contrast = (a: number[], b: number[]) => {
   return (x + 0.05) / (y + 0.05)
 }
 
-/** Black or white text, whichever contrasts more with a hex background. */
-function inkOn(hex: string): string {
-  const L = luminance(rgb(hex))
-  return (L + 0.05) / 0.05 > 1.05 / (L + 0.05) ? '#0b0b0b' : '#ffffff'
+/** The app's near-black or white text, whichever reads better on a hex background; pure black where neither reaches 4.5:1. */
+export function inkOn(hex: string): string {
+  const bg = rgb(hex)
+  const best = ['#0b0b0b', '#ffffff'].map((c) => [c, contrast(rgb(c), bg)] as const).sort((x, y) => y[1] - x[1])[0]
+  return best[1] >= 4.5 || contrast([0, 0, 0], bg) <= best[1] ? best[0] : '#000000'
 }
 
 /** The largest share of `accent`, at most `most` %, that mixed with `ink` (as CSS color-mix in srgb) reads at 4.5:1 on `bg`. */
@@ -475,7 +478,16 @@ export async function init() {
     app.update = u
   })
   // the tray menu and panel open pages in a window that is already open
-  await on<string>('navigate', (v) => navigate(v))
+  let asked = 0
+  await on<string>('navigate', (v) => {
+    asked++
+    navigate(v)
+  })
+  // one asked for while this window was loading went out before the line above listened; a page
+  // asked for since then is newer and stays
+  const before = asked
+  const waiting = await api.pendingView().catch(() => null)
+  if (waiting && asked === before) navigate(waiting)
   app.update = await api.updateStatus().catch(() => null)
   // follow OS light/dark switches live
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => app.tick++)

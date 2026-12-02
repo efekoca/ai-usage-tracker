@@ -851,6 +851,16 @@ const ROUTE_MARGIN: f64 = 25.0;
 /// without a five-hour window (ChatGPT Pro) is weighed on its week alone. An account whose
 /// reading has requests after it goes after those without, and the route says so.
 pub fn route(views: &[LimitView]) -> Vec<Route> {
+    route_with(views, &|_, _, read| read.map(str::to_owned))
+}
+
+/// An account's plan id from (provider, account, the plan its reading names).
+pub type PlanOf<'a> = dyn Fn(Provider, Option<&str>, Option<&str>) -> Option<String> + 'a;
+
+/// [`route`] with each account's plan as the app settles it (`plan_of(provider, account, the plan its
+/// reading names)`): a reading names Claude's two larger plans both "max", and only the settings
+/// tell Max 5x from Ultra, which has no five-hour limit.
+pub fn route_with(views: &[LimitView], plan_of: &PlanOf) -> Vec<Route> {
     let plans = crate::plans::PlansFile::bundled();
     let mut out = Vec::new();
     for (provider, pool) in [(Provider::Anthropic, ""), (Provider::OpenAI, "codex")] {
@@ -874,7 +884,10 @@ pub fn route(views: &[LimitView]) -> Vec<Route> {
         // not "unread": the account's plan has no such window
         let no_five_hour = |account: Option<&str>| {
             of(account, "five_hour").is_none()
-                && of(account, "seven_day").and_then(|v| v.plan.as_deref()).and_then(|p| plans.find(provider, p)).is_some_and(|p| !p.windows.iter().any(|w| w == "five_hour"))
+                && of(account, "seven_day")
+                    .and_then(|v| plan_of(provider, account, v.plan.as_deref()))
+                    .and_then(|p| plans.find(provider, &p))
+                    .is_some_and(|p| !p.windows.iter().any(|w| w == "five_hour"))
         };
         let room = |account: Option<&str>| -> Option<Room> {
             let (five, five_behind) = match read(account, "five_hour") {

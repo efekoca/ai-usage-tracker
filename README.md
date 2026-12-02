@@ -18,7 +18,7 @@ A private app for Windows, macOS, and Linux that reads the usage logs your AI to
 - **Know where every number comes from.** Figures from your tools' logs are shown directly, while computed figures are marked **≈ Estimated** and explained behind **?** tooltips. Nothing is guessed silently.
 - **Stay ahead of your limits.** Five-hour and weekly percentages for Claude, Codex and Antigravity are read every few minutes, with a forecast of when each window fills and a notification before it does.
 
-![A short tour: Overview with limits and a 30-day trend, Limits, Limit history, Efficiency tips, Usage by day and model comparison, a session's timeline, Share summary cards, Automations, and Widget and menu bar](assets/readme/demo-en.webp)
+![A short tour: Overview with limits and a 30-day trend, Limits, Limit history, Efficiency tips, Usage by day and model comparison, a session's timeline, Share summary cards, Automations, and Indicators](assets/readme/demo-en.webp)
 
 ## Features
 
@@ -43,7 +43,7 @@ The app reads your five-hour and weekly limits through the official interfaces o
 
 - **Continue after a limit resets.** When the usage limit stops a Claude Code conversation in the middle of its work, the app can continue it once the limit resets. Turn it on from the **Automations** page. After the reset, the conversation gets one message that tells it to carry on. The conversation must stay open and the computer awake, and the continued work counts against your plan.
 - **Handoff note before the limit.** When a Claude Code or Codex conversation reaches 95% of its 5-hour or weekly limit, the app asks it once to write what it did and what comes next. Turn it on from the **Automations** page, and switch each tool on or off on the card. When the limit then stops the conversation, a notification offers **Continue in Codex** (or **Continue in Claude**), which starts the other tool on the note in the project's folder. If you continue there, the stopped conversation no longer continues by itself after the reset, so two agents never work on the same files. Notes are deleted after 14 days.
-- **Window scheduler.** Claude's 5-hour window starts with your first request. Turn on **Window scheduler** on the **Automations** page and pick a time, and the app opens the window for you then. With 06:00, the window resets at 11:00 and a second one carries you through the afternoon. The card can also suggest a time from your own working hours. Each run sends one very small request through your own Claude Code (Haiku, 1,000 to 1,500 tokens), which counts against your plan. The app must be running and the computer awake at that time. No request is sent while Claude Code uses an API key, Amazon Bedrock, Google Vertex AI or Microsoft Foundry instead of your plan.
+- **Window scheduler.** Claude's 5-hour window starts with your first request. Turn on **Window scheduler** on the **Automations** page and pick a time, and the app opens the window for you then. With 06:00, the window resets at 11:00 and a second one carries you through the afternoon. The card can also suggest a time from your own working hours. Each run sends one very small request through your own Claude Code (Haiku, 1,000 to 1,500 tokens), which counts against your plan. The app must be running and the computer awake at that time. No request is sent while Claude Code uses an API key, Amazon Bedrock, Google Vertex AI or Microsoft Foundry instead of your plan, and a scheduled run sends none while Claude is set to the API plan on the **Plans and accounts** tab of **Limits**.
 
 ### Limit history
 
@@ -99,7 +99,7 @@ The **Models and tools** tab of **Usage** also shows what subagents cost next to
 
 **Cache time left.** Claude drops a conversation's cache after 5 minutes or an hour without use. The **Cache** tab of **Efficiency** counts down each Claude Code conversation's cache under the name the conversation has in Claude Code or the Claude app, and the Overview strip, widget and menu bar show the one that runs out first. With the status-line bridge on, Claude Code's own status line can show when its conversation's cache is dropped. Continue before it runs out and the next request reads the cache cheaply instead of writing it again. Choose where the countdown appears in **Settings → Appearance**, and turn on a warning shortly before in **Settings → Notifications and thresholds**.
 
-**Cache refresh.** **Refresh** next to a conversation makes Claude Code read its cache in one short turn, which starts its time again. **Refresh automatically** on the **Automations** page does this shortly before a cache runs out, and stops once the refreshes would cost more than writing the cache again. Each refresh counts against your plan like one cache read, and your own Stop hooks, such as a notification sound, run on each one too. The first time, the app asks before it adds a hook to Claude Code's settings (see [What the app changes on your computer](#what-the-app-changes-on-your-computer)).
+**Cache refresh.** **Refresh** next to a conversation makes Claude Code read its cache in one short turn, which starts its time again. **Cache refresh** on the **Automations** page does this shortly before a cache runs out, and stops once the refreshes would cost more than writing the cache again. Each refresh counts against your plan like one cache read, and your own Stop hooks, such as a notification sound, run on each one too. The first time, the app asks before it adds a hook to Claude Code's settings (see [What the app changes on your computer](#what-the-app-changes-on-your-computer)).
 
 **Why the cache was written again.** With the status-line bridge on, the **Cache** tab of **Efficiency** adds up why Claude Code had to write a cache again, such as a changed MCP server, system prompt or model, and groups these misses by project.
 
@@ -121,9 +121,9 @@ An always-on-top mini window sits in the bottom-right corner of the screen by de
 
 ![The desktop widget showing today's tokens and cost, the conversation whose cache runs out first, five-hour rings and weekly percentages for two Claude accounts, Antigravity and two Codex accounts, and today's OpenCode usage](assets/readme/widget-en.webp)
 
-The **Widget** tab of **Widget and menu bar** (**Widget and taskbar** on Windows and Linux) changes what the widget shows, its layout, size, look, font and global shortcut (**Ctrl+Alt+Shift+W**, on macOS **⌃⌥⇧W**), with a live preview.
+The **Widget** tab of **Indicators** changes what the widget shows, its layout, size, look, font and global shortcut (**Ctrl+Alt+Shift+W**, on macOS **⌃⌥⇧W**), with a live preview.
 
-![Widget tab of Widget and menu bar with a live preview of the widget, including its Claude and Codex accounts, OpenCode usage and the cache time left, and the list of items the widget can show](assets/readme/studio-en.webp)
+![Widget tab of Indicators with a live preview of the widget, including its Claude and Codex accounts, OpenCode usage and the cache time left, and the list of items the widget can show](assets/readme/studio-en.webp)
 
 ### Limits in the menu bar and taskbar
 
@@ -131,7 +131,7 @@ The app's icon sits next to the clock on Windows, in the menu bar on macOS, and 
 
 ![The control panel open under the menu bar on a Mac: next to the clock, the usage dial and the text with Claude's and Codex's limits as bars and percentages, with a warning mark on Claude's weekly limit. Below, rings for Claude's and Codex's 5-hour and weekly limits, today's usage, OpenCode usage, the conversation whose cache runs out first with a refresh button, a forecast for Claude's 5-hour limit, and four buttons](assets/readme/panel-en.webp)
 
-The panel shows the tiles you pick: limits, forecasts, usage, live caches, the last scan and buttons. Arrange them on the **Menu bar** tab of **Widget and menu bar** (**Taskbar** on Windows and Linux) by dragging tiles from the gallery into a live preview.
+The panel shows the tiles you pick: limits, forecasts, usage, live caches, the last scan and buttons. Arrange them on the **Menu bar** tab of **Indicators** (**Taskbar** on Windows and Linux) by dragging tiles from the gallery into a live preview.
 
 ![Menu bar tab with a live preview: the icon showing the Claude logo on a square in Claude's color, and under it the control panel with Claude and Codex limit rings, today's usage, OpenCode usage, live caches, a forecast and buttons, next to the gallery of tiles with every account](assets/readme/menubar-en.webp)
 
@@ -150,7 +150,7 @@ The **Share** page brings together summary cards, PDF reports, and CSV/JSON expo
 - **PDF report.** Saves a week, a month or a year as an A4 PDF with totals, a daily chart, limits, models, projects and the most expensive sessions. The app can also save last week's summary by itself once a week, by default to the **AI Usage Tracker** folder in your Documents folder.
 - **Export data.** Opens pre-filled with your current period and filter, lets you adjust them, and states the exact scope before saving CSV or JSON.
 
-**Archive and data.** Source tools delete old logs (Claude Code after 30 days by default), but everything the app has imported stays in its archive. **Settings → Privacy and data** backs up the full SQLite archive, merges a backup back in, hides project names in bulk, and offers **Delete all my data**.
+**Archive and data.** Source tools delete old logs (Claude Code after 30 days by default), but everything the app has imported stays in its archive. **Settings → Privacy and data** backs up the full SQLite archive, merges a backup back in, hides project names in bulk, and **Delete data** removes every usage record in the archive. Your settings stay, and tool logs on disk are not touched.
 
 **Prices.** API list prices ship with the app in [`config/pricing.json`](config/pricing.json), checked against the official pages of [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing), [OpenAI](https://developers.openai.com/api/docs/pricing), [Google Gemini](https://ai.google.dev/gemini-api/docs/pricing) and [Vertex AI](https://cloud.google.com/vertex-ai/generative-ai/pricing), and for models OpenCode can use, of [DeepSeek](https://api-docs.deepseek.com/quick_start/pricing/), [Moonshot AI](https://platform.kimi.ai/docs/pricing/chat), [Z.ai](https://docs.z.ai/guides/overview/pricing), [Alibaba Cloud](https://www.alibabacloud.com/help/en/model-studio/model-pricing), [xAI](https://docs.x.ai/developers/pricing), [Mistral](https://docs.mistral.ai/inference/pricing) and [MiniMax](https://platform.minimax.io/docs/guides/pricing-paygo). Once you finish the first setup, the app downloads a newer copy of this file from GitHub at startup and every 12 hours, so new models are priced without an update. Turn this off with **Settings → Prices → Keep the price list current**. A model without a known price is never priced by guesswork. It stays out of costs until you enter a price in **Settings → Prices**.
 
@@ -260,16 +260,16 @@ The Windows uninstaller and removing the Linux package undo these changes, excep
 
 ### Live capture
 
-**Sources → Live capture** has five switches. The three limit reads are on by default. They change no files, make no model request, and use only your own sign-in. The two methods that edit Claude Code's settings are off by default.
+**Sources → Live capture** has five switches. The three limit reads are on by default. They change no files, make no model request, and use only your own sign-in. The two methods that edit Claude Code's settings are off by default and show a five-question consent panel before they turn on.
 
 ![Live capture panel with the five switches, what each one changes, and how often each limit read runs](assets/readme/capture-en.webp)
 
 | Method | What it does | What it needs |
 |---|---|---|
-| **Claude limit reads** | Reads your limits through Claude Code's own usage query, every 5 minutes while you use Claude. Use in Claude desktop, Cowork and on the web shows up too | Claude Code signed in with Pro or Max (`claude` → `/login`) |
+| **Claude limit reads** | Reads your limits through Claude Code's own usage query, every 5 minutes while you use Claude. Use in Claude desktop, Cowork and on the web shows up too | Claude Code signed in with Pro, Max or Ultra (`claude` → `/login`) |
 | **Codex limit reads** | Reads your limits through Codex's official interface, every 5 minutes or as often as you set under **How often** | Codex, signed in |
 | **Antigravity limit reads** | Reads the Gemini and Claude/GPT limits through the `/usage` command of `agy`, every 5 minutes or as often as you set | The Antigravity CLI (`agy`). The app and IDE cannot do this read |
-| **Claude Code status-line bridge** | Records limits and cache misses from Claude Code's official `statusLine` data, and can add the cache time and the conversation's cost to your status line | Claude Code with Pro or Max, in the terminal. The Claude desktop Code tab runs no status lines |
+| **Claude Code status-line bridge** | Records limits and cache misses from Claude Code's official `statusLine` data, and can add the cache time and the conversation's cost to your status line | Claude Code with Pro, Max or Ultra, in the terminal. The Claude desktop Code tab runs no status lines |
 | **Local telemetry receiver** | Takes per-request token counts and the Claude account from Claude Code's official telemetry, including helper calls the logs lack. It listens on `127.0.0.1` only, with a key made for this install, and never turns prompt logging on | Claude Code |
 
 When a tool a limit read needs is missing, its card offers **Install**, which uses the maker's own installer (`claude.ai/install`, `chatgpt.com/codex/install` or `antigravity.google/cli/install`). When the tool is signed out, the card shows how to sign in. If you already have your own telemetry setup, the app leaves it alone and tells you.
@@ -281,7 +281,7 @@ Everything runs on your computer:
 1. Your AI tools write usage logs to disk, as they already do.
 2. The app reads each log from where it left off and keeps only counts and metadata in a local SQLite archive. Records repeated by streaming, resumed or forked sessions are counted once.
 3. When the limit reads are on, your own `claude`, `codex` and `agy` CLIs supply the limit percentages.
-4. The app, widget, tray icon and PDF summary read from that archive.
+4. The app, widget, menu bar or taskbar icon and PDF summary read from that archive.
 
 ## Updates
 

@@ -84,7 +84,11 @@
     const on = !!app.settings?.cache_timer
     if (timerWas !== undefined && on !== timerWas) {
       if (on) load()
-      else [caches, dropped] = [[], []]
+      else {
+        // a read still on its way when it was switched off is dropped too
+        gen++
+        ;[caches, dropped] = [[], []]
+      }
     }
     timerWas = on
   })

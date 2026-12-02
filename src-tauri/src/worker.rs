@@ -236,7 +236,8 @@ fn watch_roots(env: &Env, s: &Settings) -> Vec<(PathBuf, bool)> {
         }
     }
     if on(SourceId::Antigravity) {
-        v.extend(discovery::antigravity_dirs(env).into_iter().map(|d| (d.join("conversations"), false)));
+        // the surface folder itself holds the summary DB that names each subagent's parent
+        v.extend(discovery::antigravity_dirs(env).into_iter().flat_map(|d| [(d.join("conversations"), false), (d, false)]));
     }
     if on(SourceId::OpenCode) {
         v.extend(discovery::opencode_dirs(env).into_iter().map(|d| (d, false)));

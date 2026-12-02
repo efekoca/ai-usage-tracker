@@ -205,6 +205,39 @@ describe('the Settings page', () => {
     expect([sent.input, sent.output]).toEqual([4, 16])
   })
 
+  it('keeps a price typed into a cell when the tab is left before the cell is', async () => {
+    const listed = { id: 'claude-y', provider: 'anthropic', aliases: [], input: 3, output: 15, cache_read: 0.3, cache_write_5m: 3.75, cache_write_1h: 6, verified_at: null, notes: null }
+    mocks.pricing.mockResolvedValue({ file: { updated_at: '2026-11-01', models: [listed], sources: {}, user_aliases: {} }, origin: 'bundled', base: [listed], status: null, can_update: false })
+    navigate('settings:pricing')
+    const t = await render()
+    const cell = (k: string) => t.querySelector<HTMLInputElement>(`input[aria-label="claude-y: ${k}"]`)!
+    // as WebKit does when a tab is clicked: no change event reaches the cell
+    cell('Input').value = '5'
+    cell('Input').dispatchEvent(new Event('input', { bubbles: true }))
+    t.querySelector<HTMLButtonElement>('[data-tab="general"]')!.click()
+    await settle()
+    t.querySelector<HTMLButtonElement>('[data-tab="pricing"]')!.click()
+    await settle()
+    expect(cell('Input').value).toBe('5')
+    expect(t.querySelector('#settings-pricing .bar-note')?.textContent).toBe('You have unsaved changes.')
+
+    // a cell marked as no price, fixed and left the same way
+    cell('Output').value = 'x'
+    cell('Output').dispatchEvent(new Event('change', { bubbles: true }))
+    flushSync()
+    cell('Output').value = '16'
+    cell('Output').dispatchEvent(new Event('input', { bubbles: true }))
+    flushSync()
+    expect(cell('Output').getAttribute('aria-invalid'), 'no longer marked once it is a price').toBeNull()
+    t.querySelector<HTMLButtonElement>('[data-tab="general"]')!.click()
+    await settle()
+    t.querySelector<HTMLButtonElement>('[data-tab="pricing"]')!.click()
+    await settle()
+    expect([cell('Output').value, cell('Output').getAttribute('aria-invalid')]).toEqual(['16', null])
+    const save = [...t.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Save prices')!
+    expect(save.disabled).toBe(false)
+  })
+
   it('opens the tab and its section from the list with Home and End', async () => {
     const t = await render()
     const general = t.querySelector<HTMLButtonElement>('[data-tab="general"]')!

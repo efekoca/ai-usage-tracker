@@ -2,6 +2,8 @@ import type { Account, AccountValue, PlanAdvice, PlanDef, PlansFile, PlanValue, 
 
 /** Whether a limit reading's plan name fits a plan, as `plans::fits` decides: Claude reports "max" for both Max plans and "team" for both Team plans, Codex "team" for Business and "edu" for Enterprise / Edu. */
 export function fits(p: Provider, id: string, read: string): boolean {
+  // Ultra is Max 20x renamed; a reading may come to name it so
+  if (p === 'anthropic' && id === 'max20x') return read === 'max' || read === 'ultra'
   if (p === 'anthropic' && id.startsWith('max')) return read === 'max'
   if (p === 'anthropic' && id.startsWith('team')) return read === 'team'
   if (p === 'openai' && id === 'business') return read === 'business' || read === 'team'

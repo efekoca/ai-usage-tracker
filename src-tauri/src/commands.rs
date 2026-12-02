@@ -279,7 +279,11 @@ pub(crate) fn routes(state: &AppState) -> Res<Vec<analytics::Route>> {
     let settings = state.settings.read().unwrap().clone();
     let providers = enabled_providers(&settings);
     let views = analytics::limits_view(&state.db(), &state.book.read().unwrap(), now_ms(), &settings.thresholds).map_err(err)?;
-    Ok(analytics::route(&views).into_iter().filter(|r| providers.contains(&r.provider)).collect())
+    let plans = tracker_core::plans::PlansFile::bundled();
+    let plan_of = |p: tracker_core::model::Provider, account: Option<&str>, read: Option<&str>| {
+        plans.account_plan(p, account.and_then(|a| settings.account_plans.get(a)).map(String::as_str), read, settings.plans.get(p.as_str()).map(String::as_str))
+    };
+    Ok(analytics::route_with(&views, &plan_of).into_iter().filter(|r| providers.contains(&r.provider)).collect())
 }
 
 #[tauri::command]
@@ -1299,7 +1303,12 @@ fn detected_plan(store: &tracker_core::store::Store, provider: Provider, plans: 
     let plan = newest.plan?;
     match provider {
         Provider::OpenAI => plans.plans(provider).iter().find(|d| tracker_core::plans::fits(provider, &d.id, &plan)).map(|p| p.id.clone()),
-        Provider::Anthropic => (plan == "pro").then_some(plan),
+        // "max" stands for Max 5x and Ultra alike; "ultra" only for Ultra
+        Provider::Anthropic => match plan.as_str() {
+            "pro" => Some(plan),
+            "ultra" => Some("max20x".into()),
+            _ => None,
+        },
         Provider::Google => None,
     }
 }

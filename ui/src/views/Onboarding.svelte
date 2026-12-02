@@ -75,7 +75,7 @@
             <p class="muted small">{t('onb.lead')}</p>
           </div>
         </div>
-        <Select label={t('settings.language')} value={app.settings?.language ?? 'system'} minWidth={145} options={[{ value: 'system', label: t('settings.language.system') }, { value: 'tr', label: 'Türkçe' }, { value: 'en', label: 'English' }]} onchange={(v) => saveSettings({ language: v as 'system' | 'tr' | 'en' })} />
+        <Select label={t('settings.language')} value={app.settings?.language ?? 'system'} minWidth={145} options={[{ value: 'system', label: t('settings.language.system') }, { value: 'tr', label: 'Türkçe' }, { value: 'en', label: 'English' }]} onchange={(v) => saveSettings({ language: v as 'system' | 'tr' | 'en' }).then(() => (saveError = ''), (e) => (saveError = String(e)))} />
       </header>
 
       {#if app.wipeLeft.length}

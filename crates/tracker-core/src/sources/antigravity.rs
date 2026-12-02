@@ -265,23 +265,45 @@ fn skip_mistyped<T>(row: rusqlite::Result<T>, out: &mut ParseOutput, what: &str)
     }
 }
 
-/// Every subagent conversation the surface's summary DB names, as (conversation, parent, agent).
-fn subagents(data_dir: &Path) -> Vec<(String, String, Option<String>)> {
+/// A subagent conversation the summary DB names: (conversation, parent, agent).
+type Subagent = (String, String, Option<String>);
+
+/// Every subagent conversation the surface's summary DB names.
+/// A conversation's own read goes on without them when the summary cannot be read.
+fn subagents(data_dir: &Path) -> Vec<Subagent> {
+    read_subagents(data_dir).ok().flatten().unwrap_or_default()
+}
+
+/// None without a summary DB or its table; an error when it could not be read this time.
+fn read_subagents(data_dir: &Path) -> Result<Option<Vec<Subagent>>, Box<dyn std::error::Error + Send + Sync>> {
     let db = data_dir.join("conversation_summaries.db");
     if !db.is_file() {
-        return Vec::new();
+        return Ok(None);
     }
-    let Ok(snap) = Snapshot::open(&db) else { return Vec::new() };
-    let Ok(mut q) = snap.conn().prepare("SELECT conversation_id, parent_conversation_id, agent_name FROM conversation_summaries") else { return Vec::new() };
+    let snap = Snapshot::open(&db)?;
+    // asked directly: a database that cannot be read is an error here, not a missing table
+    let has: bool = snap.conn().query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversation_summaries')", [], |r| r.get(0))?;
+    if !has {
+        return Ok(None);
+    }
+    let mut q = snap.conn().prepare("SELECT conversation_id, parent_conversation_id, agent_name FROM conversation_summaries")?;
     let text = |r: &rusqlite::Row, i: usize| r.get::<_, Option<String>>(i);
-    let Ok(rows) = q.query_map([], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?))) else { return Vec::new() };
-    // a row with a field of another type names nothing
-    rows.filter_map(Result::ok)
-        .filter_map(|(id, parent, agent)| {
-            let (id, parent) = (id?.trim().to_owned(), parent?.trim().to_owned());
-            (!id.is_empty() && !parent.is_empty() && parent != id).then(|| (id, parent, agent.map(|a| a.trim().to_owned()).filter(|a| !a.is_empty())))
-        })
-        .collect()
+    let rows = q.query_map([], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?)))?;
+    // a row with a field of another type names nothing; any other error ends the read
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, parent, agent) = match row {
+            Ok(r) => r,
+            Err(rusqlite::Error::InvalidColumnType(..) | rusqlite::Error::FromSqlConversionFailure(..)) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let (Some(id), Some(parent)) = (id, parent) else { continue };
+        let (id, parent) = (id.trim().to_owned(), parent.trim().to_owned());
+        if !id.is_empty() && !parent.is_empty() && parent != id {
+            out.push((id, parent, agent.map(|a| a.trim().to_owned()).filter(|a| !a.is_empty())));
+        }
+    }
+    Ok(Some(out))
 }
 
 fn has_table(conn: &Connection, name: &str) -> bool {
@@ -301,6 +323,24 @@ struct Step {
 
 pub fn parse_file(path: &Path) -> std::io::Result<ParseOutput> {
     read(path).map_err(std::io::Error::other)
+}
+
+/// The summary DB written after a subagent's own conversation: its links alone, so a parent named
+/// later reaches rows already stored without reading every conversation again.
+/// A read that fails (the database is locked or busy) is an error, so the file is read again next
+/// time rather than taken as naming no one.
+pub fn parse_summary(path: &Path) -> std::io::Result<ParseOutput> {
+    let mut out = ParseOutput::default();
+    let data_dir = path.parent().unwrap_or(Path::new(""));
+    let Some(found) = read_subagents(data_dir).map_err(std::io::Error::other)? else {
+        out.warn("antigravity_summary_unknown");
+        return Ok(out);
+    };
+    out.links = found
+        .into_iter()
+        .map(|(conversation, parent, agent)| SubagentLink { events: format!("ag:{conversation}:"), calls: format!("agt:{conversation}:"), thread: conversation, session: parent, agent })
+        .collect();
+    Ok(out)
 }
 
 fn read(path: &Path) -> Result<ParseOutput, Box<dyn std::error::Error + Send + Sync>> {

@@ -463,6 +463,8 @@ impl PriceBook {
                 } else {
                     let (rates, long_context) = (m.rates.clone(), m.long_context.clone());
                     m.later = b.later.iter().filter(|l| l.speed_multipliers.is_some()).map(|l| LaterRates { from: l.from, rates: rates.clone(), long_context: long_context.clone(), speed_multipliers: l.speed_multipliers.clone() }).collect();
+                    // the settings edit rates only: the speeds stay the list's, as it changes them
+                    m.speed_multipliers.clone_from(&b.speed_multipliers);
                 }
                 for a in b.aliases {
                     if names.insert(a.to_ascii_lowercase()) {
@@ -933,6 +935,22 @@ mod tests {
         let sent_back: PricingFile = serde_json::from_str(&serde_json::to_string(b.file()).unwrap()).unwrap();
         let sol = sent_back.models.iter().find(|m| m.id == "gpt-6.2-sol").unwrap();
         assert_eq!(sol.later[0].speed_multipliers, Some(HashMap::from([("ultrafast".into(), 6.0)])), "the settings send it back");
+    }
+
+    #[test]
+    fn an_edited_price_keeps_the_speeds_the_list_gives_now() {
+        // saved with input at $9 and Fast at 2x; the list then makes Fast 3x
+        let mut base = bundled();
+        let opus = base.models.iter_mut().find(|m| m.id == "claude-opus-5-5").unwrap();
+        opus.speed_multipliers.insert("fast".into(), 3.0);
+        let mut saved = bundled();
+        let mine = saved.models.iter_mut().find(|m| m.id == "claude-opus-5-5").unwrap();
+        mine.rates.input = 9.0;
+        mine.speed_multipliers.insert("fast".into(), 2.0);
+        let book = PriceBook::from_user_json(&serde_json::to_string(&saved).unwrap(), &base).unwrap();
+        let at = |speed| speed_cost(&book, "claude-opus-5-5", speed, 0, "2026-12-02T00:00:00Z");
+        assert!((at(None) - 9.0).abs() < 1e-9, "the edited rate stays");
+        assert!((at(Some("fast")) - 27.0).abs() < 1e-9, "the list's Fast multiplier, not the saved one");
     }
 
     #[test]

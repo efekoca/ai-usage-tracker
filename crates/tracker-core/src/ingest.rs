@@ -199,7 +199,8 @@ pub fn ingest_file(store: &mut Store, f: &DiscoveredFile) -> Result<Option<FileR
         )
         .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
-        read.records += out.events.len() + out.limits.len() + out.tool_calls.len() + out.tool_results.len() + out.sessions.len() + out.cache_misses.len();
+        // links count too: a summary that only names a parent still changes what the pages show
+        read.records += out.events.len() + out.limits.len() + out.tool_calls.len() + out.tool_results.len() + out.sessions.len() + out.cache_misses.len() + out.links.len();
         if !more {
             return Ok(Some(read));
         }
@@ -268,6 +269,7 @@ fn parse(f: &DiscoveredFile, offset: u64, state: &serde_json::Value) -> std::io:
         ParserKind::CodexRollout => codex::parse_file(&f.path, offset, state),
         ParserKind::StatuslineCapture => statusline::parse_file(&f.path, offset),
         ParserKind::AntigravityDb => antigravity::parse_file(&f.path),
+        ParserKind::AntigravitySummary => antigravity::parse_summary(&f.path),
         ParserKind::OpenCodeDb => opencode::parse_file(&f.path, state),
     }
 }

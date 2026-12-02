@@ -195,7 +195,7 @@
     if (s) {
       action('widget', 'widget', () => void api.setWidgetVisible(!s.widget.visible))
       for (const theme of ['light', 'dark', 'system'] as const) {
-        if (s.theme !== theme) action(`theme.${theme}`, 'eye', () => void saveSettings({ theme }))
+        if (s.theme !== theme) action(`theme.${theme}`, 'eye', () => void saveSettings({ theme }).catch((e) => (app.error = String(e))))
       }
     }
     if (app.update?.configured)

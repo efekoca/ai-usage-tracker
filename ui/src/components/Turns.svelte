@@ -354,6 +354,11 @@
     display: block;
     color: var(--bad-ink);
   }
+  /* in a row's details it follows the count on the same line */
+  .meta .failed {
+    display: inline;
+    margin-left: 4px;
+  }
   .cost b {
     font-weight: 600;
   }

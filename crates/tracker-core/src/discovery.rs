@@ -374,6 +374,13 @@ pub fn enumerate_files(env: &Env, extra: &ExtraPaths, enabled: &HashSet<SourceId
             }
         }
         candidates.extend(newest.into_iter().map(|(_, _, p)| (p, ParserKind::AntigravityDb, SourceId::Antigravity)));
+        // after the conversations, so links written meanwhile reach the rows read in the same pass
+        for dir in antigravity_dirs(env) {
+            let summary = dir.join("conversation_summaries.db");
+            if summary.is_file() {
+                candidates.push((summary, ParserKind::AntigravitySummary, SourceId::Antigravity));
+            }
+        }
     }
 
     if enabled.contains(&SourceId::OpenCode) {
@@ -427,7 +434,8 @@ pub fn file_identity(path: &Path) -> String {
 pub fn detect(env: &Env, extra: &ExtraPaths) -> Vec<SourceStatus> {
     let all: HashSet<SourceId> = SourceId::ALL.into_iter().collect();
     let files = enumerate_files(env, extra, &all);
-    let count = |s: SourceId| files.iter().filter(|f| f.source == s).count();
+    // Antigravity's summary DB is read beside the conversations, not counted as one
+    let count = |s: SourceId| files.iter().filter(|f| f.source == s && f.parser != ParserKind::AntigravitySummary).count();
     let existing = |v: Vec<PathBuf>| v.into_iter().filter(|p| p.exists()).collect::<Vec<_>>();
     let desktop = existing(claude_desktop_dirs(env));
 

@@ -79,6 +79,8 @@ impl PlansFile {
 /// "team" for both Team plans, Codex "team" for Business and "edu" for Enterprise / Edu.
 pub fn fits(p: Provider, id: &str, read: &str) -> bool {
     match (p, id) {
+        // Ultra is Max 20x renamed; a reading may come to name it so
+        (Provider::Anthropic, "max20x") => read == "max" || read == "ultra",
         (Provider::Anthropic, id) if id.starts_with("max") => read == "max",
         (Provider::Anthropic, id) if id.starts_with("team") => read == "team",
         (Provider::OpenAI, "business") => read == "business" || read == "team",

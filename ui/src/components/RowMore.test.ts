@@ -65,6 +65,25 @@ describe('RowMore', () => {
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: height })
   })
 
+  it('takes the focus when it has more than it shows, so the arrow keys scroll it, and Escape gives it back', async () => {
+    const proto = HTMLElement.prototype
+    const sizes = { scrollHeight: 400, clientHeight: 150 }
+    for (const [k, v] of Object.entries(sizes)) Object.defineProperty(proto, k, { configurable: true, get: () => v })
+    try {
+      const button = render(['requests', 'share'])
+      button.focus()
+      button.click()
+      flushSync()
+      await new Promise((r) => setTimeout(r, 0))
+      expect(document.activeElement).toBe(pop())
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      flushSync()
+      expect(document.activeElement).toBe(button)
+    } finally {
+      for (const k of Object.keys(sizes)) delete (proto as unknown as Record<string, unknown>)[k]
+    }
+  })
+
   it('closes with Escape and gives the keyboard back to its button', async () => {
     const button = render(['share'])
     button.click()

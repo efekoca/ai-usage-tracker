@@ -1056,11 +1056,10 @@ impl Store {
                 return Err(rusqlite::Error::InvalidQuery);
             }
             // another app's database can carry a version number in the same range
-            let ours: i64 = self.conn.query_row(
-                "SELECT count(*) FROM other.sqlite_master WHERE type = 'table' AND name IN ('project', 'usage_event', 'limit_snapshot')",
-                [],
-                |r| r.get(0),
-            )?;
+            let ours: i64 = self
+                .conn
+                .query_row("SELECT count(*) FROM other.sqlite_master WHERE type = 'table' AND name IN ('project', 'usage_event', 'limit_snapshot')", [], |r| r.get(0))
+                .map_err(not_ours)?;
             if ours < 3 {
                 return Err(rusqlite::Error::InvalidQuery);
             }
@@ -1241,7 +1240,11 @@ impl Store {
         self.conn.execute("DETACH DATABASE other", [])?;
         let _ = self.conn.execute("DROP TABLE IF EXISTS temp.codex_sessions", []);
         self.project_cache.get_mut().clear();
-        result
+        // a backup that lacks a table or column its version has is damaged: no SQL text to show
+        result.map_err(|e| {
+            let text = e.to_string();
+            if text.starts_with("no such column") || text.starts_with("no such table") { rusqlite::Error::InvalidQuery } else { e }
+        })
     }
 
     /// Works while the app is running; an existing `dest` is replaced only once the copy is complete.
