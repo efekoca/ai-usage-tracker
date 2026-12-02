@@ -243,7 +243,7 @@ fn reads_the_app_ide_and_cli_with_exact_tokens() {
     let mut store = Store::open_in_memory().unwrap();
     let rep = run_ag(&mut store, &g.env);
     assert_eq!(rep.errors, vec![]);
-    assert_eq!(rep.files_seen, 4);
+    assert_eq!(rep.files_seen, 5, "four conversations and the CLI's summary");
     let r = rows(&store);
     assert_eq!(r.len(), 5, "{r:#?}");
     let ms = |secs: u64| (secs * 1000 + 250) as i64;
@@ -403,7 +403,7 @@ fn backups_and_copies_of_a_conversation_are_not_read_again() {
     // a copy no newer than the conversation it was made from
     written_at(&copy, std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400));
     let env = Env { antigravity_data_dir: Some(copy.to_string_lossy().into_owned()), ..g.env.clone() };
-    let files = enumerate_files(&env, &ExtraPaths::default(), &antigravity_only());
+    let files = conversations(enumerate_files(&env, &ExtraPaths::default(), &antigravity_only()));
     assert_eq!(files.len(), 4);
     assert!(files.iter().all(|f| !f.path.starts_with(g.gemini.join("antigravity-backup")) && !f.path.starts_with(&copy)));
     let mut store = Store::open_in_memory().unwrap();
@@ -495,7 +495,7 @@ fn a_conversation_that_goes_on_in_another_copy_is_read_there() {
     copy_dir(&g.gemini.join("antigravity-ide"), &moved);
     written_at(&g.gemini.join("antigravity-ide"), std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400));
     let env = Env { antigravity_data_dir: Some(moved.to_string_lossy().into_owned()), ..g.env.clone() };
-    let files = enumerate_files(&env, &ExtraPaths::default(), &antigravity_only());
+    let files = conversations(enumerate_files(&env, &ExtraPaths::default(), &antigravity_only()));
     assert_eq!(files.len(), 4, "each conversation once");
     assert!(files.iter().any(|f| f.path.starts_with(&moved)), "the copy written last is read");
     assert!(files.iter().all(|f| !f.path.starts_with(g.gemini.join("antigravity-ide"))));
@@ -567,6 +567,44 @@ fn the_archive_refuses_an_implausible_count_from_any_source() {
 }
 
 #[test]
+fn a_summary_that_changes_alone_still_joins_the_subagent_to_its_parent() {
+    let g = gemini();
+    let summaries = Connection::open(g.gemini.join("antigravity-cli").join("conversation_summaries.db")).unwrap();
+    summaries.execute("DELETE FROM conversation_summaries WHERE conversation_id = ?1", [SUB_ID]).unwrap();
+    let mut store = Store::open_in_memory().unwrap();
+    run_ag(&mut store, &g.env);
+    let sub = |store: &Store| rows(store).into_iter().find(|e| e.key == format!("ag:{SUB_ID}:0")).unwrap();
+    assert_eq!(sub(&store).thread, None);
+
+    // no conversation is written again: only the summary names the parent
+    summaries.execute("INSERT INTO conversation_summaries VALUES (?1, ?2, 'research')", [SUB_ID, CLI_ID]).unwrap();
+    run_ag(&mut store, &g.env);
+    let e = sub(&store);
+    assert_eq!((e.session.as_str(), e.agent.as_deref(), e.thread.as_deref()), (CLI_ID, Some("research"), Some(SUB_ID)));
+    drop(g.conns);
+}
+
+#[test]
+fn a_summary_that_cannot_be_read_is_tried_again_not_taken_as_naming_no_one() {
+    let g = gemini();
+    let path = g.gemini.join("antigravity-cli").join("conversation_summaries.db");
+    let good = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"not a database yet, as when the app reads it mid-write: some bytes long enough for a header").unwrap();
+    let mut store = Store::open_in_memory().unwrap();
+    let rep = run_ag(&mut store, &g.env);
+    assert_eq!(rep.errors.len(), 1, "the summary's read failed: {:?}", rep.errors);
+    let sub = |store: &Store| rows(store).into_iter().find(|e| e.key == format!("ag:{SUB_ID}:0")).unwrap();
+    assert_eq!(sub(&store).thread, None);
+
+    // the same file read fine on the next pass links the subagent
+    std::fs::write(&path, good).unwrap();
+    let rep = run_ag(&mut store, &g.env);
+    assert_eq!(rep.errors, vec![]);
+    assert_eq!(sub(&store).thread.as_deref(), Some(SUB_ID));
+    drop(g.conns);
+}
+
+#[test]
 fn a_subagent_summarised_after_its_last_read_joins_the_conversation_that_started_it() {
     let g = gemini();
     let summaries = Connection::open(g.gemini.join("antigravity-cli").join("conversation_summaries.db")).unwrap();
@@ -593,4 +631,9 @@ fn a_subagent_summarised_after_its_last_read_joins_the_conversation_that_started
     let sessions = tracker_core::insights::sessions(&store, &PriceBook::default_book(), all, &Default::default()).unwrap();
     assert!(sessions.sessions.iter().all(|s| s.session_id != SUB_ID), "no longer a session of its own");
     drop(g.conns);
+}
+
+/// The conversation databases among the files found, without the summary read beside them.
+fn conversations(files: Vec<tracker_core::discovery::DiscoveredFile>) -> Vec<tracker_core::discovery::DiscoveredFile> {
+    files.into_iter().filter(|f| f.parser == tracker_core::sources::ParserKind::AntigravityDb).collect()
 }

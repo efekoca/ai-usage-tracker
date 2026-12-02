@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   getSettings: vi.fn(),
   scanStatus: vi.fn(),
   updateStatus: vi.fn(),
+  pendingView: vi.fn((): Promise<string | null> => Promise.resolve(null)),
   report: vi.fn(),
   limits: vi.fn(),
   accounts: vi.fn(),
@@ -21,7 +22,7 @@ vi.mock('./api', () => ({
   },
 }))
 
-const { app, back, goBack, init, navigate, readableShare, refresh, restartCount, saveSettings, setFilter, setPeriod } = await import('./store.svelte')
+const { app, back, goBack, init, inkOn, navigate, readableShare, refresh, restartCount, saveSettings, setFilter, setPeriod } = await import('./store.svelte')
 
 afterEach(() => {
   vi.useRealTimers()
@@ -52,6 +53,35 @@ describe('the app state', () => {
     expect(app.limits).toEqual([])
     expect(app.accounts).toEqual([])
     expect(app.openSession).toBeNull()
+  })
+
+  it('opens a page asked for while the window was still loading', async () => {
+    const settings = { onboarded: false, theme: 'system', accent: 'blue', language: 'en', currency: 'USD', fx_rate: 1 } as unknown as Settings
+    mocks.appInfo.mockResolvedValue({ supports_mica: false, accent_color: null })
+    mocks.getSettings.mockResolvedValue(settings)
+    mocks.scanStatus.mockResolvedValue({ running: false })
+    mocks.updateStatus.mockResolvedValue(null)
+    mocks.pendingView.mockResolvedValueOnce('limits')
+    app.view = 'overview'
+    await init()
+    expect(app.view).toBe('limits')
+  })
+
+  it('keeps a page asked for while the waiting one was still on its way', async () => {
+    const settings = { onboarded: false, theme: 'system', accent: 'blue', language: 'en', currency: 'USD', fx_rate: 1 } as unknown as Settings
+    mocks.appInfo.mockResolvedValue({ supports_mica: false, accent_color: null })
+    mocks.getSettings.mockResolvedValue(settings)
+    mocks.scanStatus.mockResolvedValue({ running: false })
+    mocks.updateStatus.mockResolvedValue(null)
+    let answer: (v: string | null) => void = () => {}
+    mocks.pendingView.mockReturnValueOnce(new Promise<string | null>((r) => (answer = r)))
+    app.view = 'overview'
+    const started = init()
+    await vi.waitFor(() => expect(mocks.pendingView).toHaveBeenCalled())
+    handlers.get('navigate')!('settings:pricing')
+    answer('limits')
+    await started
+    expect(app.view).toBe('settings')
   })
 
   it('does not bring back data a refresh asked for before "Delete all data"', async () => {
@@ -278,11 +308,13 @@ describe('a new day', () => {
   })
 
   it('keeps a system accent readable as text in both themes', () => {
-    const light = (c: string) => readableShare(c, '#0e1220', '#f3f4f8', 85)
-    const dark = (c: string) => readableShare(c, '#ffffff', '#1e222d', 70)
+    const light = (c: string) => readableShare(c, '#0e1220', '#e9eaee', 85)
+    const dark = (c: string) => readableShare(c, '#ffffff', '#2b2f3a', 70)
     expect([light('#2f6feb'), dark('#2f6feb')], 'the default blue is left as it is').toEqual([85, 70])
     // macOS yellow and Windows' dark blue
     expect(light('#ffc600')).toBeLessThan(85)
     expect(dark('#003e92')).toBeLessThan(70)
+    // a button's label on the color itself: the near-black misses 4.5:1 on mid grey, pure black does not
+    expect([inkOn('#2f6feb'), inkOn('#ffcc00'), inkOn('#777777')]).toEqual(['#ffffff', '#0b0b0b', '#000000'])
   })
 })

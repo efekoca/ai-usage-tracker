@@ -11,6 +11,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tracker_core::capture::claude_usage;
 use tracker_core::discovery::{Env, SourceId};
+use tracker_core::accounts::Account;
 use tracker_core::model::{LimitSnapshot, Provider};
 
 const LOG_KEY: &str = "window_opener_runs";
@@ -160,6 +161,24 @@ fn open_until(limits: &[(LimitSnapshot, Option<String>)], target: Option<&str>, 
     five.iter().filter(|(_, o)| counts(o.as_deref())).filter_map(|(l, _)| l.resets_at_ms()).filter(|&r| r > now).max()
 }
 
+/// Whether the request would go to Claude on a plan rather than at API rates. The account it goes
+/// to decides first: a plan chosen for it, then the provider's plan (none chosen anywhere counts as
+/// a plan), then the plan its newest reading names while Claude has several accounts, as the
+/// Limits page lists them (`onSubscription`). While that account is not known, only the
+/// provider's plan counts: another account's plan says nothing of it.
+fn on_plan(s: &Settings, account: Option<&str>, accounts: &[Account]) -> bool {
+    let api = |p: &str| p == "api";
+    let provider = s.plans.get("anthropic").map(String::as_str);
+    let Some(a) = account else { return !provider.is_some_and(api) };
+    if let Some(own) = s.account_plans.get(a) {
+        return !api(own);
+    }
+    if !provider.is_some_and(api) {
+        return true;
+    }
+    accounts.iter().any(|x| x.provider == Provider::Anthropic && x.id.as_deref() == Some(a) && x.read_plan.as_deref().is_some_and(|p| !p.is_empty() && !api(p)))
+}
+
 /// Sends the request, unless a scheduled run finds a window already open: then there is nothing to open.
 /// None when the run was called off before the request went out: "Delete all data" came, or a
 /// scheduled run's opener, source or setup is no longer on.
@@ -178,7 +197,14 @@ fn run(app: &AppHandle, day: Option<String>, earlier: &[Run], wipes: u64) -> Opt
     if sign_in == CliSignIn::OwnKey {
         return Some(Run { error: Some("claude_own_key".into()), ..base });
     }
-    let open = || open_until(&state.db().latest_owned_limits().unwrap_or_default(), account.as_deref(), at_ms).or_else(|| opened_until(earlier, account.as_deref(), at_ms));
+    let limits = state.db().latest_owned_limits().unwrap_or_default();
+    // one account per provider lists none, as on the Limits page
+    let accounts = if day.is_some() { tracker_core::accounts::accounts(&state.db()).unwrap_or_default() } else { Vec::new() };
+    // a scheduled run sends nothing while Claude is set to API rates here; "Open now" is asked for
+    if day.is_some() && !on_plan(&s, account.as_deref(), &accounts) {
+        return Some(Run { error: Some("claude_api_plan".into()), ..base });
+    }
+    let open = || open_until(&limits, account.as_deref(), at_ms).or_else(|| opened_until(earlier, account.as_deref(), at_ms));
     if day.is_some()
         && let Some(resets) = open()
     {
@@ -191,7 +217,11 @@ fn run(app: &AppHandle, day: Option<String>, earlier: &[Run], wipes: u64) -> Opt
     }
     let config = claude_usage::config_dir(&Env::from_system(), &s.extra_paths);
     // asked again right before the request goes out: the settings may have changed meanwhile
-    let go = || state.capture.wipes.load(std::sync::atomic::Ordering::SeqCst) == wipes && (day.is_none() || may_run(&state.settings.read().unwrap()));
+    // a plan changed to API meanwhile also stops a scheduled run here
+    let go = || {
+        let now = state.settings.read().unwrap();
+        state.capture.wipes.load(std::sync::atomic::Ordering::SeqCst) == wipes && (day.is_none() || (may_run(&now) && on_plan(&now, account.as_deref(), &accounts)))
+    };
     match claude_usage::open_window(&bin, &work, config.as_deref(), TIMEOUT, &go) {
         Ok(o) => Some(Run { outcome: "sent".into(), resets_ms: o.resets_at.map(|r| r * 1000), tokens: Some(o.tokens), ..base }),
         Err(claude_usage::UsageError::Stopped) => None,
@@ -325,6 +355,26 @@ mod tests {
 
     fn ran(day: &str) -> Run {
         Run { at_ms: 0, day: Some(day.into()), outcome: "sent".into(), resets_ms: None, tokens: None, error: None, account: None }
+    }
+
+    #[test]
+    fn a_scheduled_run_follows_the_plan_of_the_account_it_goes_to() {
+        // listed only while Claude has several accounts, as the Limits page shows them
+        let listed = |id: &str, plan: Option<&str>| Account { provider: Provider::Anthropic, id: Some(id.into()), first_ms: 0, last_ms: 0, requests: 0, active: false, read_plan: plan.map(str::to_owned) };
+        let mut s = Settings::default();
+        assert!(on_plan(&s, Some("a1"), &[]), "no plan chosen counts as a plan");
+        assert!(on_plan(&s, None, &[]));
+        s.account_plans.insert("a1".into(), "api".into());
+        assert!(!on_plan(&s, Some("a1"), &[listed("a1", Some("max"))]), "its own API choice wins over the provider's plan and a reading");
+        s.account_plans.clear();
+        s.plans.insert("anthropic".into(), "api".into());
+        assert!(!on_plan(&s, Some("a1"), &[]), "one account: the provider's API choice, whatever it read before");
+        assert!(on_plan(&s, Some("a1"), &[listed("a1", Some("max")), listed("a2", None)]), "one of several, its reading names a plan");
+        assert!(!on_plan(&s, Some("a1"), &[listed("a1", Some("api")), listed("a2", None)]), "a reading that says API is no plan");
+        assert!(!on_plan(&s, Some("a1"), &[listed("a1", None), listed("a2", Some("max"))]), "another account's reading says nothing of it");
+        assert!(!on_plan(&s, None, &[listed("a2", Some("max"))]), "nor while the account is not known");
+        s.account_plans.insert("a1".into(), "max5x".into());
+        assert!(on_plan(&s, Some("a1"), &[]), "a plan of its own");
     }
 
     #[test]

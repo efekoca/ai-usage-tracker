@@ -102,7 +102,7 @@
             <b>{t('settings.cacheTimer.auto')}</b>
             <div class="subtle small">{t('settings.cacheTimer.auto.help')}</div>
           </div>
-          <Toggle small checked={s.cache_auto} label={t('settings.cacheTimer.auto')} onchange={(v) => saveSettings({ cache_auto: v })} />
+          <Toggle small checked={s.cache_auto} label={t('settings.cacheTimer.auto')} onchange={(v) => saveSettings({ cache_auto: v }).then(() => (error = ''), (e) => (error = String(e)))} />
         </div>
         {#if s.cache_auto}
           <div class="row option">
@@ -111,7 +111,7 @@
               label={t('settings.cacheTimer.lead')}
               value={String(s.cache_lead)}
               options={['1', '2', '5'].map((n) => ({ value: n, label: t('settings.cacheTimer.lead.n', { n }) }))}
-              onchange={(v) => saveSettings({ cache_lead: Number(v) as 1 | 2 | 5 })}
+              onchange={(v) => saveSettings({ cache_lead: Number(v) as 1 | 2 | 5 }).then(() => (error = ''), (e) => (error = String(e)))}
             />
           </div>
         {/if}

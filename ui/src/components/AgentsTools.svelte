@@ -79,7 +79,7 @@
       {/if}
       {#if agentRows.length}
         <div class="scroll">
-          <table class="agent-table">
+          <table class="agent-table" class:has-tool={agentPick === 'all' && tools.length > 1}>
             <thead>
               <tr>
                 <th scope="col">{t('agents.col.agent')}</th>
@@ -115,6 +115,7 @@
                   <td class="row-more">
                     <RowMore
                       title={agentLabel(a.agent)}
+                      sub={agentPick === 'all' && tools.length > 1 ? toolLabel(a.tool) : ''}
                       items={[
                         { col: 'tool', label: t('common.tool'), value: toolLabel(a.tool) },
                         { col: 'requests', label: t('agents.col.requests'), value: fmtInt(a.totals.events) },
@@ -369,8 +370,13 @@
     padding-left: 0;
     padding-right: 14px;
   }
-  /* from where the tool column goes */
+  /* from where the tool column goes, or the request count when there is no tool column */
   @container main (max-width: 830px) {
+    .table-card .agent-table.has-tool .row-more {
+      display: table-cell;
+    }
+  }
+  @container main (max-width: 820px) {
     .table-card .agent-table .row-more {
       display: table-cell;
     }
@@ -382,7 +388,12 @@
   }
   /* while the details button is hidden, the column before it is the last one and keeps the card's inset */
   @container main not (max-width: 830px) {
-    .table-card .agent-table :is(th, td):has(+ .row-more) {
+    .table-card .agent-table.has-tool :is(th, td):has(+ .row-more) {
+      padding-right: 20px;
+    }
+  }
+  @container main not (max-width: 820px) {
+    .table-card .agent-table:not(.has-tool) :is(th, td):has(+ .row-more) {
       padding-right: 20px;
     }
   }

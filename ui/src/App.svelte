@@ -186,6 +186,12 @@
       {#if showToolbar}
         <Toolbar controls={toolbarControls} />
       {/if}
+      <!-- over the page, not in it: it neither moves the cards nor dims with them -->
+      {#if app.stale}
+        <div class="stale-at">
+          <p class="stale-note" role="status">{t('common.staleScope')}</p>
+        </div>
+      {/if}
       <div class="page" class:titled={!showToolbar} class:stale={app.stale} bind:this={page} aria-busy={app.loading}>
         {#if app.error}
           <div class="banner error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: app.error })}</div>
@@ -373,7 +379,7 @@
     background: color-mix(in srgb, var(--accent) 17%, transparent);
   }
   .update-pill :global(svg) {
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .update-pill .label {
     display: flex;
@@ -414,10 +420,30 @@
     padding: 6px 28px var(--page-end);
     transition: opacity 150ms ease;
   }
-  /* the figures of the period or filter left behind, for the moment until the new ones come; a quick answer never dims */
+  /* the figures of the period or filter left behind, for the moment until the new ones come: dimmed from the first frame and named above */
   .page.stale {
     opacity: 0.45;
-    transition-delay: 80ms;
+    transition-duration: 90ms;
+  }
+  .stale-at {
+    position: relative;
+    height: 0;
+    z-index: 5;
+  }
+  .stale-note {
+    position: absolute;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    margin: 0;
+    padding: 5px 12px;
+    border: 0.5px solid var(--hairline-strong);
+    border-radius: 999px;
+    background: var(--surface);
+    box-shadow: var(--shadow-pop);
+    font-size: 12px;
+    color: var(--ink-2);
+    white-space: nowrap;
   }
   /* icon-only sidebar; names remain as tooltips and, visually hidden, for screen readers */
   @media (max-width: 1100px) {

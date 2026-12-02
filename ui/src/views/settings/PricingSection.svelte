@@ -22,7 +22,7 @@
 </script>
 
 <script lang="ts">
-  import { onMount, tick } from 'svelte'
+  import { onDestroy, onMount, tick } from 'svelte'
   import { ask } from '@tauri-apps/plugin-dialog'
   import { app, refresh, restartCount, saveSettings } from '../../lib/store.svelte'
   import { api, type ModelPrice } from '../../lib/api'
@@ -48,6 +48,12 @@
   const checkingPrices = $derived(draft.checking)
   /** The cell being typed in when its text is not its price yet, so Save works before the cell is left. */
   let typed = $state<string | null>(null)
+  /**
+   * The cell being typed in and its text, kept outside the reactive state: a component that is
+   * going reads its own state as it was when it was set up, so leaving the tab could not see them.
+   */
+  let typedKey: string | null = null
+  let typedText = ''
   const bad = $derived(draft.bad)
   /** A rate cell's text that is not a price; only the cache rates may be left empty. */
   const notPrice = (key: string, raw: string) => priceRate(raw) === null && (raw.trim() !== '' || /:(input|output)$/.test(key))
@@ -230,8 +236,20 @@
     focusOn(offHead)
   }
   /** A cell's typed text: a price goes into the list, anything else stays in the cell, marked, until it is fixed. */
+  /** Text typed into a cell that never got its change event (a click that took no focus, a tab left at once) goes into the list as if it had. */
+  function settle() {
+    const into = (key: string, raw: string) => {
+      const at = key.lastIndexOf(':')
+      const m = draft.pricing?.models.find((x) => x.id === key.slice(0, at))
+      if (m) commit(m, key.slice(at + 1) as (typeof RATE_KEYS)[number], raw)
+    }
+    if (typedKey !== null) into(typedKey, typedText)
+    for (const key of Object.keys(draft.bad)) if (!notPrice(key, draft.bad[key])) into(key, draft.bad[key])
+  }
+  // leaving the tab keeps what was typed, as leaving the cell would
+  onDestroy(settle)
   function commit(m: ModelPrice, k: (typeof RATE_KEYS)[number], raw: string) {
-    typed = null
+    typed = typedKey = null
     const v = num(raw)
     if (v === null && (raw.trim() !== '' || k === 'input' || k === 'output')) {
       draft.bad[`${m.id}:${k}`] = raw
@@ -261,6 +279,7 @@
     // the cell still being typed in goes into the list first: a click does not always take its focus
     const cell = document.activeElement
     if (cell instanceof HTMLInputElement && cell.classList.contains('cell')) cell.blur()
+    settle()
     // a cell left with text that is not a price is fixed first; its line says so
     if (!pricing || draft.saving || hasBad) return
     draft.saving = true
@@ -355,7 +374,7 @@
         </div>
         <span class="sync-acts">
           <button type="button" class="txt" onclick={checkPrices} disabled={checkingPrices}>{checkingPrices ? t('settings.pricing.checking') : t('settings.pricing.checkNow')}</button>
-          <Toggle checked={s.price_updates} label={t('settings.pricing.follow')} onchange={(v) => saveSettings({ price_updates: v })} />
+          <Toggle checked={s.price_updates} label={t('settings.pricing.follow')} onchange={(v) => guard(() => saveSettings({ price_updates: v }))} />
         </span>
       </div>
     {:else}
@@ -414,18 +433,19 @@
                     class:edited={cellChanged(m, k)}
                     inputmode="decimal"
                     aria-label="{m.id}: {priceLabel[k]}"
-                    aria-invalid={key in bad || undefined}
-                    aria-describedby={key in bad ? `price-cell-error-${i}-${k}` : undefined}
+                    aria-invalid={badKeys.includes(key) || undefined}
+                    aria-describedby={badKeys.includes(key) ? `price-cell-error-${i}-${k}` : undefined}
                     value={bad[key] ?? fmtInput(m[k])}
                     oninput={(e) => {
                       const raw = e.currentTarget.value
                       // a marked cell keeps its text in the draft, so fixing it is seen before the cell is left
                       if (key in bad) draft.bad[key] = raw
                       typed = key in bad || raw !== fmtInput(m[k]) ? key : null
+                      ;[typedKey, typedText] = [typed, raw]
                     }}
                     onchange={(e) => commit(m, k, e.currentTarget.value)}
                   />
-                  {#if key in bad}<span class="sr-only" id="price-cell-error-{i}-{k}">{cellError(key)}</span>{/if}
+                  {#if badKeys.includes(key)}<span class="sr-only" id="price-cell-error-{i}-{k}">{cellError(key)}</span>{/if}
                 </td>
               {/each}
               <td class="act">
@@ -512,7 +532,7 @@
     {#if s.dismissed_unpriced?.length}
       <p class="note dismissed">
         <span>{t('settings.pricing.dismissed', { models: s.dismissed_unpriced.join(', ') })}</span>
-        <button type="button" class="txt" onclick={() => saveSettings({ dismissed_unpriced: [] })}>{t('settings.pricing.dismissedShow')}</button>
+        <button type="button" class="txt" onclick={() => guard(() => saveSettings({ dismissed_unpriced: [] }))}>{t('settings.pricing.dismissedShow')}</button>
       </p>
     {/if}
 

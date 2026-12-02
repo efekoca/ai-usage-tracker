@@ -105,7 +105,7 @@ pub fn show_main_at(app: &AppHandle, view: Option<&str>) {
         let _ = w.show();
         let _ = w.set_focus();
         if let Some(v) = view {
-            let _ = app.emit_to(MAIN, "navigate", v);
+            send_view(app, v);
         }
         return;
     }
@@ -131,16 +131,44 @@ pub(crate) fn app_page(url: &tauri::Url) -> bool {
 /// Two requests at once would both find no window and build one each.
 static BUILDING_MAIN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// A page asked for while the main window was still loading: the event naming it can come before
+/// the page listens, so the page also asks for it here once it does.
+static PENDING_VIEW: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
+
+/// The page waiting for a window that was still loading, if it is recent.
+fn take_pending_view() -> Option<String> {
+    let mut slot = PENDING_VIEW.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    slot.take().filter(|(_, at)| at.elapsed() < std::time::Duration::from_secs(30)).map(|(v, _)| v)
+}
+
+/// Tells the main window to show `view`, and keeps it for a window that does not listen yet: one
+/// just built may still be loading, whichever way it was found.
+fn send_view(app: &AppHandle, view: &str) {
+    *PENDING_VIEW.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((view.to_owned(), std::time::Instant::now()));
+    let _ = app.emit_to(MAIN, "navigate", view);
+}
+
+/// Asked by the main window once it listens for pages.
+#[tauri::command]
+pub fn pending_view(window: WebviewWindow) -> Option<String> {
+    (window.label() == MAIN).then(take_pending_view).flatten()
+}
+
 fn build_main(app: &AppHandle, view: Option<&str>) {
     let _one_at_a_time = BUILDING_MAIN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(w) = app.get_webview_window(MAIN) {
-        // a concurrent request already built it; this one's page is still shown
+        // a concurrent request already built it; this one's page is still shown, also when the new
+        // page does not listen yet
+        let _ = w.unminimize();
+        let _ = w.show();
         let _ = w.set_focus();
         if let Some(v) = view {
-            let _ = app.emit_to(MAIN, "navigate", v);
+            send_view(app, v);
         }
         return;
     }
+    // a page left waiting for an earlier window is not this one's
+    take_pending_view();
     let (w, h, min_w, min_h) = match app.primary_monitor() {
         Ok(Some(m)) => {
             let area = m.work_area().size;
@@ -973,6 +1001,16 @@ fn fullscreen_app_active(_: &AppHandle) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_page_waits_for_a_loading_window_once_and_not_for_long() {
+        let put = |v: &str, age: u64| *super::PENDING_VIEW.lock().unwrap() = Some((v.into(), std::time::Instant::now() - std::time::Duration::from_secs(age)));
+        put("limits", 1);
+        assert_eq!(super::take_pending_view().as_deref(), Some("limits"));
+        assert_eq!(super::take_pending_view(), None, "taken once");
+        put("cache", 60);
+        assert_eq!(super::take_pending_view(), None, "too old");
+    }
+
     #[test]
     fn english_in_the_us_reads_twelve_hour_times_and_in_britain_does_not() {
         assert!(super::hour12_in("en-US") && super::hour12_in("en_US.UTF-8") && super::hour12_in("en-AU"));

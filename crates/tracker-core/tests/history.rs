@@ -153,6 +153,18 @@ fn readings_that_contradict_the_reset_times_never_put_one_request_in_two_windows
 }
 
 #[test]
+fn an_unused_window_that_is_dropped_does_not_cut_the_next_one_short() {
+    // the new window began at b - 5 h; an unused one was still read 4 minutes after that, and the
+    // new one first 20 minutes after it
+    let a = NOW - 10 * HOUR;
+    let b = a + HOUR;
+    let start = b - FIVE;
+    let w = build_windows(&[r(start + 4 * MIN, 0.0, Some(a)), r(start + 20 * MIN, 12.0, Some(b))], FIVE, NOW);
+    assert_eq!(w.len(), 1, "{w:#?}");
+    assert_eq!(w[0].start_ms, Some(start), "its use from its start counts");
+}
+
+#[test]
 fn unused_windows_with_a_moving_reset_are_dropped() {
     // Codex names "now + 5 h" as the reset of a window nobody used yet
     let w = build_windows(&[r(NOW - 20 * MIN, 0.0, Some(NOW - 20 * MIN + FIVE)), r(NOW - 15 * MIN, 0.0, Some(NOW - 15 * MIN + FIVE))], FIVE, NOW);

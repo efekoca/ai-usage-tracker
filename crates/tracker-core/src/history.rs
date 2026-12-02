@@ -253,8 +253,12 @@ pub fn build_windows(readings: &[Reading], dur_ms: i64, now_ms: i64) -> Vec<Wind
     let mut ended = i64::MIN;
     let mut out: Vec<WindowRecord> = Vec::with_capacity(known.len());
     for (k, end) in known.iter().zip(&ends) {
-        out.push(record(&k.items, Some((k.reset, (k.reset - dur_ms).max(ended).min(*end), *end)), dur_ms, now_ms, None));
-        ended = ended.max(*end);
+        let w = record(&k.items, Some((k.reset, (k.reset - dur_ms).max(ended).min(*end), *end)), dur_ms, now_ms, None);
+        // an unused window is dropped below, so it bounds nothing: the use after it belongs to the next
+        if w.peak_pct >= USED_PCT {
+            ended = ended.max(*end);
+        }
+        out.push(w);
     }
     // the first reading after a segment (of any window) bounds when that segment's window reset
     let mut all_ts: Vec<i64> = readings.iter().map(|r| r.ts_ms).collect();

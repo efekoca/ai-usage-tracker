@@ -526,6 +526,7 @@ pub fn run() {
             handoff::continue_handoff,
             opener::window_opener_info,
             opener::open_window_now,
+            windows::pending_view,
             commands::list_projects,
             commands::list_projects_for_settings,
             commands::set_project_hidden,

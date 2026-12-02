@@ -213,7 +213,7 @@
           {#if kind === 'statusline' && on && app.settings}
             <div class="sub-box small">
               <span class="subtle">{t('cap.statusline.cost.help')}</span>
-              <Toggle small checked={app.settings.statusline_cost} label={t('cap.statusline.cost')} onchange={(v) => saveSettings({ statusline_cost: v })} />
+              <Toggle small checked={app.settings.statusline_cost} label={t('cap.statusline.cost')} onchange={(v) => saveSettings({ statusline_cost: v }).then(() => delete everyError.statusline, (e) => (everyError.statusline = t('common.error', { e: String(e) })))} />
             </div>
           {/if}
 

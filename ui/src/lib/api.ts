@@ -1375,6 +1375,8 @@ export const api = {
   continueHandoff: (id: string) => invoke<void>('continue_handoff', { id }),
   windowOpenerInfo: () => invoke<OpenerInfo>('window_opener_info'),
   openWindowNow: () => invoke<OpenerInfo>('open_window_now'),
+  /** A page asked for while this window was still loading. */
+  pendingView: () => invoke<string | null>('pending_view'),
   trayPreview: (tray: TraySettings) => invoke<TrayPreview>('tray_preview', { tray }),
   projects: () => invoke<ProjectRow[]>('list_projects'),
   projectsForSettings: () => invoke<ProjectRow[]>('list_projects_for_settings'),

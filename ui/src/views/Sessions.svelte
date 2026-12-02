@@ -218,7 +218,7 @@
             <tr>
               <th scope="col" class="toggle-col"><span class="sr-only">{t('sessions.detail')}</span></th>
               {#each cols as [k, label, num, drop] (label)}
-                <th scope="col" class={dropOf(k, drop)} class:num class:edge={k === edgeKey} aria-sort={k && sortKey === k ? (desc ? 'descending' : 'ascending') : undefined}>
+                <th scope="col" class={dropOf(k, drop)} class:num class:edge={k !== null && k === edgeKey} aria-sort={k && sortKey === k ? (desc ? 'descending' : 'ascending') : undefined}>
                   {#if k}
                     <button class="sort" class:active={sortKey === k} onclick={() => sortBy(k)}>
                       {t(label)}{#if sortKey === k}<span aria-hidden="true">{desc ? '↓' : '↑'}</span>{/if}
@@ -465,7 +465,6 @@
     }
     .when-opt3 {
       display: inline;
-      margin-left: 8px;
     }
   }
   /* narrower than the smallest window, as in a side panel */
@@ -483,7 +482,6 @@
     }
     .when-opt5 {
       display: inline;
-      margin-left: 8px;
     }
   }
   @container main (max-width: 640px) {
@@ -491,8 +489,9 @@
     th.num {
       white-space: normal;
     }
+    /* narrow enough for a sorted column to stay beside the others in English too */
     .proj {
-      max-width: 110px;
+      max-width: 88px;
     }
   }
   .chip {
@@ -648,11 +647,12 @@
     gap: 6px;
   }
   /* the tool, then what the dropped columns held, wrapping in a narrow window instead of being cut off */
+  /* spaced by the gap, so a part that wraps starts at the left edge */
   .lead {
     display: inline-flex;
     flex-wrap: wrap;
     align-items: center;
-    row-gap: 4px;
+    gap: 4px 8px;
     min-width: 0;
   }
   .tool .dot {

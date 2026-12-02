@@ -27,6 +27,8 @@ pub enum ParserKind {
     /// This app's own Claude Code status-line capture file.
     StatuslineCapture,
     AntigravityDb,
+    /// A surface's `conversation_summaries.db`, read only for which conversation is whose subagent.
+    AntigravitySummary,
     OpenCodeDb,
 }
 
@@ -41,17 +43,18 @@ impl ParserKind {
             ParserKind::CodexRollout => "codex_rollout",
             ParserKind::StatuslineCapture => "statusline_capture",
             ParserKind::AntigravityDb => antigravity::SOURCE,
+            ParserKind::AntigravitySummary => "antigravity_summary",
             ParserKind::OpenCodeDb => opencode::SOURCE,
         }
     }
     /// Whole-file documents (JSON, SQLite) are re-read completely when they change;
     /// JSONL files are read incrementally from a byte offset.
     pub fn is_incremental(self) -> bool {
-        !matches!(self, ParserKind::ClaudePlanHistory | ParserKind::ClaudeDesktopSession | ParserKind::AntigravityDb | ParserKind::OpenCodeDb)
+        !matches!(self, ParserKind::ClaudePlanHistory | ParserKind::ClaudeDesktopSession | ParserKind::AntigravityDb | ParserKind::AntigravitySummary | ParserKind::OpenCodeDb)
     }
     /// SQLite databases whose new rows land in a `-wal` file next to them first.
     pub fn has_wal(self) -> bool {
-        matches!(self, ParserKind::AntigravityDb | ParserKind::OpenCodeDb)
+        matches!(self, ParserKind::AntigravityDb | ParserKind::AntigravitySummary | ParserKind::OpenCodeDb)
     }
     /// Claude's logs, readings and session lists, whose accounts are resolved together.
     pub fn is_claude(self) -> bool {

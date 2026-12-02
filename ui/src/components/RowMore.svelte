@@ -5,6 +5,7 @@
 
 <script lang="ts">
   // The values of a row whose columns a narrow page has dropped, behind a button at the row's end.
+  import { tick } from 'svelte'
   import Icon from './Icon.svelte'
   import { t } from '../lib/i18n.svelte'
 
@@ -49,6 +50,11 @@
     clearTimeout(leaveTimer)
     leaving = false
     open = true
+    // a box with more than the window shows takes the focus, so the arrow keys scroll it instead of the page
+    void tick().then(() => {
+      const box = document.getElementById(id)
+      if (open && box && box.scrollHeight > box.clientHeight) box.focus({ preventScroll: true })
+    })
   }
   function hide(refocus = false) {
     if (!open) return
@@ -106,7 +112,7 @@
 </button>
 
 {#if open || leaving}
-  <div use:portal {id} class="pop" class:up={pos.up} class:leaving={!open} role="note" style="right:{pos.right}px; top:{pos.top}px; max-height:{pos.room}px; --room-x:{pos.right + 8}px">
+  <div use:portal {id} class="pop" class:up={pos.up} class:leaving={!open} role="note" tabindex="-1" style="right:{pos.right}px; top:{pos.top}px; max-height:{pos.room}px; --room-x:{pos.right + 8}px">
     <span class="title">{title}</span>
     {#if sub}<span class="sub">{sub}</span>{/if}
     <dl>

@@ -449,6 +449,18 @@ fn the_router_suggests_the_account_with_clearly_more_room() {
 }
 
 #[test]
+fn a_claude_ultra_account_without_a_five_hour_limit_is_weighed_on_its_week() {
+    // its reading names "max", as Max 5x's does: the plan chosen in the settings tells them apart
+    let max = |a: &str, active, window: &str, used| LimitView { plan: Some("max".into()), ..view(a, active, window, used, LimitState::Fresh) };
+    let views = [max("work", true, "five_hour", 30.0), max("work", true, "seven_day", 100.0), max("home", false, "seven_day", 10.0)];
+    assert!(route(&views).is_empty(), "the reading alone cannot say it has no five-hour limit");
+    let plans = tracker_core::plans::PlansFile::bundled();
+    let settled = |p: Provider, account: Option<&str>, read: Option<&str>| plans.account_plan(p, (account == Some("home")).then_some("max20x"), read, Some("max5x"));
+    let r = tracker_core::analytics::route_with(&views, &settled);
+    assert_eq!(r.iter().map(|r| (r.to.as_str(), r.five_hour, r.to_room)).collect::<Vec<_>>(), [("home", None, 90.0)]);
+}
+
+#[test]
 fn a_codex_account_whose_plan_has_no_five_hour_window_is_weighed_on_its_week() {
     let codex = |a: &str, active, window: &str, used, plan: &str| LimitView { provider: Provider::OpenAI, limit_id: "codex".into(), plan: Some(plan.into()), ..view(a, active, window, used, LimitState::Fresh) };
     let work = vec![codex("work", true, "five_hour", 30.0, "plus"), codex("work", true, "seven_day", 100.0, "plus")];
@@ -543,6 +555,20 @@ fn backup_merges_back_without_duplicates() {
         foreign.execute_batch("CREATE TABLE notes(id INTEGER); PRAGMA user_version = 3;").unwrap();
     }
     assert!(not_backup("foreign.db"), "another app's database with a version in range");
+    {
+        // the three tables, but a usage table without its time
+        let damaged = tracker_core::rusqlite::Connection::open(dir.path().join("damaged.db")).unwrap();
+        damaged
+            .execute_batch(
+                "CREATE TABLE project(id INTEGER PRIMARY KEY, path TEXT, name TEXT, hidden INTEGER);
+                 INSERT INTO project(path, name, hidden) VALUES('/w/a', 'a', 0);
+                 CREATE TABLE usage_event(key TEXT PRIMARY KEY, tool TEXT);
+                 CREATE TABLE limit_snapshot(id INTEGER);
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
+    }
+    assert!(not_backup("damaged.db"), "a backup missing a column its version has");
     // the live file itself, under another spelling of its path, is refused before it is attached
     let other_spelling = dir.path().join(".").join("fresh.db");
     assert!(matches!(fresh.merge_from(&other_spelling), Err(tracker_core::rusqlite::Error::InvalidPath(_))));

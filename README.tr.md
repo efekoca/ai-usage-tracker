@@ -18,7 +18,7 @@ Windows, macOS ve Linux için, verilerinizi bilgisayarınızda tutan bir uygulam
 - **Her sayının nereden geldiğini bilirsiniz.** Araçların kendi kayıtlarından gelen değerler doğrudan görünür, hesaplanan değerler **≈ Tahmini** etiketiyle işaretlenir ve **?** ipuçlarında açıklanır. Hiçbir değer sessizce tahmin edilmez.
 - **Limitinize takılmadan çalışın.** Claude, Codex ve Antigravity'nin 5 saatlik ve haftalık limitleri birkaç dakikada bir okunur. Her pencerenin ne zaman dolacağını önceden görür, dolmadan bildirim alırsınız.
 
-![Kısa bir tur: limitler ve 30 günlük trendle Genel bakış, Limitler, Limit geçmişi, Verimlilik önerileri, Kullanım gün gün ve model karşılaştırması, bir konuşmanın zaman çizelgesi, Paylaş özet kartları, Otomasyonlar ve Widget ve menü çubuğu](assets/readme/demo-tr.webp)
+![Kısa bir tur: limitler ve 30 günlük trendle Genel bakış, Limitler, Limit geçmişi, Verimlilik önerileri, Kullanım gün gün ve model karşılaştırması, bir konuşmanın zaman çizelgesi, Paylaş özet kartları, Otomasyonlar ve Göstergeler](assets/readme/demo-tr.webp)
 
 ## Özellikler
 
@@ -31,7 +31,7 @@ Windows, macOS ve Linux için, verilerinizi bilgisayarınızda tutan bir uygulam
 - Son okumadan sonra aracı kullandıysanız güncel değer bilinemez. Uygulama o zaman son okumayı zamanıyla birlikte gösterir ("3 saat önce %46" gibi), panel ve menü çubuğu da bu okumayı "~" ile işaretler.
 - Yüzdeleri **kullanılan** ya da **kalan** olarak görebilirsiniz (**Ayarlar → Görünüm**). Uyarı renkleri **Ayarlar → Bildirimler ve eşikler** bölümündeki **Dikkat** ve **Kritik** seviyelerine göre değişir (varsayılan %70 ve %90).
 - Okuma yoksa **Plan ve hesaplar** sekmesinde her pencere için kendi limit tahmininizi belirleyebilirsiniz. Yüzde o zaman **≈ Tahmini** olarak gösterilir.
-- Her projenin limitten aldığı pay tahmin edilir. Web ya da telefon gibi başka yerlerdeki kullanımınız **Yerel kayıtlarda yok** satırında ayrı görünür.
+- Her projenin limitten aldığı pay tahmin edilir. Web ya da telefon gibi başka yerlerdeki kullanımınız **Yerel kayıtlarda olmayan kullanım** satırında ayrı görünür.
 
 **Birden fazla hesap.** Her Claude ve Codex hesabının limiti, geçmişi ve dolma tahmini ayrı görünür. **Limitler** sayfasının **Plan ve hesaplar** sekmesinde her hesaba ad verip planını seçebilirsiniz. Bir istek, yalnızca kayıtlar bunu kesin gösteriyorsa bir hesaba yazılır. Gerisi **Tanımlanmamış hesap** altında kalır. Aynı Claude ayar klasöründe hesap değiştiriyorsanız [Canlı yakalama](#canlı-yakalama) altındaki yerel telemetri alıcısını açın. Kullandığınız hesap dolunca **Limitler** sayfası hangi hesapla devam edebileceğinizi söyler (**Otomasyonlar** sayfasından yönetilir).
 
@@ -43,7 +43,7 @@ Windows, macOS ve Linux için, verilerinizi bilgisayarınızda tutan bir uygulam
 
 - **Limit sıfırlanınca devam et.** Kullanım limiti bir Claude Code konuşmasını işin ortasında keserse, uygulama limit sıfırlanınca konuşmayı devam ettirebilir. **Otomasyonlar** sayfasından açın. Limit sıfırlanınca konuşmaya, kaldığı yerden devam etmesini söyleyen tek bir mesaj gider. Konuşma açık, bilgisayar uyanık kalmalı. Yapılan iş de diğer kullanımlar gibi plan limitinizden düşer.
 - **Limit dolmadan devir notu.** Bir Claude Code ya da Codex konuşması 5 saatlik ya da haftalık limitinin %95'ine gelince uygulama, ondan bir kez ne yaptığını ve sırada ne olduğunu yazmasını ister. **Otomasyonlar** sayfasından açın ve her aracı kartta ayrıca yönetin. Limit konuşmayı durdurunca gelen bildirimdeki **Codex'te devam et** (ya da **Claude'da devam et**) düğmesi, diğer aracı projenin klasöründe bu notla başlatır. Orada devam ederseniz durmuş konuşma, limit sıfırlanınca kendiliğinden devam etmez. Böylece iki ajan aynı dosyalar üzerinde çalışmaz. Notlar 14 gün sonra silinir.
-- **Pencere zamanlayıcı.** Claude'un 5 saatlik penceresi ilk isteğinizle başlar. **Otomasyonlar** sayfasındaki **Pencere zamanlayıcı** anahtarını açın ve bir saat seçin. Uygulama pencereyi o saatte sizin yerinize açar. 06:00'yı seçerseniz pencere 11:00'de sıfırlanır ve öğleden sonrayı ikinci bir pencereyle geçirirsiniz. Kart, çalışma saatlerinize göre bir saat de önerebilir. Her çalışma kendi Claude Code'unuzla çok küçük bir istek gönderir (Haiku, 1.000 ile 1.500 token arası) ve bu istek plan limitinizden düşer. O saatte uygulama açık, bilgisayar uyanık olmalı. Claude Code planınız yerine bir API anahtarı, Amazon Bedrock, Google Vertex AI ya da Microsoft Foundry kullanıyorsa istek gönderilmez.
+- **Pencere zamanlayıcı.** Claude'un 5 saatlik penceresi ilk isteğinizle başlar. **Otomasyonlar** sayfasındaki **Pencere zamanlayıcı** anahtarını açın ve bir saat seçin. Uygulama pencereyi o saatte sizin yerinize açar. 06:00'yı seçerseniz pencere 11:00'de sıfırlanır ve öğleden sonrayı ikinci bir pencereyle geçirirsiniz. Kart, çalışma saatlerinize göre bir saat de önerebilir. Her çalışma kendi Claude Code'unuzla çok küçük bir istek gönderir (Haiku, 1.000 ile 1.500 token arası) ve bu istek plan limitinizden düşer. O saatte uygulama açık, bilgisayar uyanık olmalı. Claude Code planınız yerine bir API anahtarı, Amazon Bedrock, Google Vertex AI ya da Microsoft Foundry kullanıyorsa istek gönderilmez. **Limitler** sayfasının **Plan ve hesaplar** sekmesinde Claude için API planı seçiliyse zamanlanmış çalışma da istek göndermez.
 
 ### Geçmiş limit pencerelerinizi inceleyin
 
@@ -121,9 +121,9 @@ Widget, her zaman üstte duran küçük bir penceredir ve varsayılan olarak ekr
 
 ![Bugünkü token ve maliyeti, önbelleği ilk dolacak konuşmayı, iki Claude hesabı, Antigravity ve iki Codex hesabı için 5 saatlik limit halkaları ve haftalık yüzdelerle, bugünkü OpenCode kullanımıyla gösteren masaüstü widget'ı](assets/readme/widget-tr.webp)
 
-**Widget ve menü çubuğu → Widget** sekmesi (Windows ve Linux'ta **Widget ve görev çubuğu → Widget**), widget'ın neleri gösterdiğini, yerleşimini, boyutunu, görünümünü, yazı tipini ve genel kısayolunu (**Ctrl+Alt+Shift+W**, macOS'te **⌃⌥⇧W**) canlı önizlemeyle değiştirmenizi sağlar.
+**Göstergeler → Widget** sekmesi, widget'ın neleri gösterdiğini, yerleşimini, boyutunu, görünümünü, yazı tipini ve genel kısayolunu (**Ctrl+Alt+Shift+W**, macOS'te **⌃⌥⇧W**) canlı önizlemeyle değiştirmenizi sağlar.
 
-![Widget ve menü çubuğu Widget sekmesi: Claude ve Codex hesaplarını, OpenCode kullanımını ve önbelleğin kalan süresini de gösteren canlı önizleme ve widget'ın gösterebileceği öğelerin listesi](assets/readme/studio-tr.webp)
+![Göstergeler sayfasının Widget sekmesi: Claude ve Codex hesaplarını, OpenCode kullanımını ve önbelleğin kalan süresini de gösteren canlı önizleme ve widget'ın gösterebileceği öğelerin listesi](assets/readme/studio-tr.webp)
 
 ### Limitlerinizi menü çubuğunda ve görev çubuğunda görün
 
@@ -131,7 +131,7 @@ Uygulamanın simgesi Windows'ta saatin yanında, macOS'te menü çubuğunda, Lin
 
 ![Mac'te menü çubuğunun altında açık kontrol paneli: saatin yanında kullanım göstergesi ve Claude ile Codex limitlerini çubuk ve yüzdeyle gösteren, Claude'un haftalık limitinde uyarı işareti olan metin. Altında Claude ve Codex için 5 saatlik ve haftalık limit halkaları, bugünkü kullanım, OpenCode kullanımı, önbelleği ilk dolacak konuşma ve tazeleme düğmesi, Claude'un 5 saatlik limiti için tahmin ve dört düğme](assets/readme/panel-tr.webp)
 
-Panelde seçtiğiniz kutucuklar görünür: limitler, tahminler, kullanım, canlı önbellekler, son tarama ve düğmeler. Kutucukları **Widget ve menü çubuğu → Menü çubuğu** sekmesinde (Windows ve Linux'ta **Görev çubuğu**) galeriden canlı önizlemeye sürükleyerek yerleştirin.
+Panelde seçtiğiniz kutucuklar görünür: limitler, tahminler, kullanım, canlı önbellekler, son tarama ve düğmeler. Kutucukları **Göstergeler → Menü çubuğu** sekmesinde (Windows ve Linux'ta **Görev çubuğu**) galeriden canlı önizlemeye sürükleyerek yerleştirin.
 
 ![Menü çubuğu sekmesinde canlı önizleme: Claude logosunu Claude renginde bir karede gösteren simge ve altında Claude ve Codex limit halkaları, bugünkü kullanım, OpenCode kullanımı, canlı önbellekler, tahmin ve düğmeler içeren kontrol paneli. Yanında her hesabı içeren kutucuk galerisi](assets/readme/menubar-tr.webp)
 
@@ -150,7 +150,7 @@ Simge, uygulama simgesini, bir limitin yüzdesini, bir aracın logosunu ya da li
 - **PDF raporu.** Bir haftayı, ayı ya da yılı A4 PDF olarak kaydeder. Özette toplamlar, günlük grafik, limitler, modeller, projeler ve en maliyetli konuşmalar yer alır. İsterseniz uygulama geçen haftanın özetini her hafta kendiliğinden kaydeder. Varsayılan yer, Belgeler klasörünüzdeki **AI Usage Tracker** klasörüdür.
 - **Veri dışa aktarma.** Uygulamada seçili olan dönem ve filtreyle açılır, kaydetmeden önce kapsamı açık bir cümleyle gösterir ve CSV ya da JSON olarak dışa aktarır.
 
-**Kalıcı arşiv ve veriler.** Araçlar eski kayıtlarını siler (Claude Code varsayılan olarak 30 gün sonra), ama uygulamanın içe aldığı her şey kendi arşivinde kalır. **Ayarlar → Gizlilik ve veriler** bölümünden tam SQLite arşivini yedekleyebilir, bir yedeği mevcut verilerle birleştirebilir, proje adlarını topluca gizleyebilir ve **Tüm verilerimi sil** ile her şeyi silebilirsiniz.
+**Kalıcı arşiv ve veriler.** Araçlar eski kayıtlarını siler (Claude Code varsayılan olarak 30 gün sonra), ama uygulamanın içe aldığı her şey kendi arşivinde kalır. **Ayarlar → Gizlilik ve veriler** bölümünden tam SQLite arşivini yedekleyebilir, bir yedeği mevcut verilerle birleştirebilir, proje adlarını topluca gizleyebilir ve **Verileri sil** ile arşivdeki tüm kullanım kayıtlarını silebilirsiniz. Ayarlarınız kalır, araçların kendi kayıtlarına dokunulmaz.
 
 **Fiyatlar.** API liste fiyatları uygulamayla birlikte [`config/pricing.json`](config/pricing.json) dosyasında gelir. Bu fiyatlar [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing), [OpenAI](https://developers.openai.com/api/docs/pricing), [Google Gemini](https://ai.google.dev/gemini-api/docs/pricing) ve [Vertex AI](https://cloud.google.com/vertex-ai/generative-ai/pricing) resmi sayfalarından, OpenCode'un kullanabildiği modeller için de [DeepSeek](https://api-docs.deepseek.com/quick_start/pricing/), [Moonshot AI](https://platform.kimi.ai/docs/pricing/chat), [Z.ai](https://docs.z.ai/guides/overview/pricing), [Alibaba Cloud](https://www.alibabacloud.com/help/en/model-studio/model-pricing), [xAI](https://docs.x.ai/developers/pricing), [Mistral](https://docs.mistral.ai/inference/pricing) ve [MiniMax](https://platform.minimax.io/docs/guides/pricing-paygo) sayfalarından doğrulanmıştır. İlk kurulumu tamamladıktan sonra uygulama açılışta ve 12 saatte bir bu dosyanın daha yeni bir kopyasını GitHub'dan indirir. Böylece yeni modeller yeni sürümü beklemeden fiyatlanır. Bunu **Ayarlar → Fiyatlar → Fiyat listesini güncel tut** ile kapatabilirsiniz. Fiyatı bilinmeyen bir model hiçbir zaman tahmini bir fiyatla hesaplanmaz. **Ayarlar → Fiyatlar** bölümünden siz bir fiyat girene kadar maliyete eklenmez.
 
@@ -266,10 +266,10 @@ Windows kaldırıcısı ve Linux paketinin kaldırılması, GNOME kısayolu dı�
 
 | Yöntem | Ne yapar | Ne gerekir |
 |---|---|---|
-| **Claude limit okuma** | Claude'u kullanırken limitlerinizi 5 dakikada bir Claude Code'un kendi kullanım sorgusuyla okur. Claude masaüstü, Cowork ve web kullanımı da yansır | Claude Code'da Pro ya da Max hesabıyla giriş (`claude` → `/login`) |
+| **Claude limit okuma** | Claude'u kullanırken limitlerinizi 5 dakikada bir Claude Code'un kendi kullanım sorgusuyla okur. Claude masaüstü, Cowork ve web kullanımı da yansır | Claude Code'da Pro, Max ya da Ultra hesabıyla giriş (`claude` → `/login`) |
 | **Codex limit okuma** | Limitlerinizi Codex'in resmi arayüzüyle 5 dakikada bir ya da **Sıklık** alanında seçtiğiniz aralıkla okur | Giriş yapılmış Codex |
 | **Antigravity limit okuma** | Gemini ve Claude/GPT limitlerini `agy` aracının `/usage` komutuyla 5 dakikada bir ya da seçtiğiniz aralıkla okur | Antigravity CLI (`agy`). Antigravity uygulaması ve IDE bu okumayı yapamaz |
-| **Claude Code durum satırı köprüsü** | Claude Code'un resmi `statusLine` verisinden limitleri ve önbellek yeniden yazmalarını kaydeder. İsterseniz durum satırınıza önbelleğin süresini ve konuşmanın maliyetini de ekler | Terminalde Pro ya da Max hesaplı Claude Code. Claude masaüstündeki Code sekmesi durum satırı çalıştırmaz |
+| **Claude Code durum satırı köprüsü** | Claude Code'un resmi `statusLine` verisinden limitleri ve önbellek yeniden yazmalarını kaydeder. İsterseniz durum satırınıza önbelleğin süresini ve konuşmanın maliyetini de ekler | Terminalde Pro, Max ya da Ultra hesaplı Claude Code. Claude masaüstündeki Code sekmesi durum satırı çalıştırmaz |
 | **Yerel telemetri alıcısı** | Claude Code'un resmi telemetrisinden istek bazında token sayılarını ve Claude hesabını alır. Kayıtlarda olmayan yardımcı çağrıları da yakalar. Yalnızca `127.0.0.1` adresini dinler, bu kuruluma özel bir anahtar kullanır ve prompt kaydını hiçbir zaman açmaz | Claude Code |
 
 Limit okuma için gereken araç kurulu değilse kartında **Kur** düğmesi çıkar. Bu düğme üreticinin kendi kurulum betiğini kullanır (`claude.ai/install`, `chatgpt.com/codex/install` ya da `antigravity.google/cli/install`). Araçta giriş yapılmamışsa kart nasıl giriş yapacağınızı gösterir. Kendi telemetri kurulumunuz varsa uygulama ona dokunmaz ve sizi uyarır.
@@ -281,7 +281,7 @@ Her şey sizin bilgisayarınızda olur:
 1. Yapay zekâ araçlarınız kullanım kayıtlarını zaten diske yazar.
 2. Uygulama her kaydı kaldığı yerden okur ve yerel bir SQLite arşivinde yalnızca sayıları ve meta verileri tutar. Akış sırasındaki ara kayıtlar ile devam ettirilen ya da çatallanan konuşmalardaki tekrarlar bir kez sayılır.
 3. Limit okumaları açıksa limit yüzdeleri bilgisayarınızdaki `claude`, `codex` ve `agy` üzerinden alınır.
-4. Panel, widget, tepsi simgesi ve PDF özet bu arşivi kullanır.
+4. Uygulama, widget, menü çubuğu ya da görev çubuğu simgesi ve PDF özet bu arşivi kullanır.
 
 ## Güncellemeler
 

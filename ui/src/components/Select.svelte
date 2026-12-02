@@ -108,7 +108,8 @@
   /** The first option from `i` on in the direction of `step` that can be picked. */
   function usable(i: number, step: number) {
     for (; i >= 0 && i < shown.length; i += step) if (!shown[i].disabled) return i
-    return active
+    // none can be picked: stay on one that is there
+    return Math.max(0, Math.min(active, shown.length - 1))
   }
   function move(step: number) {
     if (!shown.length) return
