@@ -12,13 +12,13 @@ A private app for Windows, macOS, and Linux that reads the usage logs your AI to
 
 [Features](#features), [Install](#install), [Privacy](#privacy), [How it works](#how-it-works), [Build from source](#build-from-source), [Türkçe](README.tr.md)
 
-![The AI Usage Tracker overview with a 30-day trend for Claude Code, Codex, Antigravity and OpenCode and the plan value, and the desktop widget showing today's tokens, the conversation whose cache runs out first, limit rings and OpenCode usage](assets/readme/hero-en.webp)
+![The AI Usage Tracker overview with the current limits of Claude, Codex and Antigravity, the conversations whose cache runs out first, the period's totals and a 30-day trend for Claude Code, Codex, Antigravity and OpenCode, and the desktop widget showing today's tokens, limit rings and OpenCode usage](assets/readme/hero-en.webp)
 
 - **Private by design.** Prompts and responses never enter the app's archive. Only counts and metadata are kept, in a local SQLite file, and your usage data never leaves the computer.
 - **Know where every number comes from.** Figures from your tools' logs are shown directly, while computed figures are marked **≈ Estimated** and explained behind **?** tooltips. Nothing is guessed silently.
 - **Stay ahead of your limits.** Five-hour and weekly percentages for Claude, Codex and Antigravity are read every few minutes, with a forecast of when each window fills and a notification before it does.
 
-![A short tour: Overview with limits and a 30-day trend, Limits, Limit history, Efficiency tips, Usage by day and model comparison, a session's timeline, Share summary cards, Automations, and Indicators](assets/readme/demo-en.webp)
+![A short tour: the Overview's trend and plan value, the account filter, Limits with forecasts, Limit history, the plan value curves on Plans and accounts, Efficiency tips, Usage by day and model comparison, a session's timeline, Share summary cards, the window scheduler, the tray icon and the widget's layouts](assets/readme/demo-en.webp)
 
 ## Features
 
@@ -26,7 +26,7 @@ A private app for Windows, macOS, and Linux that reads the usage logs your AI to
 
 The app reads your five-hour and weekly limits through the official interfaces of Claude Code, Codex and the Antigravity CLI, so the numbers match what the tools show. Each window gets a forecast based on your average pace since it started, so a short burst of work is not projected across the whole window.
 
-![Limits page with the five-hour and weekly windows of two Claude accounts, Team in use and Personal, with forecasts, project shares and the share not in local logs](assets/readme/limits-en.webp)
+![Limits page with the limit that fills before it resets, the next reset, a suggestion to continue with another account, and the five-hour and weekly windows of the Claude and Codex accounts in use, each with a forecast](assets/readme/limits-en.webp)
 
 - If you used a tool after its newest reading, the current value is unknown. The app then shows the last reading with its age (such as "3 hours ago 46%"), which the panel and menu bar mark with "~".
 - Percentages can read as **used** or **left** (**Settings → Appearance**). Warning colors follow the **Caution** and **Critical** levels in **Settings → Notifications and thresholds** (70% and 90% by default).
@@ -35,7 +35,7 @@ The app reads your five-hour and weekly limits through the official interfaces o
 
 **More than one account.** Each Claude and Codex account gets its own limits, history and forecast, and you can name it and choose its plan on the **Plans and accounts** tab of the **Limits** page. A request counts for an account only when the logs show it for certain. Otherwise it stays under **Unidentified account**. If you switch Claude accounts in the same config folder, turn on the local telemetry receiver under [Live capture](#live-capture). When the account in use is full, the **Limits** page names the account to continue with (controlled on the **Automations** page).
 
-![Claude and Codex accounts on the Limits page, each named, with the account in use marked, its plan and monthly price, the dates each was seen, its requests, and the requests of no known account](assets/readme/accounts-en.webp)
+![Claude and Codex accounts on the Plans and accounts tab, each named, with the account in use marked, its plan, monthly price and renewal day, the dates each was seen, its requests, and the requests of no known account](assets/readme/accounts-en.webp)
 
 **Notifications.** You get a notification when a limit passes your warning level, when it fills, and when it resets. Others tell you when a weekly limit is about to reset with 30% or more unused, and when a tool is signed out so its limits cannot be read. Choose them in **Settings → Notifications and thresholds**. On Windows, notifications go through the app's Start menu shortcut, so keep it.
 
@@ -44,6 +44,10 @@ The app reads your five-hour and weekly limits through the official interfaces o
 - **Continue after a limit resets.** When the usage limit stops a Claude Code conversation in the middle of its work, the app can continue it once the limit resets. Turn it on from the **Automations** page. After the reset, the conversation gets one message that tells it to carry on. The conversation must stay open and the computer awake, and the continued work counts against your plan.
 - **Handoff note before the limit.** When a Claude Code or Codex conversation reaches 95% of its 5-hour or weekly limit, the app asks it once to write what it did and what comes next. Turn it on from the **Automations** page, and switch each tool on or off on the card. When the limit then stops the conversation, a notification offers **Continue in Codex** (or **Continue in Claude**), which starts the other tool on the note in the project's folder. If you continue there, the stopped conversation no longer continues by itself after the reset, so two agents never work on the same files. Notes are deleted after 14 days.
 - **Window scheduler.** Claude's 5-hour window starts with your first request. Turn on **Window scheduler** on the **Automations** page and pick a time, and the app opens the window for you then. With 06:00, the window resets at 11:00 and a second one carries you through the afternoon. The card can also suggest a time from your own working hours. Each run sends one very small request through your own Claude Code (Haiku, 1,000 to 1,500 tokens), which counts against your plan. The app must be running and the computer awake at that time. No request is sent while Claude Code uses an API key, Amazon Bedrock, Google Vertex AI or Microsoft Foundry instead of your plan, and a scheduled run sends none while Claude is set to the API plan on the **Plans and accounts** tab of **Limits**, or to a plan without a 5-hour limit, such as Ultra.
+
+| ![The Automations page](assets/readme/automations-en.webp) | ![The window scheduler opened](assets/readme/scheduler-en.webp) |
+|---|---|
+| **Automations**: continue after a reset with two conversations waiting, handoff notes for Claude Code and Codex, and the window scheduler | **Window scheduler**: the day's windows from 06:00, the days it runs, a time suggested from your working hours, and its last runs |
 
 ### Limit history
 
@@ -55,7 +59,7 @@ The **History** tab on the **Limits** page lists every five-hour and weekly wind
 
 The **Tips** tab of **Efficiency** turns your own records into findings, such as the cache written again after a long pause, subagent cache misses, long-context surcharges, and tools that often fail. Each finding shows the figures it rests on and what helps. Amounts are API equivalents. On a subscription you do not pay them, but they show the size of your use.
 
-![Efficiency Tips tab with a plan recommendation for each Claude and Codex account, a note that one account keeps filling its limits while another has room, and findings about cache rebuilds and long-context surcharges](assets/readme/tips-en.webp)
+![Efficiency Tips tab with the avoidable extra cost, findings about cache rebuilds, long-context surcharges and failing tool calls, and a plan recommendation for each Claude and Codex account with a note that one account keeps filling its limits while another has room](assets/readme/tips-en.webp)
 
 **Plan recommendation.** Based on the last 28 days, the app suggests a bigger plan when your limits keep filling. It suggests a smaller one only where the provider publishes the ratio between plans (Claude) and your use would have fit. Claude's readings do not tell Max 5x from Ultra, so choose your plan on the **Plans and accounts** tab of **Limits**.
 
@@ -63,9 +67,11 @@ The **Tips** tab of **Efficiency** turns your own records into findings, such as
 
 **Plan value.** The **Overview** shows how each provider's API-equivalent use compares with your plan price on one scale ("4.7×"): over this billing period once you enter your renewal day, otherwise over the last 30 days. The **Plans and accounts** tab of **Limits** shows the full curve and marks the day the plan paid for itself. List prices come from [`config/plans.json`](config/plans.json), checked against the official [Claude](https://claude.com/pricing) and [ChatGPT](https://learn.chatgpt.com/docs/pricing) pages. Enter your own price or renewal day on the **Plans and accounts** tab. Chat use is not in local logs, so the real value can be higher.
 
+![The plan value on the Plans and accounts tab: Claude, Codex and Antigravity each set against their plan price over the last 30 days, with the API value adding up day by day and the day it passed the plan price](assets/readme/value-en.webp)
+
 **Monthly budget.** Set a monthly limit for API-equivalent cost on the **Plans and accounts** tab of the **Limits** page. The **Overview** then shows this month's spend, the days left and where the month is heading. A notification tells you when you reach 80% and when you go over.
 
-![The Overview's budget card: this month's spend against a budget of $400, the days left, and where the month is heading at this pace](assets/readme/budget-en.webp)
+![The Overview's budget card: this month's spend against a budget of $600, the days left, and where the month is heading at this pace](assets/readme/budget-en.webp)
 
 ### Day by day
 
@@ -133,7 +139,7 @@ The app's icon sits next to the clock on Windows, in the menu bar on macOS, and 
 
 The panel shows the tiles you pick: limits, forecasts, usage, live caches, the last scan and buttons. Arrange them on the **Menu bar** tab of **Indicators** (**Taskbar** on Windows and Linux) by dragging tiles from the gallery into a live preview.
 
-![Menu bar tab with a live preview: the icon showing the Claude logo on a square in Claude's color, and under it the control panel with Claude and Codex limit rings, today's usage, OpenCode usage, live caches, a forecast and buttons, next to the gallery of tiles with every account](assets/readme/menubar-en.webp)
+![Taskbar tab of Indicators with a live preview: the icon showing the Claude logo on a square in Claude's color, and under it the control panel with Claude and Codex limit rings, today's usage, OpenCode usage, live caches, a forecast and buttons, next to the gallery of tiles with every account](assets/readme/menubar-en.webp)
 
 The icon can show the app icon, a limit's percentage, a tool's logo, or a dial filled to the limit. Percentages, logos and the dial take a warning color as the limit gets close. On macOS and Linux, text such as `Cl 5h ▰▰▱▱▱ 46%` can sit next to the icon, with the limits, forecasts and usage you choose. Windows shows no text next to tray icons.
 
