@@ -1,19 +1,23 @@
 <script lang="ts" module>
   import { api } from '../lib/api'
 
-  // Antigravity's app or IDE has data on this computer, whatever the period, filter or archive shows: looked up once a run, and only where the notice could show
-  let agOnDisk: Promise<boolean> | null = null
+  // Antigravity's app or IDE has data on this computer, whatever the period, filter or archive shows: looked up
+  // only where the notice could show, again after new data once the last look is half a minute old
+  let agOnDisk: { at: number; found: Promise<boolean> } | null = null
   function antigravityOnDisk(): Promise<boolean> {
-    agOnDisk ??= Promise.resolve()
+    if (agOnDisk && Date.now() - agOnDisk.at < 30_000) return agOnDisk.found
+    const look: { at: number; found: Promise<boolean> } = { at: Date.now(), found: Promise.resolve(false) }
+    look.found = Promise.resolve()
       .then(() => api.detectSources())
       .then(
         (list) => list.some((s) => s.id === 'antigravity' && s.found && s.file_count > 0),
         () => {
-          agOnDisk = null
+          if (agOnDisk === look) agOnDisk = null
           return false
         },
       )
-    return agOnDisk
+    agOnDisk = look
+    return look.found
   }
 </script>
 
@@ -85,6 +89,7 @@
   const agMissing = $derived(!!st && st.antigravity_poll && !st.antigravity_candidates_found && sources.includes('antigravity') && !live('google'))
   let agFound = $state(false)
   $effect(() => {
+    void app.tick
     if (!agMissing || agInReport) return
     let alive = true
     antigravityOnDisk().then((v) => alive && (agFound = v))

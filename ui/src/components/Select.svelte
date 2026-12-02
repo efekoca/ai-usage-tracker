@@ -73,7 +73,9 @@
     query = ''
     place()
     open = true
-    active = Math.max(0, shown.findIndex((o) => o.value === value))
+    // the chosen option, else the first that can be chosen
+    const at = shown.findIndex((o) => o.value === value)
+    active = at >= 0 ? at : usable(0, 1)
     await tick()
     // the list is as wide as its longest option: keep it inside the window
     const pop = document.getElementById(`${uid}-pop`)
@@ -209,7 +211,7 @@
       searched = query
       if (query.trim()) active = Math.max(0, shown.findIndex((o) => !o.disabled))
     }
-    if (active >= shown.length) active = Math.max(0, shown.length - 1)
+    if (active >= shown.length) active = usable(shown.length - 1, -1)
   })
 </script>
 
@@ -223,7 +225,7 @@
   aria-label={label}
   aria-haspopup="listbox"
   aria-expanded={open}
-  aria-controls="{uid}-list"
+  aria-controls={open ? `${uid}-list` : undefined}
   {disabled}
   style:min-width={minWidth ? `${minWidth}px` : undefined}
   onclick={() => (open ? hide() : show())}

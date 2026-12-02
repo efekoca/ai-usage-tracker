@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app, latest, navigate, saveSettings } from '../../lib/store.svelte'
+  import { app, latest, navigate, saveSettings as store, type SettingsPatch } from '../../lib/store.svelte'
   import { api, providersOf, type ProjectChoice, type Provider } from '../../lib/api'
   import { t } from '../../lib/i18n.svelte'
   import { loadRefreshInfo, refresh as hook } from '../../lib/refresh.svelte'
@@ -8,6 +8,10 @@
   import Icon from '../../components/Icon.svelte'
   import BrandIcon from '../../components/BrandIcon.svelte'
   import ColorPick, { type Swatch } from '../../components/ColorPick.svelte'
+
+  let { guard }: { guard: (fn: () => Promise<void>) => Promise<string> } = $props()
+  // a save the app refuses is said at the top of Settings
+  const saveSettings = (patch: SettingsPatch) => guard(() => store(patch))
 
   const s = $derived(app.settings!)
   const barKey = $derived(app.info?.platform === 'macos' ? 'settings.cacheTimer.menubar' : 'settings.cacheTimer.taskbar')

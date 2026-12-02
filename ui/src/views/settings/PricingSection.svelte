@@ -12,6 +12,10 @@
     canUpdate: false,
     saving: false,
     checking: false,
+    /** Cells whose text is not a price, by `model:rate`: the text stays, across tabs too, so it can be fixed. */
+    bad: {} as Record<string, string>,
+    /** "Delete all data" since the draft was read: then it is read again. */
+    restarts: -1,
   })
   // the same file whatever order its matches were added in
   const canon = (p: PricingFile) => JSON.stringify({ ...p, user_aliases: Object.fromEntries(Object.entries(p.user_aliases ?? {}).sort(([a], [b]) => (a < b ? -1 : 1))) })
@@ -20,7 +24,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { ask } from '@tauri-apps/plugin-dialog'
-  import { app, refresh, saveSettings } from '../../lib/store.svelte'
+  import { app, refresh, restartCount, saveSettings } from '../../lib/store.svelte'
   import { api, type ModelPrice } from '../../lib/api'
   import { fmtDate, fmtDuration, fmtInput, fmtInt, searchKey, t } from '../../lib/i18n.svelte'
   import { editedModels, modelKeys, ownPrice, priceRate } from '../../lib/pricing'
@@ -44,9 +48,12 @@
   const checkingPrices = $derived(draft.checking)
   /** The cell being typed in when its text is not its price yet, so Save works before the cell is left. */
   let typed = $state<string | null>(null)
-  /** Cells whose text is not a price, by `model:rate`: the text stays so it can be fixed. */
-  let bad = $state<Record<string, string>>({})
-  const hasBad = $derived(Object.keys(bad).length > 0)
+  const bad = $derived(draft.bad)
+  /** A rate cell's text that is not a price; only the cache rates may be left empty. */
+  const notPrice = (key: string, raw: string) => priceRate(raw) === null && (raw.trim() !== '' || /:(input|output)$/.test(key))
+  // a cell typed back to a price counts at once, so Save works before the cell is left
+  const badKeys = $derived(Object.keys(bad).filter((k) => notPrice(k, bad[k])))
+  const hasBad = $derived(badKeys.length > 0)
   const pricingDirty = $derived(!!pricing && canon(pricing) !== draft.loaded)
   let priceCheck = $state('')
   let checkError = $state('')
@@ -65,11 +72,12 @@
   /** `keepDraft`: a read that comes back after the user edited the list only updates the status. */
   async function loadPricing(keepDraft = false) {
     const p = await api.pricing()
-    if (keepDraft && (pricingDirty || typed !== null || hasBad)) {
+    if (keepDraft && draft.restarts === restartCount() && (pricingDirty || typed !== null || Object.keys(bad).length > 0)) {
       draft.status = p.status
       return
     }
-    bad = {}
+    draft.restarts = restartCount()
+    draft.bad = {}
     draft.pricing = p.file
     draft.loaded = canon(p.file)
     draft.origin = p.origin
@@ -176,7 +184,7 @@
   const num = priceRate
 
   const forget = (id: string) => {
-    for (const k of RATE_KEYS) delete bad[`${id}:${k}`]
+    for (const k of RATE_KEYS) delete draft.bad[`${id}:${k}`]
   }
   function revert(m: ModelPrice) {
     const b = baseOf(m)
@@ -226,18 +234,17 @@
     typed = null
     const v = num(raw)
     if (v === null && (raw.trim() !== '' || k === 'input' || k === 'output')) {
-      bad[`${m.id}:${k}`] = raw
+      draft.bad[`${m.id}:${k}`] = raw
       return
     }
-    delete bad[`${m.id}:${k}`]
+    delete draft.bad[`${m.id}:${k}`]
     m[k] = v as number
   }
-  const firstBad = $derived.by(() => {
-    const key = Object.keys(bad)[0]
-    if (!key) return ''
+  const cellError = (key: string) => {
     const at = key.lastIndexOf(':')
     return t('settings.pricing.cellInvalid', { model: key.slice(0, at), field: priceLabel[key.slice(at + 1) as (typeof RATE_KEYS)[number]] })
-  })
+  }
+  const firstBad = $derived(hasBad ? cellError(badKeys[0]) : '')
 
   /** What the last save or reset did, by its buttons, since the page top may be out of view. */
   let result = $state<{ text: string; error: boolean } | null>(null)
@@ -251,6 +258,9 @@
   /** While a save or a reset runs the list takes no edits, so the file read back after it cannot drop one. */
   const saving = $derived(draft.saving)
   async function savePricing() {
+    // the cell still being typed in goes into the list first: a click does not always take its focus
+    const cell = document.activeElement
+    if (cell instanceof HTMLInputElement && cell.classList.contains('cell')) cell.blur()
     // a cell left with text that is not a price is fixed first; its line says so
     if (!pricing || draft.saving || hasBad) return
     draft.saving = true
@@ -386,7 +396,7 @@
           </tr>
         </thead>
         <tbody>
-          {#each listed as m (m.id)}
+          {#each listed as m, i (m.id)}
             {@const base = baseOf(m)}
             <tr>
               <th scope="row" title={m.notes ?? ''}>
@@ -405,11 +415,17 @@
                     inputmode="decimal"
                     aria-label="{m.id}: {priceLabel[k]}"
                     aria-invalid={key in bad || undefined}
-                    aria-describedby={key in bad ? 'price-cell-error' : undefined}
+                    aria-describedby={key in bad ? `price-cell-error-${i}-${k}` : undefined}
                     value={bad[key] ?? fmtInput(m[k])}
-                    oninput={(e) => (typed = e.currentTarget.value !== (bad[key] ?? fmtInput(m[k])) ? key : null)}
+                    oninput={(e) => {
+                      const raw = e.currentTarget.value
+                      // a marked cell keeps its text in the draft, so fixing it is seen before the cell is left
+                      if (key in bad) draft.bad[key] = raw
+                      typed = key in bad || raw !== fmtInput(m[k]) ? key : null
+                    }}
                     onchange={(e) => commit(m, k, e.currentTarget.value)}
                   />
+                  {#if key in bad}<span class="sr-only" id="price-cell-error-{i}-{k}">{cellError(key)}</span>{/if}
                 </td>
               {/each}
               <td class="act">
@@ -469,7 +485,8 @@
               </div>
               <p class="note" class:bad={!!ownError} role={ownError ? 'alert' : undefined}>{ownError || t('settings.pricing.ownHint')}</p>
             {:else if here}
-              <div class="pick">
+              <!-- Escape closes it as the price row does, unless an open list took the key first -->
+              <div class="pick" role="presentation" onkeydown={(e) => e.key === 'Escape' && !e.defaultPrevented && ((open = null), focusOn(offHead))}>
                 <span>{t('settings.pricing.aliasAs')}</span>
                 <Select label={t('settings.pricing.aliasTo')} bind:value={aliasTo} minWidth={200} searchable placeholder="—" options={pricing.models.map((x) => ({ value: x.id, label: x.id }))} />
                 <span class="spacer"></span>
@@ -667,12 +684,12 @@
     text-align: left;
     white-space: nowrap;
   }
-  .prices th:first-child,
-  .prices td:first-child {
+  .prices thead tr:first-child > th:first-child,
+  .prices tbody > tr > :first-child {
     padding-left: 14px;
   }
-  .prices th:last-child,
-  .prices td:last-child {
+  .prices thead tr:first-child > th:last-child,
+  .prices tbody > tr > :last-child {
     padding-right: 14px;
   }
   .prices tbody tr:last-child > * {
@@ -741,12 +758,12 @@
       padding-left: 3px;
       padding-right: 3px;
     }
-    .prices th:first-child,
-    .prices td:first-child {
+    .prices thead tr:first-child > th:first-child,
+    .prices tbody > tr > :first-child {
       padding-left: 14px;
     }
-    .prices th:last-child,
-    .prices td:last-child {
+    .prices thead tr:first-child > th:last-child,
+    .prices tbody > tr > :last-child {
       padding-right: 14px;
     }
     .prices thead th {
@@ -774,17 +791,18 @@
     color: var(--bad-ink);
   }
   /* a fixed width, so the columns stay put when an Undo or Remove appears */
-  .prices th:last-child,
-  .prices td:last-child {
+  .prices thead tr:first-child > th:last-child,
+  .prices tbody > tr > :last-child {
     width: 72px;
     min-width: 72px;
     text-align: right;
   }
   @container main (max-width: 720px) {
-    .prices th:last-child,
-    .prices td:last-child {
-      width: 60px;
-      min-width: 60px;
+    .prices thead tr:first-child > th:last-child,
+    .prices tbody > tr > :last-child {
+      /* room for "Remove" beside the edge */
+      width: 66px;
+      min-width: 66px;
     }
   }
   .empty {
@@ -922,7 +940,8 @@
   }
   .bar.float {
     position: sticky;
-    bottom: 0;
+    /* flush with the window's bottom: the page's own room below would leave rows showing under it */
+    bottom: calc(-1 * var(--page-end, 0px));
     z-index: 2;
   }
   .bar-note {

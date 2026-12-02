@@ -79,7 +79,9 @@ describe('the cache misses card', () => {
     toggle.click()
     flushSync()
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    const rows = [...t.querySelectorAll('tr.detail .events li')]
+    const rows = [...t.querySelectorAll('tr.detail .events li:not(.older)')]
+    // the project's total, for when its column has gone
+    expect(t.querySelector('tr.detail .events li.total')?.textContent).toMatch(/^Written again: /)
     expect(rows.map((r) => r.querySelector('.what')?.textContent)).toEqual(['The 5-minute lifetime ran out', 'Rebuilt after a compaction or clearing', 'Tool definitions changed, The 5-minute lifetime ran out (2 misses)'])
     expect(rows[0].querySelector('.where .model')?.textContent).toBe('Opus 5.5')
     expect(rows[2].querySelector<HTMLElement>('.chip')?.title).toBe('a-very-long-branch-name')

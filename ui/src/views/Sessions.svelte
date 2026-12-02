@@ -8,6 +8,7 @@
   import StatCell from '../components/StatCell.svelte'
   import Icon from '../components/Icon.svelte'
   import Segmented from '../components/Segmented.svelte'
+  import Select from '../components/Select.svelte'
   import SessionTimeline from '../components/SessionTimeline.svelte'
   import Turns from '../components/Turns.svelte'
   import { unfold } from '../lib/motion'
@@ -133,6 +134,12 @@
     if (k === 'duration' && (sortKey === 'hit' || sortKey === 'requests')) return 'opt3'
     return drop ?? ''
   }
+  // the right-most column in a narrow window, which keeps the card's inset: the cost, or the cache hit rate sorted by it
+  // (sorted by the largest context, that column is the last one anyway)
+  const edgeKey = $derived(sortKey === 'hit' ? 'hit' : sortKey === 'context' ? null : 'cost')
+  // a row's details show the request count and the length while their columns are dropped
+  const requestsDrop = $derived(dropOf('requests', 'opt3'))
+  const durationDrop = $derived(dropOf('duration', 'opt5'))
   const cols: [Key | null, string, boolean, Drop?][] = [
     ['started', 'sessions.started', false],
     [null, 'sessions.project', false],
@@ -183,6 +190,21 @@
     <div class="head">
       <h2>{t('sessions.list')}</h2>
       <span class="spacer"></span>
+      <!-- where a sortable column makes way, its order is still picked here -->
+      {#if (data?.sessions.length ?? 0) > 1}
+        <span class="narrow-sort">
+          <Select
+            label={t('table.sort')}
+            prefix={t('table.sort')}
+            value={sortKey}
+            options={cols.flatMap(([k, label]) => (k ? [{ value: k, label: t(label) }] : []))}
+            onchange={(v) => {
+              sortKey = v as Key
+              desc = true
+            }}
+          />
+        </span>
+      {/if}
       <input class="field search" type="search" placeholder={t('sessions.search')} aria-label={t('sessions.search')} bind:value={query} />
     </div>
     {#if data.sessions.length === 0}
@@ -190,13 +212,13 @@
     {:else if rows.length === 0}
       <p class="muted pad">{t('sessions.noMatch')}</p>
     {:else}
-      <div class="scroll" bind:clientWidth={visibleW} style:--visible="{visibleW}px">
+      <div class="scroll" bind:clientWidth={visibleW} style:--visible={visibleW ? `${visibleW}px` : undefined}>
         <table>
           <thead>
             <tr>
               <th scope="col" class="toggle-col"><span class="sr-only">{t('sessions.detail')}</span></th>
               {#each cols as [k, label, num, drop] (label)}
-                <th scope="col" class={dropOf(k, drop)} class:num class:edge={k === 'cost' && sortKey !== 'hit' && sortKey !== 'context'} aria-sort={k && sortKey === k ? (desc ? 'descending' : 'ascending') : undefined}>
+                <th scope="col" class={dropOf(k, drop)} class:num class:edge={k === edgeKey} aria-sort={k && sortKey === k ? (desc ? 'descending' : 'ascending') : undefined}>
                   {#if k}
                     <button class="sort" class:active={sortKey === k} onclick={() => sortBy(k)}>
                       {t(label)}{#if sortKey === k}<span aria-hidden="true">{desc ? '↓' : '↑'}</span>{/if}
@@ -226,8 +248,8 @@
                 <td class="num {dropOf('duration', 'opt5')}">{fmtSpan(dur(s))}</td>
                 <td class="num {dropOf('requests', 'opt3')}">{fmtInt(s.totals.events)}</td>
                 <td class="num">{fmtCompact(s.totals.total_tokens)}</td>
-                <td class="num" class:edge={sortKey !== 'hit' && sortKey !== 'context'}>{s.totals.unpriced_events === s.totals.events ? '—' : fmtMoney(s.totals.cost_usd)}</td>
-                <td class="num {dropOf('hit', 'opt2')}">{prompt(s) > 0 ? fmtPct(hit(s) * 100, 1) : '—'}</td>
+                <td class="num" class:edge={edgeKey === 'cost'}>{s.totals.unpriced_events === s.totals.events ? '—' : fmtMoney(s.totals.cost_usd)}</td>
+                <td class="num {dropOf('hit', 'opt2')}" class:edge={edgeKey === 'hit'}>{prompt(s) > 0 ? fmtPct(hit(s) * 100, 1) : '—'}</td>
                 <td class="num {dropOf('context', 'opt4')}">{s.max_context ? fmtCompact(s.max_context) : '—'}</td>
               </tr>
               {#if isOpen}
@@ -267,11 +289,14 @@
                             </div>
                           </div>
                           <div class="meta">
-                            <span class="tool" title={t('sessions.tool')}>
-                              <i class="dot" style:background={toolColor[s.tool]}></i><span class="ink">{toolLabel(s.tool)}</span>
-                              {#if s.client}<span>{clientLabel(`${s.tool}:${s.client}`, s.client)}</span>{/if}
-                              <span class="when-opt3">{t('sessions.requests')} <span class="ink">{fmtInt(s.totals.events)}</span></span>
-                              <span class="when-opt5">{t('sessions.duration')} <span class="ink">{fmtSpan(dur(s))}</span></span>
+                            <span class="lead">
+                              <span class="tool" title={t('sessions.tool')}>
+                                <i class="dot" style:background={toolColor[s.tool]}></i><span class="ink">{toolLabel(s.tool)}</span>
+                                {#if s.client}<span>{clientLabel(`${s.tool}:${s.client}`, s.client)}</span>{/if}
+                              </span>
+                              <!-- each where its column has gone at this width and order -->
+                              {#if requestsDrop}<span class="when-{requestsDrop}">{t('sessions.requests')} <span class="ink">{fmtInt(s.totals.events)}</span></span>{/if}
+                              {#if durationDrop}<span class="when-{durationDrop}">{t('sessions.duration')} <span class="ink">{fmtSpan(dur(s))}</span></span>{/if}
                             </span>
                             <span class="id">
                               <code title={t('sessions.id')}>{s.session_id}</code>
@@ -320,6 +345,14 @@
   }
   .search {
     width: min(320px, 100%);
+  }
+  .narrow-sort {
+    display: none;
+  }
+  @container main (max-width: 970px) {
+    .narrow-sort {
+      display: block;
+    }
   }
   .scroll {
     overflow-x: auto;
@@ -471,7 +504,9 @@
     margin-right: 4px;
     white-space: nowrap;
   }
-  tr.open td {
+  /* while its details are still folding shut too, so no line or tint flashes back */
+  tr.open td,
+  tr.toggles:has(+ tr.detail) > td {
     border-bottom-color: transparent;
   }
   /* as with the findings on the Tips page, a row that opens shows it when the pointer is over it */
@@ -479,7 +514,7 @@
     transition: background-color 150ms var(--ease);
   }
   @media (hover: hover) and (pointer: fine) {
-    tr.toggles:not(.open):hover > td {
+    tr.toggles:not(.open):not(:has(+ tr.detail)):hover > td {
       background: color-mix(in srgb, var(--ink) 2.5%, transparent);
     }
     tr.toggles:hover .toggle-col .btn {
@@ -611,6 +646,14 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
+  }
+  /* the tool, then what the dropped columns held, wrapping in a narrow window instead of being cut off */
+  .lead {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    row-gap: 4px;
+    min-width: 0;
   }
   .tool .dot {
     margin-right: 2px;

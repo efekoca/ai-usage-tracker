@@ -46,6 +46,25 @@ describe('RowMore', () => {
     expect(labels()).toEqual(['Requests', 'Share'])
   })
 
+  it('never opens empty: with no column dropped it lists them all', () => {
+    const button = render([])
+    button.click()
+    flushSync()
+    expect(labels()).toEqual(['Tokens', 'Requests', 'Share'])
+  })
+
+  it('stays inside a short window and scrolls there instead', () => {
+    const button = render(['requests', 'share'])
+    const height = window.innerHeight
+    // 300 px high, the button 120 px from the top: 168 px below, more than the 108 px above
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 300 })
+    button.getBoundingClientRect = () => ({ top: 108, bottom: 132, left: 380, right: 406, width: 26, height: 24, x: 380, y: 108, toJSON: () => ({}) })
+    button.click()
+    flushSync()
+    expect([pop()?.style.top, pop()?.style.maxHeight]).toEqual(['136px', '156px'])
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: height })
+  })
+
   it('closes with Escape and gives the keyboard back to its button', async () => {
     const button = render(['share'])
     button.click()

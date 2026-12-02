@@ -242,7 +242,24 @@
   </div>
 
   <section class="card table-card">
-    <h2 class="pad">{t('history.table')}</h2>
+    <div class="pad head">
+      <h2>{t('history.table')}</h2>
+      <!-- where a sortable column makes way, its order is still picked here -->
+      {#if rows.length > 1}
+        <span class="narrow-sort">
+          <Select
+            label={t('table.sort')}
+            prefix={t('table.sort')}
+            value={sortKey}
+            options={(['start', 'peak', 'toFull', 'local'] as const).map((k) => ({ value: k, label: t(`history.col.${k}`) }))}
+            onchange={(v) => {
+              sortKey = v as typeof sortKey
+              sortDesc = true
+            }}
+          />
+        </span>
+      {/if}
+    </div>
     {#if rows.length === 0}
       <p class="muted pad empty">{t('history.none')}</p>
     {:else}
@@ -280,7 +297,7 @@
                   {#if early(w)}<span class="subtle small trail early">{t('history.state.early')}</span>{/if}
                 </td>
                 <td class="num" class:opt3={sortKey === 'local'} class:opt4={sortKey !== 'toFull'}>{toFull(w) === null ? '—' : fmtSpan(toFull(w)!)}</td>
-                <td class="num" class:opt3={sortKey !== 'local'}>
+                <td class="num local" class:opt3={sortKey !== 'local'}>
                   {#if w.local.requests === 0}—{:else}{fmtCompact(w.local.tokens)} <span class="subtle trail">{fmtMoney(w.local.cost_usd)}</span>{/if}
                 </td>
                 <td class="num opt">{fmtInt(w.readings)}</td>
@@ -513,6 +530,24 @@
   .pad {
     padding: 10px 20px 0;
   }
+  .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+  }
+  .head h2 {
+    flex: 1;
+    margin: 0;
+  }
+  .narrow-sort {
+    display: none;
+  }
+  @container main (max-width: 890px) {
+    .narrow-sort {
+      display: block;
+    }
+  }
   .foot {
     padding-bottom: 10px;
   }
@@ -639,10 +674,26 @@
     .opt4 {
       display: none;
     }
+    /* sorted by time to fill or local use, that column stays: its heading and its cost go on two lines */
+    th[data-col] .sort {
+      white-space: normal;
+    }
+    .local .trail {
+      display: block;
+      margin-left: 0;
+    }
   }
   @container main (max-width: 600px) {
     .status {
       white-space: normal;
+    }
+    /* a state over two lines keeps its dot by the first */
+    .state {
+      align-items: flex-start;
+    }
+    .state i {
+      flex: none;
+      margin-top: 6px;
     }
   }
   /* the button that shows what the row has dropped, from the first step on */
@@ -657,6 +708,12 @@
     .table-card th.row-more,
     .table-card td.row-more {
       display: table-cell;
+    }
+  }
+  /* while the details button is hidden, the column before it is the last one and keeps the card's inset */
+  @container main not (max-width: 1090px) {
+    .table-card :is(th, td):has(+ .row-more) {
+      padding-right: 20px;
     }
   }
 </style>

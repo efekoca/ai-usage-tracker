@@ -41,7 +41,8 @@
       status = { ok: true, text: t('report.saved') }
     } catch (e) {
       const code = String(e)
-      status = { ok: false, text: t('report.failed', { e: has(`report.err.${code}`) ? t(`report.err.${code}`) : code }) }
+      const known = [`report.err.${code}`, `settings.data.err.${code}`].find(has)
+      status = { ok: false, text: t('report.failed', { e: known ? t(known) : code }) }
     } finally {
       busy = false
     }
@@ -53,11 +54,17 @@
       status = { ok: false, text: t('common.error', { e: String(e) }) }
     }
   }
-  const chooseFolder = () =>
-    attempt(async () => {
+  // one folder dialog at a time
+  let choosing = false
+  const chooseFolder = async () => {
+    if (choosing) return
+    choosing = true
+    await attempt(async () => {
       const dir = await openDialog({ directory: true })
       if (typeof dir === 'string') await saveSettings({ weekly_report_dir: dir })
     })
+    choosing = false
+  }
 </script>
 
 <section class="card group">

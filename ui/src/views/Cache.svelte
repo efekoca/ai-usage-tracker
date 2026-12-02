@@ -379,4 +379,10 @@
       display: table-cell;
     }
   }
+  /* while the details button is hidden, the column before it is the last one and keeps the card's inset */
+  @container main not (max-width: 960px) {
+    .table-card :is(th, td):has(+ .row-more) {
+      padding-right: 20px;
+    }
+  }
 </style>

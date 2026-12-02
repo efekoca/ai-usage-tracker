@@ -21,7 +21,7 @@ vi.mock('./api', () => ({
   },
 }))
 
-const { app, back, goBack, init, navigate, refresh, saveSettings, setFilter, setPeriod } = await import('./store.svelte')
+const { app, back, goBack, init, navigate, readableShare, refresh, restartCount, saveSettings, setFilter, setPeriod } = await import('./store.svelte')
 
 afterEach(() => {
   vi.useRealTimers()
@@ -44,7 +44,9 @@ describe('the app state', () => {
     await vi.waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(2))
     expect(app.report).not.toBeNull()
 
+    const before = restartCount()
     handlers.get('settings-changed')!({ ...settings, onboarded: false })
+    expect(restartCount(), 'a price draft kept across pages is read again').toBe(before + 1)
     expect(app.filter).toEqual({})
     expect(app.report).toBeNull()
     expect(app.limits).toEqual([])
@@ -256,17 +258,31 @@ describe('a new day', () => {
     mocks.report.mockResolvedValue(report(1))
     setPeriod({ kind: 'days7' })
     await vi.advanceTimersByTimeAsync(0)
-    expect(events()).toBe(1)
+    expect([events(), app.stale]).toEqual([1, false])
 
     let answer: (r: Report) => void = () => {}
     mocks.report.mockReturnValueOnce(new Promise<Report>((r) => (answer = r)))
     setPeriod({ kind: 'today' })
     await vi.advanceTimersByTimeAsync(100)
-    expect(events()).toBe(1)
+    expect([events(), app.stale], 'the old figures stay a moment, marked as old').toEqual([1, true])
     await vi.advanceTimersByTimeAsync(400)
-    expect(app.report).toBeNull()
+    expect([app.report, app.stale]).toEqual([null, false])
     answer(report(2))
     await vi.advanceTimersByTimeAsync(0)
     expect(events()).toBe(2)
+
+    mocks.report.mockResolvedValueOnce(report(3))
+    setPeriod({ kind: 'days7' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect([events(), app.stale], 'a quick answer replaces them at once').toEqual([3, false])
+  })
+
+  it('keeps a system accent readable as text in both themes', () => {
+    const light = (c: string) => readableShare(c, '#0e1220', '#f3f4f8', 85)
+    const dark = (c: string) => readableShare(c, '#ffffff', '#1e222d', 70)
+    expect([light('#2f6feb'), dark('#2f6feb')], 'the default blue is left as it is').toEqual([85, 70])
+    // macOS yellow and Windows' dark blue
+    expect(light('#ffc600')).toBeLessThan(85)
+    expect(dark('#003e92')).toBeLessThan(70)
   })
 })

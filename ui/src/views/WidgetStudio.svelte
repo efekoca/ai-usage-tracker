@@ -229,8 +229,21 @@
     const all = (data?.providers ?? providers) as Provider[]
     return all.includes(p) && providerOn(p) && all.filter(providerOn).length === 1
   }
+  // one question at a time: a second click while the system dialog is up asks nothing
+  let asking = false
   async function reset() {
-    if (!(await ask(t('ws.resetConfirm'), { title: t('ws.reset'), kind: 'warning' }).catch(() => false))) return
+    if (asking) return
+    asking = true
+    let sure: boolean
+    try {
+      sure = await ask(t('ws.resetConfirm'), { title: t('ws.reset'), kind: 'warning' })
+    } catch (e) {
+      saveError = t('common.error', { e: String(e) })
+      return
+    } finally {
+      asking = false
+    }
+    if (!sure) return
     const d: WidgetSettings = {
       visible: ws.visible, opacity: 0.85, size: 'm', scale: 1, x: ws.x, y: ws.y, points: ws.points, anchor: 'bottom-right', auto_hide_fullscreen: true,
       layout: 'horizontal',

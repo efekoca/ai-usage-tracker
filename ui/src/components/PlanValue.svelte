@@ -16,6 +16,9 @@
   let plans = $state<PlansFile | null>(null)
   let value = $state<PlanValue | null>(null)
   let failed = $state('')
+  /** A plan or price the app refused to keep; said above the table. */
+  let saveFailed = $state('')
+  const kept = (p: Promise<void>) => p.then(() => (saveFailed = ''), (e) => (saveFailed = String(e)))
 
   const today = $derived(new Date(`${app.today}T00:00:00`))
   // a billing period can start a day before the last 30 days
@@ -47,28 +50,30 @@
   const used = $derived(providers.filter((p) => (value?.providers.find((x) => x.provider === p)?.events ?? 0) > 0))
 
   function setPlan(p: Provider, id: string) {
-    saveSettings((c) => choosePlan(c, p, id))
+    kept(saveSettings((c) => choosePlan(c, p, id)))
   }
   /** False for text that is not a price, which changes nothing; an empty field removes the custom price. */
   function setPrice(p: Provider, raw: string): boolean {
     const v = parseNumber(raw)
     if (raw.trim() !== '' && !(v !== null && v > 0)) return false
-    saveSettings((c) => {
-      const next = { ...c.plan_prices }
-      if (v !== null && v > 0) next[p] = v
-      else delete next[p]
-      return { plan_prices: next }
-    })
+    kept(
+      saveSettings((c) => {
+        const next = { ...c.plan_prices }
+        if (v !== null && v > 0) next[p] = v
+        else delete next[p]
+        return { plan_prices: next }
+      }),
+    )
     return true
   }
 
   function setAccountPlan(id: string, plan: string) {
-    saveSettings((c) => ({ account_plans: { ...c.account_plans, [id]: plan } }))
+    kept(saveSettings((c) => ({ account_plans: { ...c.account_plans, [id]: plan } })))
   }
   function setAccountPrice(key: string, raw: string): boolean {
     const v = parseNumber(raw)
     if (!(v !== null && v > 0)) return false
-    saveSettings((c) => ({ account_prices: { ...c.account_prices, [key]: v } }))
+    kept(saveSettings((c) => ({ account_prices: { ...c.account_prices, [key]: v } })))
     return true
   }
 
@@ -197,7 +202,7 @@
   {#if value && plans && (summary.lines.length || summary.missing)}
     <!-- each provider's use against its plan on one scale: the white mark is the plan price, the bar how far use goes past it -->
     <section class="card value-strip" aria-label={t('value.title')}>
-      <div class="vs-row">
+      <div class="vs-row" class:bare={!summary.lines.length}>
         <div class="vs-head">
           <span class="vs-title with-help">
             {t('value.title')}
@@ -216,12 +221,12 @@
                   <BrandIcon provider={item.provider} size={13} color={markTint(item.provider)} />
                   <span class="vs-prov">{t(`provider.${item.provider}`)}</span>
                   {#if item.plan}<span class="vs-plan">{item.plan}</span>{/if}
-                  {#if period === 'mixed'}<span class="vs-plan">{t(item.cycle ? 'value.compact.thisCycle' : 'value.compact.last30')}</span>{/if}
+                  {#if period === 'mixed'}<span class="vs-when">{t(item.cycle ? 'value.compact.thisCycle' : 'value.compact.last30')}</span>{/if}
                 </span>
                 <span class="vs-track" role="img" aria-label={t('value.compact.aria', { provider: t(`provider.${item.provider}`), x: fmtDec(item.ratio, item.ratio < 10 ? 1 : 0) })}>
                   <i class="vs-fill" style="width:{at(item.ratio)};background:{tint(item.provider) ?? providerColor[item.provider]}"></i>
                   <i class="vs-mark" style="left:{at(1)}"></i>
-                  {#if i === 0}<span class="vs-mark-label" style="left:{at(1)}">{t('value.compact.planMark')}</span>{/if}
+                  {#if i === 0}<span class="vs-mark-label" class:from-mark={1 / scale < 0.22} style="left:{at(1)}">{t('value.compact.planMark')}</span>{/if}
                 </span>
                 <b class="vs-val num">{multiple(item.ratio)}</b>
               </div>
@@ -251,6 +256,7 @@
     <span class="subtle small">{t(lead)}</span>
   </div>
 
+  {#if saveFailed}<p class="error small" role="alert">{t('common.error', { e: saveFailed })}</p>{/if}
   {#if failed && (!value || !plans)}
     <p class="muted small">{t('common.error', { e: failed })}</p>
   {:else if !value || !plans}
@@ -397,9 +403,14 @@
     font-weight: 600;
   }
   .vs-lead,
-  .vs-plan {
+  .vs-plan,
+  .vs-when {
     font-size: 12px;
     color: var(--ink-3);
+  }
+  /* no plan picked yet: the words take the room the gauges would, the link stays at the end */
+  .vs-row.bare .vs-head {
+    flex: 1 1 auto;
   }
   .vs-lead {
     line-height: 1.45;
@@ -430,7 +441,8 @@
     font-size: 13px;
     font-weight: 500;
   }
-  .vs-plan {
+  .vs-plan,
+  .vs-when {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -466,6 +478,10 @@
     font-size: 10.5px;
     color: var(--ink-3);
     white-space: nowrap;
+  }
+  /* a mark close to the start: the words run on from it instead of over the name */
+  .vs-mark-label.from-mark {
+    transform: translateX(-1px);
   }
   .vs-val {
     font-size: 20px;
@@ -517,6 +533,14 @@
     .vs-plan {
       display: none;
     }
+    /* which period a row counts still shows, under its name */
+    .vs-name {
+      flex-wrap: wrap;
+      row-gap: 2px;
+    }
+    .vs-when {
+      flex-basis: 100%;
+    }
     .vs-val {
       font-size: 17px;
     }
@@ -531,6 +555,10 @@
   }
   section {
     margin-bottom: 16px;
+  }
+  .error {
+    margin: 0 0 10px;
+    color: var(--bad-ink);
   }
   .card-head {
     display: flex;

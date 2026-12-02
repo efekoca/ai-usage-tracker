@@ -66,6 +66,37 @@ describe('the Share page', () => {
     expect(target.textContent).toContain('PDF report')
   })
 
+  it('keeps the card when the plan value cannot be read', async () => {
+    app.shareTab = 'cards'
+    const totals = {
+      events: 3,
+      tokens: { input: 10, cache_read: 0, cache_write: 0, cache_write_1h: 0, output: 5, reasoning: 0 },
+      total_tokens: 15,
+      cost: { input: 0, output: 0, cache_read: 0, cache_write: 0, web_search: 0 },
+      cost_usd: 0,
+      unpriced_events: 0,
+      unpriced_tokens: 0,
+      cache_read_with_writes: 0,
+      cache_write_with_reads: 0,
+      cache_savings_usd: 0,
+    }
+    mocks.report.mockResolvedValue({ totals, days_in_range: 30, active_days: 2, by_model: [], by_project: [], by_tool: [{ key: 'codex', label: 'codex', hidden: false, totals }], daily: [], heatmap: [], hourly: [] })
+    mocks.planValue.mockRejectedValue('plan service down')
+    mocks.plans.mockResolvedValue(null)
+    mocks.sessions.mockResolvedValue({ sessions: [] })
+    mocks.earlierTotals.mockResolvedValue(null)
+    const target = document.body.appendChild(document.createElement('div'))
+    const c = mount(Share, { target })
+    done.push(() => {
+      unmount(c)
+      target.remove()
+    })
+    await settle()
+    expect(mocks.planValue).toHaveBeenCalled()
+    expect(target.textContent).not.toContain('plan service down')
+    expect(target.querySelector('canvas')).not.toBeNull()
+  })
+
   it('asks for one file at a time and says why a save dialog failed', async () => {
     const { saveAs } = await import('../lib/dialogs')
     let answer: (v: string | null) => void = () => {}

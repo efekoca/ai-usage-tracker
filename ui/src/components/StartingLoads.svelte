@@ -67,7 +67,11 @@
     if (e.key in STEPS) i = Math.min(last, Math.max(0, from + STEPS[e.key]))
     else if (e.key === 'Home') i = 0
     else if (e.key === 'End') i = last
-    else return
+    else {
+      // the tip goes, the focus stays
+      if (e.key === 'Escape') hover = null
+      return
+    }
     e.preventDefault()
     hover = { row: rowKey(l), i }
   }
@@ -117,7 +121,7 @@
                   aria-valuenow={at + 1}
                   aria-valuetext={t('context.start.point', { at: fmtDateTime(l.starts[at].ts_ms), v: fmtCompact(l.starts[at].tokens) })}
                   onkeydown={(e) => key(e, l)}
-                  onfocus={() => (hover = { row: rowKey(l), i: l.starts.length - 1 })}
+                  onfocus={() => hover?.row !== rowKey(l) && (hover = { row: rowKey(l), i: l.starts.length - 1 })}
                   onblur={() => (hover = null)}
                 >
                   <svg
@@ -346,6 +350,12 @@
     .table-card th.row-more,
     .table-card td.row-more {
       display: table-cell;
+    }
+  }
+  /* while the details button is hidden, the column before it is the last one and keeps the card's inset */
+  @container main not (max-width: 960px) {
+    .table-card :is(th, td):has(+ .row-more) {
+      padding-right: 20px;
     }
   }
 </style>

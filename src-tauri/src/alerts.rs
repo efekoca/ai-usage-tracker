@@ -261,19 +261,23 @@ pub(crate) fn check(app: &AppHandle, s: &Settings, readings: &[Reading], caches:
         log::info!("cache notification");
         let refresh = [(REFRESH, refresh_label(f.tr))];
         let buttons: &[(&str, &str)] = if c.refreshable { &refresh } else { &[] };
-        let (data_dir, id) = (app.state::<crate::state::AppState>().data_dir.clone(), c.session_id.clone());
+        let (data_dir, id, expires) = (app.state::<crate::state::AppState>().data_dir.clone(), c.session_id.clone(), c.expires_ms);
         send_with(app, &format!("cache-{}", c.session_id), &title, &body, buttons, move |sent| {
             // one the system did not take is told again while there is time
             if matches!(sent, Sent::Failed) {
-                untell_cache(&data_dir, &id);
+                untell_cache(&data_dir, &id, expires, epoch);
             }
         });
     }
 }
 
-fn untell_cache(data_dir: &std::path::Path, session_id: &str) {
+/// Only the record this notification made: a late answer must not take back a newer expiry told
+/// meanwhile, nor write a record again after "Delete all data".
+fn untell_cache(data_dir: &std::path::Path, session_id: &str, expires_ms: i64, epoch: u64) {
     let mut told = CACHE_TOLD.lock().unwrap();
-    if let Some(told) = told.as_mut()
+    if epoch == self::epoch()
+        && let Some(told) = told.as_mut()
+        && told.get(session_id) == Some(&expires_ms)
         && told.remove(session_id).is_some()
         && let Ok(bytes) = serde_json::to_vec(&*told)
     {
@@ -361,7 +365,7 @@ fn route_text(r: &tracker_core::analytics::Route, names: &HashMap<String, String
         let v = shown_value(v, false);
         if tr { format!("%{v}") } else { format!("{v}%") }
     };
-    // requests after its reading: the figures are the reading's, not today's
+    // requests after its reading, or a reading over a day old: the figures are the reading's, not today's
     match (r.renewed, r.behind, tr) {
         (true, _, true) => format!("“{to}” ile devam edin: haftalık limiti sıfırlandı."),
         (true, _, false) => format!("Continue with “{to}”: its week has started again."),
@@ -374,12 +378,12 @@ fn route_text(r: &tracker_core::analytics::Route, names: &HashMap<String, String
             None => format!("Continue with “{to}”: weekly {} used.", pct(r.seven_day)),
         },
         (false, true, true) => match r.five_hour {
-            Some(five) => format!("“{to}” ile devam edin: son okumada haftalık {}, 5 saatlik {} doluydu. Sonra da kullanıldı.", pct(r.seven_day), pct(five)),
-            None => format!("“{to}” ile devam edin: son okumada haftalık {} doluydu. Sonra da kullanıldı.", pct(r.seven_day)),
+            Some(five) => format!("“{to}” ile devam edin: son okumada haftalık {}, 5 saatlik {} doluydu. Sonra değişmiş olabilir.", pct(r.seven_day), pct(five)),
+            None => format!("“{to}” ile devam edin: son okumada haftalık {} doluydu. Sonra değişmiş olabilir.", pct(r.seven_day)),
         },
         (false, true, false) => match r.five_hour {
-            Some(five) => format!("Continue with “{to}”: weekly {}, 5-hour {} used at its last reading. It was used after that too.", pct(r.seven_day), pct(five)),
-            None => format!("Continue with “{to}”: weekly {} used at its last reading. It was used after that too.", pct(r.seven_day)),
+            Some(five) => format!("Continue with “{to}”: weekly {}, 5-hour {} used at its last reading. It may have changed since.", pct(r.seven_day), pct(five)),
+            None => format!("Continue with “{to}”: weekly {} used at its last reading. It may have changed since.", pct(r.seven_day)),
         },
     }
 }
@@ -1266,8 +1270,8 @@ mod tests {
         assert_eq!(route_text(&r, &names, true), "“Kişisel” ile devam edin: haftalık %12, 5 saatlik %0 dolu.");
         assert_eq!(route_text(&tracker_core::analytics::Route { renewed: true, ..r.clone() }, &HashMap::new(), false), "Continue with “b”: its week has started again.");
         let behind = tracker_core::analytics::Route { behind: true, ..r };
-        assert_eq!(route_text(&behind, &names, true), "“Kişisel” ile devam edin: son okumada haftalık %12, 5 saatlik %0 doluydu. Sonra da kullanıldı.");
-        assert_eq!(route_text(&behind, &HashMap::new(), false), "Continue with “b”: weekly 12%, 5-hour 0% used at its last reading. It was used after that too.");
+        assert_eq!(route_text(&behind, &names, true), "“Kişisel” ile devam edin: son okumada haftalık %12, 5 saatlik %0 doluydu. Sonra değişmiş olabilir.");
+        assert_eq!(route_text(&behind, &HashMap::new(), false), "Continue with “b”: weekly 12%, 5-hour 0% used at its last reading. It may have changed since.");
     }
 
     #[test]
@@ -1309,6 +1313,21 @@ mod tests {
         assert_eq!(told.len(), 1, "one that ran out is forgotten");
         assert_eq!(cache_text(&first[0], 1, true), ("Önbellek 1 dakika sonra silinecek".into(), "notes (main)".into()));
         assert_eq!(cache_text(&cache("x", 0, 0), 5, false).0, "Cache runs out in 5 minutes");
+    }
+
+    #[test]
+    fn a_late_failed_answer_takes_back_only_its_own_cache_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = "late-answer-session";
+        let epoch = epoch();
+        CACHE_TOLD.lock().unwrap().get_or_insert_with(HashMap::new).insert(id.into(), 2_000);
+        // the first notice (expiry 1,000) failed only after the next expiry was told
+        untell_cache(dir.path(), id, 1_000, epoch);
+        assert_eq!(CACHE_TOLD.lock().unwrap().as_ref().unwrap().get(id), Some(&2_000));
+        untell_cache(dir.path(), id, 2_000, epoch.wrapping_sub(1));
+        assert_eq!(CACHE_TOLD.lock().unwrap().as_ref().unwrap().get(id), Some(&2_000), "from before a wipe");
+        untell_cache(dir.path(), id, 2_000, epoch);
+        assert_eq!(CACHE_TOLD.lock().unwrap().as_ref().unwrap().get(id), None);
     }
 
     #[test]

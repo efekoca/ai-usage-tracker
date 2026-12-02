@@ -161,7 +161,9 @@ fn open_until(limits: &[(LimitSnapshot, Option<String>)], target: Option<&str>, 
 }
 
 /// Sends the request, unless a scheduled run finds a window already open: then there is nothing to open.
-fn run(app: &AppHandle, day: Option<String>, earlier: &[Run]) -> Run {
+/// None when the run was called off before the request went out: "Delete all data" came, or a
+/// scheduled run's opener, source or setup is no longer on.
+fn run(app: &AppHandle, day: Option<String>, earlier: &[Run], wipes: u64) -> Option<Run> {
     use crate::capture::CliSignIn;
     let state = app.state::<AppState>();
     let s = state.settings.read().unwrap().clone();
@@ -174,23 +176,26 @@ fn run(app: &AppHandle, day: Option<String>, earlier: &[Run]) -> Run {
     let base = Run { at_ms, day: day.clone(), outcome: "failed".into(), resets_ms: None, tokens: None, error: None, account: account.clone() };
     // a request billed by use opens no plan window
     if sign_in == CliSignIn::OwnKey {
-        return Run { error: Some("claude_own_key".into()), ..base };
+        return Some(Run { error: Some("claude_own_key".into()), ..base });
     }
     let open = || open_until(&state.db().latest_owned_limits().unwrap_or_default(), account.as_deref(), at_ms).or_else(|| opened_until(earlier, account.as_deref(), at_ms));
     if day.is_some()
         && let Some(resets) = open()
     {
-        return Run { outcome: "open".into(), resets_ms: Some(resets), ..base };
+        return Some(Run { outcome: "open".into(), resets_ms: Some(resets), ..base });
     }
-    let Some(bin) = crate::capture::claude_binary(&s) else { return Run { error: Some("claude_not_found".into()), ..base } };
+    let Some(bin) = crate::capture::claude_binary(&s) else { return Some(Run { error: Some("claude_not_found".into()), ..base }) };
     let work = state.data_dir.join("claude-usage");
     if let Err(e) = std::fs::create_dir_all(&work) {
-        return Run { error: Some(e.to_string()), ..base };
+        return Some(Run { error: Some(e.to_string()), ..base });
     }
     let config = claude_usage::config_dir(&Env::from_system(), &s.extra_paths);
-    match claude_usage::open_window(&bin, &work, config.as_deref(), TIMEOUT) {
-        Ok(o) => Run { outcome: "sent".into(), resets_ms: o.resets_at.map(|r| r * 1000), tokens: Some(o.tokens), ..base },
-        Err(e) => Run { error: Some(error_code(&e.to_string())), ..base },
+    // asked again right before the request goes out: the settings may have changed meanwhile
+    let go = || state.capture.wipes.load(std::sync::atomic::Ordering::SeqCst) == wipes && (day.is_none() || may_run(&state.settings.read().unwrap()));
+    match claude_usage::open_window(&bin, &work, config.as_deref(), TIMEOUT, &go) {
+        Ok(o) => Some(Run { outcome: "sent".into(), resets_ms: o.resets_at.map(|r| r * 1000), tokens: Some(o.tokens), ..base }),
+        Err(claude_usage::UsageError::Stopped) => None,
+        Err(e) => Some(Run { error: Some(error_code(&e.to_string())), ..base }),
     }
 }
 
@@ -203,6 +208,7 @@ fn may_run(s: &Settings) -> bool {
 /// One run at a time; its outcome is kept and the limits are read again.
 fn run_and_keep(app: &AppHandle, day: Option<String>) -> Option<Run> {
     let state = app.state::<AppState>();
+    let wipes = state.capture.wipes.load(std::sync::atomic::Ordering::SeqCst);
     let earlier = {
         let mut b = BOOK.lock().unwrap();
         load(&state, &mut b);
@@ -213,11 +219,14 @@ fn run_and_keep(app: &AppHandle, day: Option<String>) -> Option<Run> {
         b.running = true;
         b.runs.clone()
     };
-    let wipes = state.capture.wipes.load(std::sync::atomic::Ordering::SeqCst);
-    let done = run(app, day, &earlier);
-    log::info!("window opener: {}", done.outcome);
+    let done = run(app, day, &earlier, wipes);
     let mut b = BOOK.lock().unwrap();
     b.running = false;
+    let Some(done) = done else {
+        log::info!("window opener: called off before the request");
+        return None;
+    };
+    log::info!("window opener: {}", done.outcome);
     // "Delete all data" came while it ran: its record goes with the rest
     if state.capture.wipes.load(std::sync::atomic::Ordering::SeqCst) == wipes {
         b.runs.push(done.clone());

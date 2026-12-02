@@ -186,7 +186,7 @@
       {#if showToolbar}
         <Toolbar controls={toolbarControls} />
       {/if}
-      <div class="page" class:titled={!showToolbar} bind:this={page} aria-busy={app.loading}>
+      <div class="page" class:titled={!showToolbar} class:stale={app.stale} bind:this={page} aria-busy={app.loading}>
         {#if app.error}
           <div class="banner error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: app.error })}</div>
         {/if}
@@ -334,7 +334,7 @@
     font-weight: 600;
   }
   li button.active :global(svg) {
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .spacer {
     flex: 1;
@@ -409,7 +409,15 @@
     overflow-y: auto;
     /* the scrollbar's room is kept, so opening a row that makes the page scroll doesn't narrow everything by its width */
     scrollbar-gutter: stable;
-    padding: 6px 28px 32px;
+    /* the room below the last card, which a bar sticking to the bottom reaches into */
+    --page-end: 32px;
+    padding: 6px 28px var(--page-end);
+    transition: opacity 150ms ease;
+  }
+  /* the figures of the period or filter left behind, for the moment until the new ones come; a quick answer never dims */
+  .page.stale {
+    opacity: 0.45;
+    transition-delay: 80ms;
   }
   /* icon-only sidebar; names remain as tooltips and, visually hidden, for screen readers */
   @media (max-width: 1100px) {
@@ -511,7 +519,8 @@
   /* the same width as the toolbar's, so its title, the back link and the page keep one left edge */
   @container main (max-width: 1040px) {
     .page {
-      padding: 6px 20px 28px;
+      --page-end: 28px;
+      padding: 6px 20px var(--page-end);
     }
     .back {
       padding: 12px 20px 0;

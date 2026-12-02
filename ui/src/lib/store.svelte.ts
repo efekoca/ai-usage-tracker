@@ -24,6 +24,8 @@ export const app = $state({
   periodPreset: null as 'lastWeek' | 'lastMonth' | null,
   filter: {} as Filter,
   report: null as Report | null,
+  /** The report shown was read for another period or filter, and the new one is on its way. */
+  stale: false,
   limits: [] as LimitView[],
   /** Codex and Claude accounts; a provider has none while it has only one, and then nothing about accounts shows. */
   accounts: [] as Account[],
@@ -241,9 +243,11 @@ export function applyAppearance(s: Settings, info: AppInfo | null) {
   if (s.accent === 'system' && info?.accent_color) {
     root.style.setProperty('--accent', info.accent_color)
     root.style.setProperty('--accent-ink', inkOn(info.accent_color))
+    // a light system color (yellow, green) is darkened, a dark one lightened, until its text reads at 4.5:1
+    root.style.setProperty('--accent-share-light', `${readableShare(info.accent_color, '#0e1220', '#f3f4f8', 85)}%`)
+    root.style.setProperty('--accent-share-dark', `${readableShare(info.accent_color, '#ffffff', '#1e222d', 70)}%`)
   } else {
-    root.style.removeProperty('--accent')
-    root.style.removeProperty('--accent-ink')
+    for (const v of ['--accent', '--accent-ink', '--accent-share-light', '--accent-share-dark']) root.style.removeProperty(v)
   }
   i18n.lang = resolveLang(s.language)
   i18n.currency = s.currency || 'USD'
@@ -251,15 +255,35 @@ export function applyAppearance(s: Settings, info: AppInfo | null) {
   root.lang = i18n.lang
 }
 
-/** Black or white text, whichever contrasts more with a hex background. */
-function inkOn(hex: string): string {
-  const n = parseInt(hex.slice(1), 16)
+const rgb = (hex: string) => {
+  const n = parseInt(hex.slice(1, 7), 16)
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+}
+function luminance([r, g, b]: number[]): number {
   const lin = (c: number) => {
     const v = c / 255
     return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
   }
-  const L = 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255)
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+}
+const contrast = (a: number[], b: number[]) => {
+  const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p)
+  return (x + 0.05) / (y + 0.05)
+}
+
+/** Black or white text, whichever contrasts more with a hex background. */
+function inkOn(hex: string): string {
+  const L = luminance(rgb(hex))
   return (L + 0.05) / 0.05 > 1.05 / (L + 0.05) ? '#0b0b0b' : '#ffffff'
+}
+
+/** The largest share of `accent`, at most `most` %, that mixed with `ink` (as CSS color-mix in srgb) reads at 4.5:1 on `bg`. */
+export function readableShare(accent: string, ink: string, bg: string, most: number): number {
+  const [a, k, b] = [rgb(accent), rgb(ink), rgb(bg)]
+  for (let p = most; p > 0; p -= 5) {
+    if (contrast(a.map((c, i) => (c * p + k[i] * (100 - p)) / 100), b) >= 4.5) return p
+  }
+  return 0
 }
 
 let refreshTimer: ReturnType<typeof setTimeout> | undefined
@@ -288,7 +312,15 @@ async function reload(data: boolean) {
   const scope = JSON.stringify([$state.snapshot(app.period), $state.snapshot(app.filter), app.today])
   const mine = () => gen === refreshGen
   // the figures of another period or filter stand under the new one only for a moment, so a quick answer does not flicker
-  const stale = reportScope !== scope ? setTimeout(() => mine() && reportScope !== scope && (app.report = null), STALE_MS) : undefined
+  app.stale = reportScope !== scope && app.report !== null
+  const stale = reportScope !== scope
+    ? setTimeout(() => {
+        if (mine() && reportScope !== scope) {
+          app.report = null
+          app.stale = false
+        }
+      }, STALE_MS)
+    : undefined
   try {
     // each read lands as soon as it comes: a slow or failed limits read does not hold back the usage report
     const results = await Promise.allSettled([
@@ -296,11 +328,15 @@ async function reload(data: boolean) {
         (r) => {
           if (!mine()) return
           app.report = r
+          app.stale = false
           reportScope = scope
         },
         (e) => {
           // the figures of another period or filter never stand under the new one
-          if (mine() && reportScope !== scope) app.report = null
+          if (mine() && reportScope !== scope) {
+            app.report = null
+            app.stale = false
+          }
           throw e
         },
       ),
@@ -367,6 +403,8 @@ export type SettingsPatch = Partial<Settings> | ((s: Settings) => Partial<Settin
 let saving: Promise<unknown> = Promise.resolve()
 /** Bumped when "Delete all data" sends the app back to onboarding: a save answered after it is stale. */
 let restarts = 0
+/** How many times "Delete all data" started the app over, so a draft kept across pages knows it is gone. */
+export const restartCount = () => restarts
 
 /** One save at a time, each patch applied to the newest settings, so quick changes never undo each other. */
 export function saveSettings(patch: SettingsPatch): Promise<void> {
@@ -419,6 +457,7 @@ export async function init() {
       app.error = ''
       app.filter = {}
       app.report = null
+      app.stale = false
       app.limits = []
       app.accounts = []
       app.openSession = null

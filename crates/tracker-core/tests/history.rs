@@ -131,6 +131,28 @@ fn a_window_reset_early_ends_where_the_next_one_began_before_its_first_reading()
 }
 
 #[test]
+fn readings_that_contradict_the_reset_times_never_put_one_request_in_two_windows() {
+    // the old window was still read 5 minutes after the new one's computed start, the new one
+    // first 20 minutes after it, and one request came in between
+    let a = NOW - 10 * HOUR;
+    let b = a + HOUR;
+    let start = b - FIVE;
+    let reads = [r(a - 5 * HOUR, 30.0, Some(a)), r(start + 5 * MIN, 40.0, Some(a)), r(start + 20 * MIN, 12.0, Some(b))];
+    let w = build_windows(&reads, FIVE, NOW);
+    assert_eq!(w.len(), 2, "{w:#?}");
+    assert_eq!((w[0].end_ms, w[1].start_ms), (Some(start + 20 * MIN), Some(start + 20 * MIN)));
+
+    let mut store = store_with(reads.iter().map(|x| snap(x.ts_ms, Provider::Anthropic, "five_hour", x.used, x.resets_ms.unwrap(), None)).collect());
+    let mut tx = store.transaction().unwrap();
+    tx.upsert_events(&[usage("between", start + 10 * MIN, 1_000_000)]).unwrap();
+    tx.commit().unwrap();
+    let mut h = limit_history(&store, NOW, 7).unwrap();
+    add_local_usage(&mut h, &store, &PriceBook::default_book()).unwrap();
+    let s = h.series.iter().find(|s| s.window == "five_hour").unwrap();
+    assert_eq!(s.windows.iter().map(|w| w.local.requests).sum::<u64>(), 1);
+}
+
+#[test]
 fn unused_windows_with_a_moving_reset_are_dropped() {
     // Codex names "now + 5 h" as the reset of a window nobody used yet
     let w = build_windows(&[r(NOW - 20 * MIN, 0.0, Some(NOW - 20 * MIN + FIVE)), r(NOW - 15 * MIN, 0.0, Some(NOW - 15 * MIN + FIVE))], FIVE, NOW);
@@ -259,7 +281,8 @@ fn filled_limits_suggest_the_next_plan_with_its_published_ratio() {
     assert_eq!(a.suggested.as_deref(), Some("max20x"));
     assert_eq!(a.five_hour.full, 3);
     assert_eq!(a.five_hour.full_minutes, 30, "each was full for its last 10 minutes");
-    assert_eq!(a.session_ratio, Some(4.0));
+    // Ultra publishes a weekly multiple and no five-hour limit, so no session ratio
+    assert_eq!((a.session_ratio, a.suggested_has_no_five_hour), (None, true));
     assert_eq!(a.monthly_delta_usd, Some(100.0));
     assert!(!a.strong);
     // already the largest personal plan
@@ -269,22 +292,28 @@ fn filled_limits_suggest_the_next_plan_with_its_published_ratio() {
 
 #[test]
 fn low_use_on_a_large_plan_suggests_the_one_below_only_with_enough_room() {
-    // Max 20x at 15 % (five-hour) and 12 % (weekly): ×4 on Max 5x = 60 % and 48 %
+    // Max 5x at 15 % (five-hour) and 12 % (weekly): ×5 on Pro = 75 % and 60 %
+    let store = store_with(claude_month(12.0, 15.0, &[]));
+    let h = limit_history(&store, NOW, 28).unwrap();
+    let a = plan_advice(&h, Provider::Anthropic, Some("max5x"), &PlansFile::bundled(), NOW);
+    assert_eq!(a.kind, AdviceKind::Downgrade, "{a:#?}");
+    assert_eq!(a.suggested.as_deref(), Some("pro"));
+    assert_eq!(a.projected_five_hour, Some(75.0));
+    assert_eq!(a.projected_weekly_if_same_ratio, Some(60.0));
+    assert_eq!(a.monthly_delta_usd, Some(-80.0));
+
+    // at 20 % the plan below would be full (×5 = 100 %): the plan fits as it is
+    let store = store_with(claude_month(12.0, 20.0, &[]));
+    let h = limit_history(&store, NOW, 28).unwrap();
+    let a = plan_advice(&h, Provider::Anthropic, Some("max5x"), &PlansFile::bundled(), NOW);
+    assert_eq!(a.kind, AdviceKind::Fits);
+    assert_eq!(a.projected_five_hour, Some(100.0));
+
+    // Ultra has no five-hour limit to compare with Max 5x's, so it is never told to step down
     let store = store_with(claude_month(12.0, 15.0, &[]));
     let h = limit_history(&store, NOW, 28).unwrap();
     let a = plan_advice(&h, Provider::Anthropic, Some("max20x"), &PlansFile::bundled(), NOW);
-    assert_eq!(a.kind, AdviceKind::Downgrade, "{a:#?}");
-    assert_eq!(a.suggested.as_deref(), Some("max5x"));
-    assert_eq!(a.projected_five_hour, Some(60.0));
-    assert_eq!(a.projected_weekly_if_same_ratio, Some(48.0));
-    assert_eq!(a.monthly_delta_usd, Some(-100.0));
-
-    // at 25 % the plan below would be full (×4 = 100 %): the plan fits as it is
-    let store = store_with(claude_month(12.0, 25.0, &[]));
-    let h = limit_history(&store, NOW, 28).unwrap();
-    let a = plan_advice(&h, Provider::Anthropic, Some("max20x"), &PlansFile::bundled(), NOW);
-    assert_eq!(a.kind, AdviceKind::Fits);
-    assert_eq!(a.projected_five_hour, Some(100.0));
+    assert_eq!((a.kind, a.suggested.as_deref()), (AdviceKind::Fits, None));
 }
 
 #[test]

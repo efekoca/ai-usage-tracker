@@ -39,7 +39,7 @@
     const s = app.settings
     if (!s) return
     void $state.snapshot(s.tray)
-    void $state.snapshot(s.panel.modules)
+    void $state.snapshot(s.panel)
     untrack(sync)
   })
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -435,11 +435,20 @@
     ['google', 'five_hour'],
     ['google', 'seven_day'],
   ]
+  /** Open when a place picks its own value; going back to the app's choice leaves it open, with the focus on the switch. */
+  function openWhen(node: HTMLDetailsElement, on: boolean) {
+    node.open = on
+    return {
+      update(v: boolean) {
+        if (v) node.open = true
+      },
+    }
+  }
 </script>
 
 <!-- used or left: the app's choice unless this place picks its own; opens by itself when it does -->
 {#snippet valueFold(value: 'app' | 'used' | 'remaining', onchange: (v: 'app' | 'used' | 'remaining') => void)}
-  <details class="adv" open={value !== 'app'}>
+  <details class="adv" use:openWhen={value !== 'app'}>
     <summary class="fold">
       <span class="fold-title">{t('settings.advanced')}</span>
       <span class="fold-chev" aria-hidden="true"><Icon name="chevron" size={12} /></span>

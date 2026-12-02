@@ -87,13 +87,19 @@
     })
   }
 
+  // one folder dialog at a time
+  let adding = false
   async function addFolder(kind: 'claude' | 'codex') {
+    if (adding) return
+    adding = true
     let dir: string | string[] | null
     try {
       dir = await open({ directory: true, multiple: false })
     } catch (e) {
       failed = String(e)
       return
+    } finally {
+      adding = false
     }
     if (typeof dir !== 'string') return
     const picked = dir
@@ -193,7 +199,7 @@
 
 <section class="card fold-card extra-card" id="sources-extra" bind:this={extraCard}>
   <h2 class="fold-heading">
-    <button type="button" class="fold-head" aria-expanded={extraOpen} aria-controls="sources-extra-body" onclick={() => (extraOpen = !extraOpen)}>
+    <button type="button" class="fold-head" aria-expanded={extraOpen} aria-controls={extraOpen ? 'sources-extra-body' : undefined} onclick={() => (extraOpen = !extraOpen)}>
       <span class="tile small-tile" aria-hidden="true"><Icon name="folder" size={16} /></span>
       <span class="fold-title">
         <span>{t('sources.extra')}</span>
@@ -231,7 +237,7 @@
 {#if warnings.length}
   <section class="card fold-card warn-card">
     <h2 class="fold-heading">
-      <button type="button" class="fold-head" aria-expanded={warnOpen} aria-controls="sources-warnings-body" onclick={() => (warnOpen = !warnOpen)}>
+      <button type="button" class="fold-head" aria-expanded={warnOpen} aria-controls={warnOpen ? 'sources-warnings-body' : undefined} onclick={() => (warnOpen = !warnOpen)}>
         <span class="tile small-tile warn-tile" aria-hidden="true"><Icon name="warning" size={16} /></span>
         <span class="fold-title">
           <span>{t('sources.warnings')}</span>
