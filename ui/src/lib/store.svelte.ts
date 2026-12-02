@@ -244,12 +244,13 @@ export function applyAppearance(s: Settings, info: AppInfo | null) {
     const color = info!.accent_color!
     root.style.setProperty('--accent', color)
     root.style.setProperty('--accent-ink', inkOn(color))
+    root.style.setProperty('--accent-hover', hoverOn(color))
     // a light system color (yellow, green) is darkened, a dark one lightened, until its text reads at
     // 4.5:1 on the surfaces it sits on, a row under the pointer (the darkest in light, the lightest in dark) included
     root.style.setProperty('--accent-share-light', `${readableShare(color, '#0e1220', '#e9eaee', 85)}%`)
     root.style.setProperty('--accent-share-dark', `${readableShare(color, '#ffffff', '#2b2f3a', 70)}%`)
   } else {
-    for (const v of ['--accent', '--accent-ink', '--accent-share-light', '--accent-share-dark']) root.style.removeProperty(v)
+    for (const v of ['--accent', '--accent-ink', '--accent-hover', '--accent-share-light', '--accent-share-dark']) root.style.removeProperty(v)
   }
   i18n.lang = resolveLang(s.language)
   i18n.currency = s.currency || 'USD'
@@ -278,6 +279,12 @@ export function inkOn(hex: string): string {
   const bg = rgb(hex)
   const best = ['#0b0b0b', '#ffffff'].map((c) => [c, contrast(rgb(c), bg)] as const).sort((x, y) => y[1] - x[1])[0]
   return best[1] >= 4.5 || contrast([0, 0, 0], bg) <= best[1] ? best[0] : '#000000'
+}
+
+/** An accent button under the pointer: a tenth of the way from its text's color, so the text only reads better. */
+export function hoverOn(hex: string): string {
+  const away = inkOn(hex) === '#ffffff' ? 0 : 255
+  return `#${rgb(hex).map((c) => Math.round(c * 0.9 + away * 0.1).toString(16).padStart(2, '0')).join('')}`
 }
 
 /** The largest share of `accent`, at most `most` %, that mixed with `ink` (as CSS color-mix in srgb) reads at 4.5:1 on `bg`. */
@@ -479,9 +486,11 @@ export async function init() {
   })
   // the tray menu and panel open pages in a window that is already open
   let asked = 0
-  await on<string>('navigate', (v) => {
+  await on<{ view: string; id: number }>('navigate', ({ view, id }) => {
     asked++
-    navigate(v)
+    navigate(view)
+    // the page is shown, so it is not kept for this window to open again should it reload; a newer one is
+    void api.pendingView(id).catch(() => null)
   })
   // one asked for while this window was loading went out before the line above listened; a page
   // asked for since then is newer and stays

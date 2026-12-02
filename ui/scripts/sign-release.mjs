@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { carriedProblem, keysOf, releaseBase, releaseFile, signatureProblem as checked, tauri, trustedComment } from './release-common.mjs'
+import { archProblem, carriedProblem, keysOf, namedArchProblem, releaseBase, releaseFile, signatureProblem as checked, tauri, trustedComment } from './release-common.mjs'
 
 const repo = resolve(import.meta.dirname, '..', '..')
 const dir = process.argv[2] ? resolve(process.cwd(), process.argv[2]) : null
@@ -39,6 +39,12 @@ for (const file of readdirSync(dir).filter((f) => f.includes(`_${version}_`))) {
     if (!/\.(dmg|sig|json)$/.test(file)) console.warn(`Skipping ${file}: not a package the updater knows`)
     continue
   }
+  // the name says which Macs it serves; the program inside must run on them, before anything signs it
+  const arch = archProblem(file, readFileSync(join(dir, file)), keys)
+  if (arch) {
+    console.error(`${file} ${arch}. Give it the name of what it holds, or build it again.`)
+    process.exit(1)
+  }
   if (!existsSync(join(dir, `${file}.sig`))) {
     // installed apps require the version in the signature (`requireSignedVersion`)
     const r = tauri(repo, ['signer', 'sign', '--app-version', version, join(dir, file)], env)
@@ -51,8 +57,14 @@ for (const file of readdirSync(dir).filter((f) => f.includes(`_${version}_`))) {
     process.exit(1)
   }
   const trusted = trustedComment(signature)
-  if (!trusted.replace(/^trusted comment: /, '').split('\t').includes(`version:${version}`)) {
+  const fields = trusted.replace(/^trusted comment: /, '').split('\t')
+  if (!fields.includes(`version:${version}`)) {
     console.error(`${file}.sig is not bound to v${version}, so installed apps would reject the update. Delete it and run this again.`)
+    process.exit(1)
+  }
+  const signedAs = namedArchProblem(fields.find((f) => f.startsWith('file:'))?.slice(5) ?? '', file)
+  if (signedAs) {
+    console.error(`${file}.sig ${signedAs}. Delete it and run this again.`)
     process.exit(1)
   }
   for (const key of keys) {
@@ -92,6 +104,12 @@ for (const [key, entry] of Object.entries(other?.platforms ?? {})) {
   const problem = carriedProblem(key, url, trusted, base, version, { bytes: !!local }) ?? signatureProblem(local ?? null, signature)
   if (problem) {
     console.error(`${existing}: ${key} ${problem}, so installed apps would reject the update. Fix or remove that entry and run this again.`)
+    process.exit(1)
+  }
+  // every Mac its name says it serves, as for the files in the folder
+  const arch = local ? archProblem(file, readFileSync(local), keysOf(file)) : null
+  if (arch) {
+    console.error(`${existing}: ${key} points to ${file}, which ${arch}. Fix or remove that entry and run this again.`)
     process.exit(1)
   }
   console.log(`Kept ${key} from ${existing} (signature checked)`)

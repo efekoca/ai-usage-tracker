@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash, createPublicKey, verify } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { gunzipSync } from 'node:zlib'
 
 // The project's Tauri CLI, started by node itself: no shell, so paths reach it unchanged.
 export function tauri(repo, args, env) {
@@ -32,6 +33,82 @@ export function trustedComment(signature) {
 }
 
 const packageType = (f) => ['-setup.exe', '.app.tar.gz', '.deb', '.rpm', '.AppImage'].find((s) => f.endsWith(s))
+
+// the names Tauri and release.mjs give one architecture
+const archNames = { x64: 'x86_64', amd64: 'x86_64', x86_64: 'x86_64', arm64: 'aarch64', aarch64: 'aarch64' }
+const archOf = (f) => archNames[f.match(/(?:^|[_.-])(x64|amd64|x86_64|arm64|aarch64)(?=[_.-])/)?.[1]] ?? null
+
+/** Why a signature made for the file named `signed` cannot be one for `file` of another architecture, or null. */
+export function namedArchProblem(signed, file) {
+  const [a, b] = [archOf(signed), archOf(file)]
+  return a && b && a !== b ? `has a signature made for ${signed}, an ${a} package, not ${file}` : null
+}
+
+const cpus = { 0x01000007: 'x86_64', 0x0100000c: 'arm64' }
+
+/** The architectures a Mach-O program's bytes run on, or null for bytes of no program. */
+export function machoArchs(b) {
+  if (b.length < 8) return null
+  const fat = b.readUInt32BE(0)
+  if (fat === 0xcafebabe || fat === 0xcafebabf) {
+    const n = b.readUInt32BE(4)
+    const size = fat === 0xcafebabe ? 20 : 32
+    // a Java class starts the same way, with a version far above any count of architectures here
+    if (n === 0 || n > 16 || b.length < 8 + n * size) return null
+    return [...Array(n)].map((_, i) => cpus[b.readUInt32BE(8 + i * size)] ?? 'another CPU')
+  }
+  const thin = b.readUInt32LE(0)
+  return thin === 0xfeedfacf || thin === 0xfeedface ? [cpus[b.readUInt32LE(4)] ?? 'another CPU'] : null
+}
+
+/** The regular files of a tar archive, as [path, bytes]. */
+function* tarFiles(buf) {
+  let long = null
+  for (let off = 0; off + 512 <= buf.length; ) {
+    const h = buf.subarray(off, off + 512)
+    if (h.every((x) => x === 0)) return
+    const text = (from, n) => h.subarray(from, from + n).toString('utf8').replace(/\0[\s\S]*$/, '')
+    const size = parseInt(text(124, 12).trim() || '0', 8)
+    const type = String.fromCharCode(h[156])
+    const body = buf.subarray(off + 512, off + 512 + size)
+    off += 512 + Math.ceil(size / 512) * 512
+    if (type === 'L') long = body.toString('utf8').replace(/\0[\s\S]*$/, '')
+    else if (type === 'x') long = body.toString('utf8').match(/^\d+ path=(.*)$/m)?.[1] ?? long
+    else if (type !== 'g') {
+      const prefix = text(257, 5) === 'ustar' ? text(345, 155) : ''
+      const name = long ?? (prefix ? `${prefix}/${text(0, 100)}` : text(0, 100))
+      long = null
+      if (type === '0' || type === '\0' || type === '7') yield [name, body]
+    }
+  }
+}
+
+const needs = { 'darwin-aarch64': 'arm64', 'darwin-x86_64': 'x86_64' }
+
+/**
+ * Why a Mac update archive (`data`, gzipped tar) cannot serve `keys`: a program in its app lacks an
+ * architecture they need, or the app holds no program to tell. null for other packages.
+ */
+export function archProblem(file, data, keys) {
+  if (!file.endsWith('.app.tar.gz')) return null
+  const need = keys.map((k) => needs[k]).filter(Boolean)
+  let tar
+  try {
+    tar = gunzipSync(data)
+  } catch {
+    return 'is not a gzip-compressed archive'
+  }
+  let programs = 0
+  for (const [name, body] of tarFiles(tar)) {
+    if (!/\.app\/Contents\/MacOS\/[^/]+$/.test(name)) continue
+    const archs = machoArchs(body)
+    if (!archs) continue
+    programs++
+    const missing = need.filter((a) => !archs.includes(a))
+    if (missing.length) return `holds ${name.slice(name.lastIndexOf('/') + 1)} built for ${archs.join(' and ')}, not ${missing.join(' and ')}, so it cannot serve ${keys.join(' and ')}`
+  }
+  return programs ? null : 'holds no app program whose architecture could be checked'
+}
 
 /**
  * minisign, as the updater checks it: the key the app trusts (`pubkey`, as in tauri.conf.json), a
@@ -97,6 +174,8 @@ export function carriedProblem(key, url, comment, base, version, { bytes = false
   if (signed === file) return null
   const named = signed.match(/[_-](\d+\.\d+\.\d+)/)?.[1]
   if (!packageType(signed) || packageType(signed) !== packageType(file) || (named && named !== version)) return `has a signature made for ${signed || 'no named file'}, not ${file}`
+  const arch = namedArchProblem(signed, file)
+  if (arch) return arch
   return bytes ? null : `was signed as ${signed} before it was renamed to ${file}, so only its bytes can show it is that package: keep the release files next to their latest.json`
 }
 

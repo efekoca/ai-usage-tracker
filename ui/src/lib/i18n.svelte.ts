@@ -624,6 +624,7 @@ const tr: Dict = {
   'opener.error.claude_own_key': 'Claude Code bir API anahtarı, token ya da bulut sağlayıcısıyla (Bedrock, Vertex AI, Foundry) çalışıyor. Bu istek plan penceresini açmaz ve kullanıma göre ücretlendirilir, bu yüzden gönderilmedi',
   'opener.error.running': 'bir istek zaten gönderiliyor',
   'opener.error.claude_api_plan': 'Claude için API planı seçili, bu yüzden pencere açılmadı. Plan ve hesaplar sekmesinden planınızı seçin',
+  'opener.error.claude_no_five_hour': 'Bu hesabın planında beş saatlik limit yok, bu yüzden açılacak bir pencere de yok ve istek gönderilmedi. Plan farklıysa Plan ve hesaplar sekmesinden düzeltin',
   'limits.thresholds': 'Kendi limit tahminleriniz',
   'limits.thresholds.help': 'Gerçek limit yüzdesi okunamadığında kullanılır ve “Tahmini” olarak gösterilir. Resmi limitler sayı olarak yayınlanmıyor.',
   'limits.addThreshold': 'Tahmin ekle',
@@ -1020,7 +1021,7 @@ const tr: Dict = {
   'onb.tip.limits': 'Limitleriniz Genel bakışın en üstünde ve Limitler sayfasında görünür.',
 
   'common.loading': 'Yükleniyor…',
-  'common.staleScope': 'Önceki seçimin rakamları gösteriliyor, yenileri yükleniyor',
+  'common.staleScope': 'Önceki rakamlar gösteriliyor, yenileri yükleniyor',
   'chart.metric': 'Gösterilen değer',
   'sources.warnings.more': '{n} dosya daha var.',
   'common.empty': 'Bu dönemde kullanım yok.',
@@ -2773,6 +2774,7 @@ const en: Dict = {
   'opener.error.claude_own_key': 'Claude Code runs on an API key, a token or a cloud provider (Bedrock, Vertex AI, Foundry). The request would open no plan window and be billed by use, so it was not sent',
   'opener.error.running': 'a request is already on its way',
   'opener.error.claude_api_plan': 'Claude is set to the API plan, so no window was opened. Pick your plan on the Plans and accounts tab',
+  'opener.error.claude_no_five_hour': "This account's plan has no five-hour limit, so there is no window to open and no request was sent. If the plan is wrong, fix it on the Plans and accounts tab",
   'limits.thresholds': 'Your own limit estimates',
   'limits.thresholds.help': 'Used only when no real limit reading exists, and shown as “Estimated”. Official limits are not published as numbers.',
   'limits.addThreshold': 'Add estimate',
@@ -3169,7 +3171,7 @@ const en: Dict = {
   'onb.tip.limits': 'Your limits appear at the top of Overview and on the Limits page.',
 
   'common.loading': 'Loading…',
-  'common.staleScope': "Showing the previous selection's figures while the new ones load",
+  'common.staleScope': 'Showing the previous figures while the new ones load',
   'chart.metric': 'Value shown',
   'sources.warnings.more': '{n} more {n|file|files}.',
   'common.empty': 'No usage in this period.',

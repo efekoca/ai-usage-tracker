@@ -881,9 +881,11 @@ pub fn route_with(views: &[LimitView], plan_of: &PlanOf) -> Vec<Route> {
             }
         };
         let of = |account: Option<&str>, window: &str| mine.iter().find(|v| v.account.as_deref() == account && v.window == window);
-        // not "unread": the account's plan has no such window
+        // not "unread": the account's plan has no such window, and a reading of one that is stale or
+        // whose window ended is from before the plan changed. A current one (a limit held until the
+        // account is verified) counts.
         let no_five_hour = |account: Option<&str>| {
-            of(account, "five_hour").is_none()
+            of(account, "five_hour").is_none_or(|v| matches!(v.state, LimitState::Stale | LimitState::Reset))
                 && of(account, "seven_day")
                     .and_then(|v| plan_of(provider, account, v.plan.as_deref()))
                     .and_then(|p| plans.find(provider, &p))
@@ -891,8 +893,8 @@ pub fn route_with(views: &[LimitView], plan_of: &PlanOf) -> Vec<Route> {
         };
         let room = |account: Option<&str>| -> Option<Room> {
             let (five, five_behind) = match read(account, "five_hour") {
+                _ if no_five_hour(account) => (None, false),
                 Some((five, _, _, behind)) => (Some(five), behind),
-                None if no_five_hour(account) => (None, false),
                 None => return None,
             };
             let (week, renewed, seen, week_behind) = read(account, "seven_day")?;

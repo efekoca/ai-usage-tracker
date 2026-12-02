@@ -165,6 +165,63 @@ fn an_unused_window_that_is_dropped_does_not_cut_the_next_one_short() {
 }
 
 #[test]
+fn an_unused_window_that_is_dropped_does_not_cut_the_one_before_it_short() {
+    // a lone 0% reading naming another reset came between two readings of the used window, and
+    // one request came after it
+    let a = NOW - 12 * HOUR;
+    let b = a + 6 * HOUR;
+    let reads = [r(a - 5 * HOUR, 30.0, Some(a)), r(a - 3 * HOUR, 0.0, Some(a + 2 * HOUR)), r(a - HOUR, 55.0, Some(a)), r(b - 4 * HOUR, 20.0, Some(b))];
+    let w = build_windows(&reads, FIVE, NOW);
+    assert_eq!(w.len(), 2, "{w:#?}");
+    assert_eq!(w[0].end_ms, Some(a), "it runs to its own reset");
+
+    let mut store = store_with(reads.iter().map(|x| snap(x.ts_ms, Provider::Anthropic, "five_hour", x.used, x.resets_ms.unwrap(), None)).collect());
+    let mut tx = store.transaction().unwrap();
+    tx.upsert_events(&[usage("after-the-zero", a - 2 * HOUR, 1_000_000)]).unwrap();
+    tx.commit().unwrap();
+    let mut h = limit_history(&store, NOW, 7).unwrap();
+    add_local_usage(&mut h, &store, &PriceBook::default_book()).unwrap();
+    let s = h.series.iter().find(|s| s.window == "five_hour").unwrap();
+    assert_eq!(s.windows.iter().map(|w| w.local.requests).collect::<Vec<_>>(), [1, 0]);
+}
+
+#[test]
+fn a_reading_without_a_reset_after_a_new_window_read_at_zero_joins_the_new_window() {
+    // the old window stood at 95% when another source read a new one at 0%; a request came, then
+    // a reading at 25%, with or without the new reset
+    let a = NOW - 10 * HOUR;
+    let t0 = a - 3 * HOUR;
+    let b = t0 + FIVE;
+    for named in [Some(b), None] {
+        let reads = [(a - 5 * HOUR, 40.0, Some(a)), (t0 - 10 * MIN, 95.0, Some(a)), (t0, 0.0, Some(b)), (t0 + HOUR, 25.0, named)];
+        let snaps = reads.iter().map(|&(ts, used, reset)| LimitSnapshot { resets_at: reset.map(|r| r / 1000), ..snap(ts, Provider::Anthropic, "five_hour", used, 0, None) }).collect();
+        let mut store = store_with(snaps);
+        let mut tx = store.transaction().unwrap();
+        tx.upsert_events(&[usage("in-the-new-window", t0 + 30 * MIN, 1_000_000)]).unwrap();
+        tx.commit().unwrap();
+        let mut h = limit_history(&store, NOW, 7).unwrap();
+        add_local_usage(&mut h, &store, &PriceBook::default_book()).unwrap();
+        let s = h.series.iter().find(|s| s.window == "five_hour").unwrap();
+        assert_eq!(s.windows.iter().map(|w| w.local.requests).collect::<Vec<_>>(), [0, 1], "named {named:?}: {:#?}", s.windows);
+    }
+    // a lower reading without a reset is no part of a window that stood higher before it
+    let w = build_windows(&[r(a - 5 * HOUR, 90.0, Some(a)), r(a - 2 * HOUR, 30.0, None)], FIVE, NOW);
+    let mut peaks: Vec<f64> = w.iter().map(|w| w.peak_pct).collect();
+    peaks.sort_by(f64::total_cmp);
+    assert_eq!(peaks, [30.0, 90.0], "two windows");
+}
+
+#[test]
+fn a_window_restarted_early_at_zero_still_ends_where_the_next_one_was_first_read() {
+    // the new window was first read at 0% and used after that
+    let a = NOW - 10 * HOUR;
+    let b = a + HOUR;
+    let w = build_windows(&[r(a - 5 * HOUR, 30.0, Some(a)), r(a - 4 * HOUR, 0.0, Some(b)), r(a - 3 * HOUR, 40.0, Some(b))], FIVE, NOW);
+    assert_eq!(w.len(), 2, "{w:#?}");
+    assert_eq!((w[0].end_ms, w[1].start_ms), (Some(a - 4 * HOUR), Some(a - 4 * HOUR)));
+}
+
+#[test]
 fn unused_windows_with_a_moving_reset_are_dropped() {
     // Codex names "now + 5 h" as the reset of a window nobody used yet
     let w = build_windows(&[r(NOW - 20 * MIN, 0.0, Some(NOW - 20 * MIN + FIVE)), r(NOW - 15 * MIN, 0.0, Some(NOW - 15 * MIN + FIVE))], FIVE, NOW);

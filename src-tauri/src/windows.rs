@@ -132,26 +132,61 @@ pub(crate) fn app_page(url: &tauri::Url) -> bool {
 static BUILDING_MAIN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// A page asked for while the main window was still loading: the event naming it can come before
-/// the page listens, so the page also asks for it here once it does.
-static PENDING_VIEW: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
+/// the page listens, so the page also asks for it here once it does. Each page sent has its own number.
+static PENDING_VIEW: std::sync::Mutex<Option<(String, std::time::Instant, u64)>> = std::sync::Mutex::new(None);
+static SENT_VIEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn pending_slot() -> std::sync::MutexGuard<'static, Option<(String, std::time::Instant, u64)>> {
+    PENDING_VIEW.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// The page waiting for a window that was still loading, if it is recent.
 fn take_pending_view() -> Option<String> {
-    let mut slot = PENDING_VIEW.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    slot.take().filter(|(_, at)| at.elapsed() < std::time::Duration::from_secs(30)).map(|(v, _)| v)
+    pending_slot().take().filter(|(_, at, _)| at.elapsed() < std::time::Duration::from_secs(30)).map(|(v, _, _)| v)
+}
+
+/// Keeps `view` until the window shows it, and gives it its number.
+fn keep_view(view: &str) -> u64 {
+    let id = SENT_VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    *pending_slot() = Some((view.to_owned(), std::time::Instant::now(), id));
+    id
+}
+
+/// The window showed page `id`: it is kept no longer, unless a newer page took its place.
+fn shown_view(id: u64) {
+    let mut slot = pending_slot();
+    if slot.as_ref().is_some_and(|(_, _, kept)| *kept == id) {
+        *slot = None;
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+struct SentView<'a> {
+    view: &'a str,
+    id: u64,
 }
 
 /// Tells the main window to show `view`, and keeps it for a window that does not listen yet: one
 /// just built may still be loading, whichever way it was found.
 fn send_view(app: &AppHandle, view: &str) {
-    *PENDING_VIEW.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((view.to_owned(), std::time::Instant::now()));
-    let _ = app.emit_to(MAIN, "navigate", view);
+    let id = keep_view(view);
+    let _ = app.emit_to(MAIN, "navigate", SentView { view, id });
 }
 
-/// Asked by the main window once it listens for pages.
+/// Asked by the main window once it listens for pages. After each page an event brought it says
+/// so (`shown`), so a reload of the window does not open that page again.
 #[tauri::command]
-pub fn pending_view(window: WebviewWindow) -> Option<String> {
-    (window.label() == MAIN).then(take_pending_view).flatten()
+pub fn pending_view(window: WebviewWindow, shown: Option<u64>) -> Option<String> {
+    if window.label() != MAIN {
+        return None;
+    }
+    match shown {
+        Some(id) => {
+            shown_view(id);
+            None
+        }
+        None => take_pending_view(),
+    }
 }
 
 fn build_main(app: &AppHandle, view: Option<&str>) {
@@ -1003,12 +1038,22 @@ fn fullscreen_app_active(_: &AppHandle) -> bool {
 mod tests {
     #[test]
     fn a_page_waits_for_a_loading_window_once_and_not_for_long() {
-        let put = |v: &str, age: u64| *super::PENDING_VIEW.lock().unwrap() = Some((v.into(), std::time::Instant::now() - std::time::Duration::from_secs(age)));
+        let put = |v: &str, age: u64| *super::PENDING_VIEW.lock().unwrap() = Some((v.into(), std::time::Instant::now() - std::time::Duration::from_secs(age), 0));
         put("limits", 1);
         assert_eq!(super::take_pending_view().as_deref(), Some("limits"));
         assert_eq!(super::take_pending_view(), None, "taken once");
         put("cache", 60);
         assert_eq!(super::take_pending_view(), None, "too old");
+
+        // a page the window showed goes; one asked for after it, while the window reloads, stays
+        let shown = super::keep_view("limits");
+        super::shown_view(shown);
+        assert_eq!(super::take_pending_view(), None, "shown");
+        let late = super::keep_view("limits");
+        let newer = super::keep_view("settings:pricing");
+        super::shown_view(late);
+        assert_eq!(super::take_pending_view().as_deref(), Some("settings:pricing"), "a late word of an older page");
+        assert!(newer > late);
     }
 
     #[test]

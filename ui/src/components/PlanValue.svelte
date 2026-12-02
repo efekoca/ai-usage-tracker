@@ -521,6 +521,10 @@
       flex: 1 1 100%;
       padding-bottom: 6px;
     }
+    /* no gauges under the words: the same room below them as above */
+    .vs-row.bare .vs-head {
+      padding-bottom: 16px;
+    }
     .vs-gauges {
       flex: 1 1 100%;
       padding: 18px 18px 14px;

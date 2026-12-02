@@ -12,7 +12,9 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tracker_core::capture::claude_usage;
 use tracker_core::discovery::{Env, SourceId};
 use tracker_core::accounts::Account;
-use tracker_core::model::{LimitSnapshot, Provider};
+use tracker_core::analytics::{self, LimitState, LimitView};
+use tracker_core::model::{Accuracy, LimitSnapshot, Provider};
+use tracker_core::plans::PlansFile;
 
 const LOG_KEY: &str = "window_opener_runs";
 const KEPT: usize = 30;
@@ -179,6 +181,27 @@ fn on_plan(s: &Settings, account: Option<&str>, accounts: &[Account]) -> bool {
     accounts.iter().any(|x| x.provider == Provider::Anthropic && x.id.as_deref() == Some(a) && x.read_plan.as_deref().is_some_and(|p| !p.is_empty() && !api(p)))
 }
 
+/// Whether the account the request would go to has a five-hour limit to open: its plan has one, or
+/// a current reading lists one (Ultra keeps one until the account is verified). The plan is settled as
+/// the Limits page settles it, and one not known counts as having one.
+fn has_five_hour(s: &Settings, account: Option<&str>, views: &[LimitView]) -> bool {
+    let mine: Vec<&LimitView> = views
+        .iter()
+        // as the account suggestion weighs them: a limit the user set here is no reading of the plan
+        .filter(|v| v.provider == Provider::Anthropic && v.limit_id.is_empty() && v.accuracy != Accuracy::Estimated)
+        .filter(|v| account.is_none() || v.account.is_none() || v.account.as_deref() == account)
+        .collect();
+    // a window that ended shows a limit the account had, not that its plan still has one
+    if mine.iter().any(|v| v.window == "five_hour" && matches!(v.state, LimitState::Fresh | LimitState::Behind)) {
+        return true;
+    }
+    let read = mine.iter().filter(|v| v.plan.is_some()).max_by_key(|v| v.observed_ms).and_then(|v| v.plan.as_deref());
+    let plans = PlansFile::bundled();
+    let chosen = account.and_then(|a| s.account_plans.get(a)).map(String::as_str);
+    let plan = plans.account_plan(Provider::Anthropic, chosen, read, s.plans.get("anthropic").map(String::as_str));
+    plan.and_then(|p| plans.find(Provider::Anthropic, &p)).is_none_or(|p| p.windows.iter().any(|w| w == "five_hour"))
+}
+
 /// Sends the request, unless a scheduled run finds a window already open: then there is nothing to open.
 /// None when the run was called off before the request went out: "Delete all data" came, or a
 /// scheduled run's opener, source or setup is no longer on.
@@ -204,6 +227,11 @@ fn run(app: &AppHandle, day: Option<String>, earlier: &[Run], wipes: u64) -> Opt
     if day.is_some() && !on_plan(&s, account.as_deref(), &accounts) {
         return Some(Run { error: Some("claude_api_plan".into()), ..base });
     }
+    let views = if day.is_some() { analytics::limits_view(&state.db(), &state.book.read().unwrap(), at_ms, &s.thresholds).unwrap_or_default() } else { Vec::new() };
+    // a scheduled run sends nothing to an account without a five-hour limit: there is no window to open
+    if day.is_some() && !has_five_hour(&s, account.as_deref(), &views) {
+        return Some(Run { error: Some("claude_no_five_hour".into()), ..base });
+    }
     let open = || open_until(&limits, account.as_deref(), at_ms).or_else(|| opened_until(earlier, account.as_deref(), at_ms));
     if day.is_some()
         && let Some(resets) = open()
@@ -217,10 +245,11 @@ fn run(app: &AppHandle, day: Option<String>, earlier: &[Run], wipes: u64) -> Opt
     }
     let config = claude_usage::config_dir(&Env::from_system(), &s.extra_paths);
     // asked again right before the request goes out: the settings may have changed meanwhile
-    // a plan changed to API meanwhile also stops a scheduled run here
+    // a plan changed to API or to one without a five-hour limit meanwhile also stops a scheduled run here
     let go = || {
         let now = state.settings.read().unwrap();
-        state.capture.wipes.load(std::sync::atomic::Ordering::SeqCst) == wipes && (day.is_none() || (may_run(&now) && on_plan(&now, account.as_deref(), &accounts)))
+        state.capture.wipes.load(std::sync::atomic::Ordering::SeqCst) == wipes
+            && (day.is_none() || (may_run(&now) && on_plan(&now, account.as_deref(), &accounts) && has_five_hour(&now, account.as_deref(), &views)))
     };
     match claude_usage::open_window(&bin, &work, config.as_deref(), TIMEOUT, &go) {
         Ok(o) => Some(Run { outcome: "sent".into(), resets_ms: o.resets_at.map(|r| r * 1000), tokens: Some(o.tokens), ..base }),
@@ -375,6 +404,99 @@ mod tests {
         assert!(!on_plan(&s, None, &[listed("a2", Some("max"))]), "nor while the account is not known");
         s.account_plans.insert("a1".into(), "max5x".into());
         assert!(on_plan(&s, Some("a1"), &[]), "a plan of its own");
+    }
+
+    #[test]
+    fn a_scheduled_run_skips_an_account_without_a_five_hour_limit() {
+        use tracker_core::analytics::Totals;
+        let read = |account: Option<&str>, window: &str, state: LimitState| LimitView {
+            provider: Provider::Anthropic,
+            account: account.map(str::to_owned),
+            active: true,
+            limit_id: String::new(),
+            local_usage: true,
+            window: window.into(),
+            window_minutes: None,
+            used_pct: Some(10.0),
+            resets_at: None,
+            observed_ms: Some(1),
+            source: "claude_usage".into(),
+            status: None,
+            plan: Some("max".into()),
+            accuracy: Accuracy::Captured,
+            state,
+            window_start_ms: None,
+            window_usage: Totals::default(),
+            usage_since: Totals::default(),
+            forecast: None,
+            projects: Vec::new(),
+            unlogged_pct: None,
+            blocked: false,
+        };
+        let fresh = LimitState::Fresh;
+        let week = [read(None, "seven_day", fresh)];
+        let mut s = Settings::default();
+        assert!(has_five_hour(&s, None, &week), "a plan not known: \"max\" is Max 5x or Ultra");
+        s.plans.insert("anthropic".into(), "max5x".into());
+        assert!(has_five_hour(&s, None, &week), "Max 5x");
+        s.plans.insert("anthropic".into(), "pro".into());
+        assert!(has_five_hour(&s, None, &[]), "Pro without a reading");
+        s.plans.insert("anthropic".into(), "max20x".into());
+        assert!(!has_five_hour(&s, None, &week), "Ultra, one account read on its week alone");
+        assert!(!has_five_hour(&s, None, &[week[0].clone(), read(None, "five_hour", LimitState::Stale)]), "a five-hour reading left from its Max days");
+        assert!(!has_five_hour(&s, None, &[week[0].clone(), read(None, "five_hour", LimitState::Reset)]), "a five-hour window that ended");
+        assert!(has_five_hour(&s, None, &[week[0].clone(), read(None, "five_hour", LimitState::Behind)]), "a current one with requests after it");
+        assert!(has_five_hour(&s, None, &[week[0].clone(), read(None, "five_hour", fresh)]), "a current one: a limit held until it is verified");
+        let set_here = LimitView { accuracy: Accuracy::Estimated, source: "user_threshold".into(), ..read(None, "five_hour", fresh) };
+        assert!(!has_five_hour(&s, None, &[week[0].clone(), set_here]), "a limit set in the app is no reading");
+
+        // several accounts: the one the request goes to decides, by its own plan
+        s.plans.insert("anthropic".into(), "max5x".into());
+        s.account_plans.insert("a1".into(), "max20x".into());
+        let two = [read(Some("a1"), "seven_day", fresh), read(Some("a2"), "five_hour", fresh), read(Some("a2"), "seven_day", fresh)];
+        assert!(!has_five_hour(&s, Some("a1"), &two), "another account's five hours say nothing of it");
+        assert!(has_five_hour(&s, Some("a2"), &two));
+    }
+
+    #[test]
+    fn one_account_s_plan_reaches_the_five_hour_check_as_the_limits_page_reads_it() {
+        use tracker_core::model::Tool;
+        use tracker_core::pricing::PriceBook;
+        use tracker_core::store::Store;
+        let now = 1_791_000_000_000;
+        let snap = |window: &str, resets_ms: i64| LimitSnapshot {
+            ts_ms: now - 60_000,
+            provider: Provider::Anthropic,
+            tool: Tool::ClaudeCode,
+            account: None,
+            limit_id: String::new(),
+            window: window.into(),
+            used_pct: Some(10.0),
+            resets_at: Some(resets_ms / 1000),
+            status: None,
+            plan: Some("max".into()),
+            source: "claude_usage".into(),
+            accuracy: Accuracy::Captured,
+        };
+        let views = |snaps: &[LimitSnapshot]| {
+            let mut store = Store::open_in_memory().unwrap();
+            let mut tx = store.transaction().unwrap();
+            tx.insert_limits(snaps).unwrap();
+            tx.commit().unwrap();
+            analytics::limits_view(&store, &PriceBook::default_book(), now, &[]).unwrap()
+        };
+        let week = views(&[snap("seven_day", now + 3 * 86_400_000)]);
+        let mut s = Settings::default();
+        assert!(has_five_hour(&s, None, &week), "\"max\" alone may be Max 5x");
+        s.plans.insert("anthropic".into(), "max20x".into());
+        assert!(!has_five_hour(&s, None, &week), "Ultra");
+        let both = views(&[snap("seven_day", now + 3 * 86_400_000), snap("five_hour", now + 3_600_000)]);
+        assert!(has_five_hour(&s, None, &both), "a five-hour window it still reads");
+        // the status line's reading of a window that ended an hour ago, without a plan name
+        let ended = LimitSnapshot { ts_ms: now - 2 * 3_600_000, plan: None, source: "claude_statusline".into(), ..snap("five_hour", now - 3_600_000) };
+        let old = views(&[LimitSnapshot { plan: Some("ultra".into()), ..snap("seven_day", now + 3 * 86_400_000) }, ended]);
+        assert!(old.iter().any(|v| v.window == "five_hour" && v.state == LimitState::Reset), "{old:?}");
+        assert!(!has_five_hour(&s, None, &old), "a five-hour window that ended before the week was read");
     }
 
     #[test]

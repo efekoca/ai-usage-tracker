@@ -213,24 +213,39 @@ pub fn build_windows(readings: &[Reading], dur_ms: i64, now_ms: i64) -> Vec<Wind
     }
     // a later window cuts an earlier one short at its first reading, or where it began (its reset
     // less its length) when that is after the earlier one's own readings: a reset moved later by
-    // hours is the same window
-    let ends: Vec<i64> = (0..known.len())
-        .map(|i| {
-            let own_last = known[i].items.iter().map(|r| r.ts_ms).max().unwrap_or(i64::MIN);
-            let read = known[i + 1..].iter().filter_map(|k| k.items.iter().map(|r| r.ts_ms).min());
-            let began = known[i + 1..].iter().map(|k| k.reset - dur_ms).filter(|&b| b >= own_last);
-            let next = read.chain(began).min();
-            // a reading that contradicts the reset times cannot end a window before it starts
-            next.map_or(known[i].reset, |n| n.min(known[i].reset)).max(known[i].reset - dur_ms)
-        })
-        .collect();
+    // hours is the same window. An unused one is dropped below, so it cuts nothing.
+    fn ends_of(known: &[Known], used: &[bool], dur_ms: i64) -> Vec<i64> {
+        (0..known.len())
+            .map(|i| {
+                let own_last = known[i].items.iter().map(|r| r.ts_ms).max().unwrap_or(i64::MIN);
+                let later = || known[i + 1..].iter().zip(&used[i + 1..]).filter(|(_, u)| **u).map(|(k, _)| k);
+                let read = later().filter_map(|k| k.items.iter().map(|r| r.ts_ms).min());
+                let began = later().map(|k| k.reset - dur_ms).filter(|&b| b >= own_last);
+                let next = read.chain(began).min();
+                // a reading that contradicts the reset times cannot end a window before it starts
+                next.map_or(known[i].reset, |n| n.min(known[i].reset)).max(known[i].reset - dur_ms)
+            })
+            .collect()
+    }
+    let used_of = |known: &[Known]| -> Vec<bool> { known.iter().map(|k| k.items.iter().any(|r| r.used >= USED_PCT)).collect() };
+    let named_used = used_of(&known);
+    let ends = ends_of(&known, &named_used, dur_ms);
     let mut loose: Vec<&Reading> = Vec::new();
-    for r in readings.iter().filter(|r| r.resets_ms.is_none()) {
-        match known.iter_mut().zip(&ends).find(|(k, end)| r.ts_ms >= k.reset - dur_ms && r.ts_ms < **end).map(|(k, _)| k) {
+    let mut unnamed: Vec<&Reading> = readings.iter().filter(|r| r.resets_ms.is_none()).collect();
+    unnamed.sort_by_key(|r| r.ts_ms);
+    for r in unnamed {
+        // use within a window only grows: a reading below what a window read before it is a later window's
+        let fits = |k: &Known, end: i64| {
+            r.ts_ms >= k.reset - dur_ms && r.ts_ms < end && k.items.iter().filter(|x| x.ts_ms <= r.ts_ms).max_by_key(|x| x.ts_ms).is_none_or(|x| r.used >= x.used - 0.5)
+        };
+        match known.iter_mut().zip(&ends).find(|(k, end)| fits(k, **end)).map(|(k, _)| k) {
             Some(k) => k.items.push(r),
             None => loose.push(r),
         }
     }
+    // a window first used by a reading without a reset now cuts the one before it short too
+    let used = used_of(&known);
+    let ends = if used == named_used { ends } else { ends_of(&known, &used, dur_ms) };
     loose.sort_by_key(|r| r.ts_ms);
     let mut segments: Vec<Vec<&Reading>> = Vec::new();
     for r in loose {
