@@ -87,14 +87,15 @@
         }
         const [report, value, p, sessions, e] = await Promise.all([
           api.report(period),
-          api.planValue(period),
+          // without it the card leaves out the plan's multiple and counts the period's days from its start
+          api.planValue(period).catch(() => null),
           plans ?? api.plans().catch(() => null),
           k === 'year' ? null : api.sessions(period).catch(() => null),
           earlier,
         ])
         if (p) plans = p
-        const multiple = p ? planMultiple({ plans: p, settings: app.settings, accounts: app.accounts, value, fromFirstSeen: true }, providersOf(app.settings?.enabled_sources ?? [])) : null
-        return { kind: k, from, to, now: new Date(), report, day: null, prior: null, sessions: sessions?.sessions.length ?? null, begun: value.dates.length, multiple, earlier: e, hide: [] }
+        const multiple = p && value ? planMultiple({ plans: p, settings: app.settings, accounts: app.accounts, value, fromFirstSeen: true }, providersOf(app.settings?.enabled_sources ?? [])) : null
+        return { kind: k, from, to, now: new Date(), report, day: null, prior: null, sessions: sessions?.sessions.length ?? null, begun: value?.dates.length ?? report.days_in_range, multiple, earlier: e, hide: [] }
       },
       (f) => {
         facts = f.report.totals.events === 0 ? null : f

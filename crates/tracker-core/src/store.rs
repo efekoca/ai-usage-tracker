@@ -463,7 +463,8 @@ const EVENT_COLUMNS: &str = "key, ts_ms, tool, client, model, project_id, sessio
 
 /// Merge rule for a repeated event key: field-wise maximum (streaming duplicates), earliest
 /// timestamp, pricing modifiers from whichever copy carries them (the first streaming copy of a
-/// Claude message has no `speed`), and a log-derived (exact) copy upgrades a captured one.
+/// Claude message has no `speed`; a Codex copy that names its tier also sets the speed that tier
+/// means, Standard too), and a log-derived (exact) copy upgrades a captured one.
 /// Branch, subagent, thread and turn are kept once known; a row that learns it belongs to a subagent
 /// thread also takes that copy's session (a Codex subagent counts toward its parent session).
 /// SQLite evaluates every right-hand side against the old row, so the order does not matter.
@@ -478,7 +479,7 @@ const UPSERT_EVENT_TAIL: &str = "ON CONFLICT(key) DO UPDATE SET
     reasoning = MAX(reasoning, excluded.reasoning),
     request_input = MAX(request_input, excluded.request_input),
     web_search = MAX(web_search, excluded.web_search),
-    speed = COALESCE(excluded.speed, speed),
+    speed = CASE WHEN excluded.tool = 'codex' AND excluded.service_tier IS NOT NULL THEN excluded.speed ELSE COALESCE(excluded.speed, speed) END,
     service_tier = COALESCE(excluded.service_tier, service_tier),
     inference_geo = COALESCE(excluded.inference_geo, inference_geo),
     project_id = COALESCE(excluded.project_id, project_id),
@@ -1040,13 +1041,27 @@ impl Store {
         if !other.is_file() {
             return Err(rusqlite::Error::InvalidQuery);
         }
-        self.conn.execute("ATTACH DATABASE ?1 AS other", [other.to_string_lossy()])?;
+        // a file that is no database at all, or a damaged one, is not a backup either
+        let not_ours = |e: rusqlite::Error| match e {
+            rusqlite::Error::SqliteFailure(f, _) if matches!(f.code, rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt) => rusqlite::Error::InvalidQuery,
+            e => e,
+        };
+        self.conn.execute("ATTACH DATABASE ?1 AS other", [other.to_string_lossy()]).map_err(not_ours)?;
         let result = (|| {
-            let theirs: i64 = self.conn.query_row("PRAGMA other.user_version", [], |r| r.get(0))?;
+            let theirs: i64 = self.conn.query_row("PRAGMA other.user_version", [], |r| r.get(0)).map_err(not_ours)?;
             if theirs > MIGRATIONS.len() as i64 {
                 return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(NewerArchive)));
             }
             if theirs <= 0 {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            // another app's database can carry a version number in the same range
+            let ours: i64 = self.conn.query_row(
+                "SELECT count(*) FROM other.sqlite_master WHERE type = 'table' AND name IN ('project', 'usage_event', 'limit_snapshot')",
+                [],
+                |r| r.get(0),
+            )?;
+            if ours < 3 {
                 return Err(rusqlite::Error::InvalidQuery);
             }
             // backups made before v2 have no request_id column, before v7 no branch/agent/thread

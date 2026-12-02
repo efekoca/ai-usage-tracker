@@ -51,7 +51,7 @@
   --good-ink: #006300;
   --bad-ink: #b42323;
   /* text in the accent or warning color, dark enough for small text on every surface */
-  --accent-text: color-mix(in srgb, var(--accent) 85%, var(--ink));
+  --accent-text: color-mix(in srgb, var(--accent) var(--accent-share-light, 85%), var(--ink));
   --warn-ink: color-mix(in srgb, var(--serious) 60%, var(--ink));
 
   /* tray panel tiles, on the system's glass or on --surface */
@@ -105,7 +105,7 @@
     --seq-7: #b7d3f6;
     --good-ink: #22b822;
     --bad-ink: #ec7272;
-    --accent-text: color-mix(in srgb, var(--accent) 70%, var(--ink));
+    --accent-text: color-mix(in srgb, var(--accent) var(--accent-share-dark, 70%), var(--ink));
     --warn-ink: var(--serious);
     --cc-tile: rgba(255, 255, 255, 0.1);
     --cc-tile-hover: rgba(255, 255, 255, 0.16);
@@ -151,7 +151,7 @@
   --seq-7: #b7d3f6;
   --good-ink: #22b822;
   --bad-ink: #ec7272;
-  --accent-text: color-mix(in srgb, var(--accent) 70%, var(--ink));
+  --accent-text: color-mix(in srgb, var(--accent) var(--accent-share-dark, 70%), var(--ink));
   --warn-ink: var(--serious);
   --cc-tile: rgba(255, 255, 255, 0.1);
   --cc-tile-hover: rgba(255, 255, 255, 0.16);
@@ -478,14 +478,14 @@ summary.fold::-webkit-details-marker {
 summary.fold:hover {
   background: var(--surface-hover);
 }
-.fold-title {
+summary.fold .fold-title {
   flex: 1;
   min-width: 0;
   font-size: 13px;
   font-weight: 600;
   color: var(--ink);
 }
-.fold-chev {
+summary.fold .fold-chev {
   display: inline-flex;
   color: var(--ink-3);
   transform: rotate(90deg);

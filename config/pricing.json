@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-01",
+  "updated_at": "2026-12-02",
   "currency": "USD",
   "unit": "per_million_tokens",
   "sources": {
@@ -140,9 +140,9 @@
     { "id": "gemini-4-neon", "provider": "google", "aliases": ["gemini-4-neon-high"], "input": 3, "output": 15, "cache_read": 0.15, "verified_at": "2026-11-26" },
     { "id": "gemini-4-neon-cyber-permissive", "provider": "google", "input": 3, "output": 15, "cache_read": 0.15, "later": [{ "from": "2027-01-12", "input": 3, "output": 15, "cache_read": 0.15, "cache_write_5m": 3.75 }], "verified_at": "2026-11-26", "notes": "Vertex AI price, only for approved cybersecurity work. Cache writes cost 3.75 from 2027-01-12." },
     { "id": "gemini-4-hydrogen", "provider": "google", "aliases": ["gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen-tiered-xhigh"], "input": 1.5, "output": 7.5, "cache_read": 0.075, "verified_at": "2026-11-26" },
-    { "id": "gemini-3.8-flash", "provider": "google", "aliases": ["gemini-3.8-flash-n", "gemini-3.8-flash-low", "gemini-3.8-flash-medium", "gemini-3.8-flash-high", "gemini-3.8-flash-tiered"], "input": 0.75, "output": 3.75, "cache_read": 0.075, "later": [{ "from": "2027-01-01", "input": 1.5, "output": 7.5, "cache_read": 0.15 }], "verified_at": "2026-10-08", "notes": "Introductory price until 2026-12-31." },
-    { "id": "gemini-3.7-flash", "provider": "google", "aliases": ["gemini-3.7-flash-low", "gemini-3.7-flash-medium", "gemini-3.7-flash-high", "gemini-3.7-flash-tiered"], "input": 0.75, "output": 3.75, "cache_read": 0.075, "later": [{ "from": "2027-01-01", "input": 1.5, "output": 7.5, "cache_read": 0.15 }], "verified_at": "2026-10-08", "notes": "Introductory price until 2026-12-31." },
-    { "id": "gemini-3.6-flash", "provider": "google", "aliases": ["gemini-3.6-flash-low", "gemini-3.6-flash-medium", "gemini-3.6-flash-high", "gemini-3.6-flash-tiered"], "input": 0.75, "output": 3.75, "cache_read": 0.075, "later": [{ "from": "2027-01-01", "input": 1.5, "output": 7.5, "cache_read": 0.15 }], "verified_at": "2026-10-08", "notes": "Introductory price until 2026-12-31." },
+    { "id": "gemini-3.8-flash", "provider": "google", "aliases": ["gemini-3.8-flash-n", "gemini-3.8-flash-low", "gemini-3.8-flash-medium", "gemini-3.8-flash-high", "gemini-3.8-flash-tiered"], "input": 0.75, "output": 3.75, "cache_read": 0.075, "later": [{ "from": "2027-01-01", "input": 1.5, "output": 7.5, "cache_read": 0.15 }], "verified_at": "2026-10-08", "notes": "Introductory price until 2026-12-31. From 2027-01-01: input 1.50, output 7.50, cache read 0.15." },
+    { "id": "gemini-3.7-flash", "provider": "google", "aliases": ["gemini-3.7-flash-low", "gemini-3.7-flash-medium", "gemini-3.7-flash-high", "gemini-3.7-flash-tiered"], "input": 0.75, "output": 3.75, "cache_read": 0.075, "later": [{ "from": "2027-01-01", "input": 1.5, "output": 7.5, "cache_read": 0.15 }], "verified_at": "2026-10-08", "notes": "Introductory price until 2026-12-31. From 2027-01-01: input 1.50, output 7.50, cache read 0.15." },
+    { "id": "gemini-3.6-flash", "provider": "google", "aliases": ["gemini-3.6-flash-low", "gemini-3.6-flash-medium", "gemini-3.6-flash-high", "gemini-3.6-flash-tiered"], "input": 0.75, "output": 3.75, "cache_read": 0.075, "later": [{ "from": "2027-01-01", "input": 1.5, "output": 7.5, "cache_read": 0.15 }], "verified_at": "2026-10-08", "notes": "Introductory price until 2026-12-31. From 2027-01-01: input 1.50, output 7.50, cache read 0.15." },
     { "id": "gemini-3.5-flash", "provider": "google", "aliases": ["gemini-3-flash-a", "gemini-3-flash-b", "gemini-3-flash-c", "gemini-3.5-flash-low", "gemini-3.5-flash-medium", "gemini-3.5-flash-high", "gemini-3.5-flash-tiered"], "input": 1.5, "output": 9, "cache_read": 0.15, "verified_at": "2026-10-08" },
     { "id": "gemini-3.5-flash-lite", "provider": "google", "input": 0.3, "output": 2.5, "cache_read": 0.03, "verified_at": "2026-10-08" },
     { "id": "gemini-3.1-flash-lite", "provider": "google", "input": 0.25, "output": 1.5, "cache_read": 0.025, "verified_at": "2026-10-08" },

@@ -532,9 +532,17 @@ fn backup_merges_back_without_duplicates() {
     fresh.merge_from(&backup).unwrap();
     assert_eq!(fresh.event_count().unwrap(), 9);
     assert_eq!(fresh.limit_count().unwrap(), 12);
-    // a non-tracker file is rejected
+    // a non-tracker file is rejected as no backup, whatever it holds
     std::fs::write(dir.path().join("junk.db"), b"").unwrap();
     assert!(fresh.merge_from(&dir.path().join("junk.db")).is_err());
+    let mut not_backup = |name: &str| matches!(fresh_err(&mut fresh, &dir.path().join(name)), tracker_core::rusqlite::Error::InvalidQuery);
+    std::fs::write(dir.path().join("text.db"), b"this is no database at all, only some text that is long enough to read a header from").unwrap();
+    assert!(not_backup("text.db"), "a file that is no database");
+    {
+        let foreign = tracker_core::rusqlite::Connection::open(dir.path().join("foreign.db")).unwrap();
+        foreign.execute_batch("CREATE TABLE notes(id INTEGER); PRAGMA user_version = 3;").unwrap();
+    }
+    assert!(not_backup("foreign.db"), "another app's database with a version in range");
     // the live file itself, under another spelling of its path, is refused before it is attached
     let other_spelling = dir.path().join(".").join("fresh.db");
     assert!(matches!(fresh.merge_from(&other_spelling), Err(tracker_core::rusqlite::Error::InvalidPath(_))));
@@ -1344,4 +1352,8 @@ fn a_day_whose_midnight_is_skipped_starts_when_its_clock_does() {
     assert_eq!(local_date(&zone, start_of_day(&zone, day) - 1), day.pred_opt().unwrap());
     let today = period_range(Period::Today, &zone, ms(2026, 9, 6, 15, 0), None);
     assert_eq!((today.from_ms, today.to_ms - today.from_ms), (ms(2026, 9, 6, 4, 0), 23 * HOUR));
+}
+
+fn fresh_err(store: &mut Store, path: &std::path::Path) -> tracker_core::rusqlite::Error {
+    store.merge_from(path).expect_err("refused")
 }

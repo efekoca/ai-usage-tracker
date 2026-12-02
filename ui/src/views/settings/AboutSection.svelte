@@ -43,7 +43,7 @@
   {:else if upd}
     <div class="item">
       <div><span>{t('settings.updates.auto')}</span><div class="subtle small">{t('settings.updates.autoHelp')}</div></div>
-      <Toggle checked={s.update_check} label={t('settings.updates.auto')} onchange={(v) => saveSettings({ update_check: v })} />
+      <Toggle checked={s.update_check} label={t('settings.updates.auto')} onchange={(v) => saveSettings({ update_check: v }).catch((e) => flash(t('common.error', { e: String(e) }), true))} />
     </div>
     <div class="item">
       <div>

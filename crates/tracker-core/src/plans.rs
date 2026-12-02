@@ -97,7 +97,9 @@ mod tests {
         let max20 = f.find(Provider::Anthropic, "max20x").unwrap();
         let max5 = f.below(Provider::Anthropic, max20).unwrap();
         assert_eq!(max5.id, "max5x");
-        assert_eq!((max20.session_multiple, max5.session_multiple), (Some(20.0), Some(5.0)));
+        // Ultra, formerly Max 20x, has a weekly limit only once its account is verified
+        assert_eq!((max20.name.as_str(), max20.session_multiple, max5.session_multiple), ("Ultra", None, Some(5.0)));
+        assert!(!max20.windows.iter().any(|w| w == "five_hour"));
         assert!(f.above(Provider::Anthropic, max20).is_none());
         let team = f.find(Provider::Anthropic, "team_premium").unwrap();
         assert!(f.above(Provider::Anthropic, team).is_none() && f.below(Provider::Anthropic, team).is_none());

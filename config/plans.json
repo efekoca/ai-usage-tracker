@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-10-08",
+  "updated_at": "2026-12-02",
   "notes": {
     "en": "Providers publish how limits work, not their exact numbers. Real use is shown only when a tool reports it. Without a reading, you can set your own estimate for each limit.",
     "tr": "Sağlayıcılar limitlerin nasıl işlediğini yayınlıyor, kesin sayılarını değil. Gerçek kullanım yüzdesi yalnızca araç bildirdiğinde gösterilir. Okuma yoksa her limit için kendi tahmininizi tanımlayabilirsiniz."
@@ -13,10 +13,10 @@
         "tr": "Claude uygulamaları ve Claude Code aynı kullanım havuzunu paylaşır."
       },
       "plans": [
-        {"id": "free", "name": "Free", "windows": ["five_hour"], "source": "https://support.claude.com/en/articles/8325606-what-is-the-pro-plan", "monthly_usd": 0, "price_source": "https://claude.com/pricing", "ladder": 0},
+        {"id": "free", "name": "Free", "windows": ["five_hour", "seven_day"], "source": "https://support.claude.com/en/articles/8325606-what-is-the-pro-plan", "monthly_usd": 0, "price_source": "https://claude.com/pricing", "ladder": 0},
         {"id": "pro", "name": "Pro", "windows": ["five_hour", "seven_day"], "relative": "1x", "source": "https://support.claude.com/en/articles/8325606-what-is-the-pro-plan", "monthly_usd": 20, "price_note": {"en": "$17/month when billed annually.", "tr": "Yıllık faturalandırmada aylık $17."}, "price_source": "https://claude.com/pricing", "ladder": 1, "session_multiple": 1},
         {"id": "max5x", "name": "Max 5x", "windows": ["five_hour", "seven_day"], "relative": "5x Pro", "source": "https://support.claude.com/en/articles/11049741-what-is-the-max-plan", "monthly_usd": 100, "price_source": "https://claude.com/pricing", "ladder": 2, "session_multiple": 5},
-        {"id": "max20x", "name": "Max 20x", "windows": ["five_hour", "seven_day"], "relative": "20x Pro", "source": "https://support.claude.com/en/articles/11049741-what-is-the-max-plan", "monthly_usd": 200, "price_source": "https://claude.com/pricing", "ladder": 3, "session_multiple": 20},
+        {"id": "max20x", "name": "Ultra", "windows": ["seven_day"], "relative": "10x Pro", "source": "https://support.claude.com/en/articles/17728952-what-is-the-ultra-plan", "monthly_usd": 200, "price_source": "https://claude.com/pricing", "ladder": 3},
         {"id": "team_standard", "name": "Team (Standard)", "windows": ["five_hour", "seven_day"], "source": "https://support.claude.com/en/articles/9266767-what-is-the-team-plan", "monthly_usd": 25, "price_note": {"en": "Per seat. $20 when billed annually.", "tr": "Kişi başına. Yıllık faturalandırmada $20."}, "price_source": "https://claude.com/pricing"},
         {"id": "team_premium", "name": "Team (Premium)", "windows": ["five_hour", "seven_day"], "relative": "6.25x Pro", "source": "https://support.claude.com/en/articles/9266767-what-is-the-team-plan", "monthly_usd": 125, "price_note": {"en": "Per seat. $100 when billed annually.", "tr": "Kişi başına. Yıllık faturalandırmada $100."}, "price_source": "https://claude.com/pricing"},
         {"id": "enterprise", "name": "Enterprise", "windows": ["five_hour", "seven_day"], "source": "https://support.claude.com/en/articles/9797531-what-is-the-enterprise-plan", "monthly_usd": null, "price_note": {"en": "Seat price plus usage at API rates, so there is no fixed monthly price.", "tr": "Kişi başı ücret ve API fiyatlarıyla kullanım. Sabit bir aylık fiyat yok."}, "price_source": "https://claude.com/pricing"},
@@ -51,8 +51,8 @@
   },
   "prices_verified_at": "2026-10-02",
   "ladder_note": {
-    "en": "\"ladder\" orders the personal plans of a provider. \"session_multiple\" is the per-session (five-hour) allowance relative to Pro as Anthropic publishes it (Max 5x: five times, Max 20x: 20 times; verified 2026-10-03). Anthropic does not publish how the weekly limit scales, and OpenAI publishes no ratio between its plans: a recommendation that depends on one says so as a condition, never as a fact.",
-    "tr": "\"ladder\" bir sağlayıcının kişisel planlarını sıralar. \"session_multiple\", Anthropic'in yayımladığı oturum (5 saatlik) kullanım hakkının Pro'ya oranıdır (Max 5x: beş katı, Max 20x: 20 katı; 2026-10-03'te doğrulandı). Anthropic haftalık limitin nasıl ölçeklendiğini, OpenAI ise planları arasındaki oranı yayımlamıyor: buna dayanan bir öneri bunu gerçek gibi değil, koşul olarak belirtir."
+    "en": "\"ladder\" orders the personal plans of a provider. \"session_multiple\" is the per-session (five-hour) allowance relative to Pro as Anthropic publishes it (Max 5x: five times, in the weekly limit too; verified 2026-12-02). Ultra, formerly Max 20x (its id stays max20x), has ten times Pro's weekly use and, once its account is verified, no five-hour limit, so it has no session multiple. OpenAI publishes no ratio between its plans: a recommendation that depends on one says so as a condition, never as a fact.",
+    "tr": "\"ladder\" bir sağlayıcının kişisel planlarını sıralar. \"session_multiple\", Anthropic'in yayımladığı oturum (5 saatlik) kullanım hakkının Pro'ya oranıdır (Max 5x: haftalık limitte de beş katı; 2026-12-02'de doğrulandı). Eski adı Max 20x olan Ultra (kimliği max20x olarak kalıyor) Pro'nun haftalık kullanımının on katını sunar ve hesabı doğrulandığında 5 saatlik limiti yoktur, bu yüzden oturum oranı yoktur. OpenAI planları arasındaki oranı yayımlamıyor: buna dayanan bir öneri bunu gerçek gibi değil, koşul olarak belirtir."
   },
   "price_note": {
     "en": "Monthly list prices in USD, billed monthly, before tax. Seats are per user. Enter your own price in Limits if you pay a different amount (e.g. annual billing).",

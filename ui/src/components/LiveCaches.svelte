@@ -70,11 +70,23 @@
   })
 
   const live = $derived(caches.filter((c) => c.expires_ms > now))
+  // a yes or no, so the clock below is not set up again with every tick that makes a new list
+  const anyLive = $derived(live.length > 0)
   // the clock runs only while the card shows, and in strip mode only while a countdown is visible
   $effect(() => {
-    if (!app.settings?.cache_timer || (strip && !live.length)) return
+    if (!app.settings?.cache_timer || (strip && !anyLive)) return
     const id = setInterval(() => (now = Date.now()), 1000)
     return () => clearInterval(id)
+  })
+  // switched on, the list is read at once; switched off, what it showed goes
+  let timerWas: boolean | undefined
+  $effect(() => {
+    const on = !!app.settings?.cache_timer
+    if (timerWas !== undefined && on !== timerWas) {
+      if (on) load()
+      else [caches, dropped] = [[], []]
+    }
+    timerWas = on
   })
   const gone = $derived(dropped.filter((c) => c.expires_ms > now))
   $effect(() => {
@@ -590,6 +602,11 @@
   .menu button:focus-visible {
     background: var(--surface-hover);
     outline: none;
+  }
+  /* the keyboard's place in the menu shows as a ring too, not only a faint tint */
+  .menu button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
   .ico {
     flex: none;

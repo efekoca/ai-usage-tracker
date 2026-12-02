@@ -295,6 +295,10 @@
     void query
     activeId = untrack(() => shown[0]?.id ?? null)
   })
+  // the highlighted result is held by its id, so results that arrive later above it never take Enter from it
+  $effect(() => {
+    if (activeId === null && shown.length) activeId = shown[0].id
+  })
 
   let picked = false
   $effect(() => {

@@ -498,7 +498,9 @@
       padding-left: 20px;
     }
     th:last-child,
-    td:last-child {
+    td:last-child,
+    /* while the details button is hidden, the column before it is the last one */
+    .table-card :is(th, td):has(+ .row-more) {
       padding-right: 20px;
     }
   }
@@ -556,21 +558,33 @@
     .table-card [data-tools='6'] .row-more {
       display: table-cell;
     }
+    .table-card [data-tools='6'] :is(th, td):has(+ .row-more) {
+      padding-right: 10px;
+    }
   }
   @container main (max-width: 930px) {
     .table-card [data-tools='5'] .row-more {
       display: table-cell;
+    }
+    .table-card [data-tools='5'] :is(th, td):has(+ .row-more) {
+      padding-right: 10px;
     }
   }
   @container main (max-width: 850px) {
     .table-card [data-tools='4'] .row-more {
       display: table-cell;
     }
+    .table-card [data-tools='4'] :is(th, td):has(+ .row-more) {
+      padding-right: 10px;
+    }
   }
   @container main (max-width: 760px) {
     .table-card th.row-more,
     .table-card td.row-more {
       display: table-cell;
+    }
+    .table-card :is(th, td):has(+ .row-more) {
+      padding-right: 10px;
     }
   }
 </style>

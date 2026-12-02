@@ -76,6 +76,9 @@
     if (e.key in map) {
       e.preventDefault()
       hover = Math.max(0, Math.min(days.length - 1, h + map[e.key]))
+    } else if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault()
+      hover = e.key === 'Home' ? 0 : days.length - 1
     } else if ((e.key === 'Enter' || e.key === ' ') && hi !== null) {
       e.preventDefault()
       onselect?.(days[hi].date)
@@ -102,7 +105,8 @@
         {@const p = pos(i)}
         {@const v = value(i)}
         <!-- keyboard access is on the list itself (arrow keys, Enter and Space) -->
-        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <!-- the list holds the focus, so a click never moves it onto one item and leaves its tip behind -->
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_interactive_supports_focus -->
         <rect
           x={36 + p.c * (CELL + GAP)}
           y={18 + p.r * (CELL + GAP)}
@@ -114,7 +118,6 @@
           class:hov={hi === i}
           id="{uid}-{i}"
           role="option"
-          tabindex="-1"
           aria-selected={selected === d.date}
           aria-label="{fmtDate(d.date, 'long')}: {format(v)}"
           onpointerenter={() => (hover = i)}
@@ -146,6 +149,10 @@
   }
   svg {
     display: block;
+  }
+  /* inside the ring's own scroll box, which would cut an outer ring off */
+  svg:focus-visible {
+    outline-offset: -2px;
   }
   rect {
     stroke: transparent;

@@ -1,9 +1,13 @@
 <script lang="ts">
-  import { app, saveSettings } from '../../lib/store.svelte'
+  import { app, saveSettings as store, type SettingsPatch } from '../../lib/store.svelte'
   import { api, type NotifySettings } from '../../lib/api'
   import { fmtPct, t } from '../../lib/i18n.svelte'
   import Segmented from '../../components/Segmented.svelte'
   import Toggle from '../../components/Toggle.svelte'
+
+  let { guard }: { guard: (fn: () => Promise<void>) => Promise<string> } = $props()
+  // a save the app refuses is said at the top of Settings
+  const saveSettings = (patch: SettingsPatch) => guard(() => store(patch))
 
   const s = $derived(app.settings!)
   const saveNotify = (patch: Partial<NotifySettings>) => saveSettings((c) => ({ notify: { ...c.notify, ...patch } }))

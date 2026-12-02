@@ -3,7 +3,7 @@
   import { saveAs } from '../lib/dialogs'
   import { accountKey, app, providerAccount } from '../lib/store.svelte'
   import { api, type Filter, type Period, type ProjectRow, type Provider, type Tool } from '../lib/api'
-  import { fmtDate, fmtInt, listText, localDate, t, toolLabel } from '../lib/i18n.svelte'
+  import { fmtDate, fmtInt, has, listText, localDate, t, toolLabel } from '../lib/i18n.svelte'
   import { lastMonthRange, lastWeekRange, type PeriodChoice } from '../lib/periods'
   import Segmented from './Segmented.svelte'
   import Select from './Select.svelte'
@@ -144,7 +144,8 @@
       const n = await api.exportData(path, p, f, gran, format)
       status = { ok: true, text: t('settings.data.exported', { n: fmtInt(n) }) }
     } catch (e) {
-      status = { ok: false, text: t('common.error', { e: String(e) }) }
+      const known = `settings.data.err.${String(e)}`
+      status = { ok: false, text: has(known) ? t(known) : t('common.error', { e: String(e) }) }
     } finally {
       busy = false
     }

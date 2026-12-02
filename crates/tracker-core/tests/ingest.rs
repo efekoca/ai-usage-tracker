@@ -1659,6 +1659,47 @@ fn a_codex_request_at_the_fast_tier_is_priced_as_fast_mode() {
 }
 
 #[test]
+fn a_codex_request_whose_tier_is_rewritten_takes_the_new_price() {
+    let h = codex_home();
+    let lines = |tier: &str| {
+        vec![
+            cx_meta("2026-09-10T10:00:00.000Z", P, ""),
+            cx_tier("2026-09-10T10:00:01.000Z", P, tier),
+            cx_tokens("2026-09-10T10:01:00.000Z", (1_000, 0, 10), (1_000, 0, 10), false),
+        ]
+    };
+    write_rollout(&h, P, &lines("priority"));
+    let mut store = Store::open_in_memory().unwrap();
+    run(&mut store, &h.env);
+    assert_eq!(codex_tiers(&store), [(Some("fast".to_owned()), Some("priority".to_owned()))]);
+    write_rollout(&h, P, &lines("default"));
+    run(&mut store, &h.env);
+    assert_eq!(codex_tiers(&store), [(None, Some("default".to_owned()))], "Standard, not the Fast price it had");
+}
+
+#[test]
+fn a_fork_copy_without_its_tier_leaves_the_original_price_in_either_order() {
+    let with_tier = |mut lines: Vec<String>, at: &str| {
+        lines.insert(1, cx_tier(at, P, "priority"));
+        lines
+    };
+    let parent = with_tier(parent_log(PARENT_TS), PARENT_TS[0]);
+    // the copy carries no settings line, so it names no tier
+    let fork = fork_log(true);
+    for parent_first in [true, false] {
+        let h = codex_home();
+        let mut store = Store::open_in_memory().unwrap();
+        let (a, b) = if parent_first { ((P, &parent), (F, &fork)) } else { ((F, &fork), (P, &parent)) };
+        write_rollout(&h, a.0, a.1);
+        run(&mut store, &h.env);
+        write_rollout(&h, b.0, b.1);
+        run(&mut store, &h.env);
+        let fast = (Some("fast".to_owned()), Some("priority".to_owned()));
+        assert_eq!(codex_tiers(&store)[..2], [fast.clone(), fast], "parent read first: {parent_first}");
+    }
+}
+
+#[test]
 fn codex_requests_read_before_this_version_learn_their_tier() {
     let h = codex_home();
     write_rollout(

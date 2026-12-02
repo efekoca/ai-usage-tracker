@@ -197,6 +197,8 @@
                               </li>
                             {/each}
                             {#if g.more}<li class="older">{t('cachemiss.older', { n: fmtInt(g.more) })}</li>{/if}
+                            <!-- the project's total, once its column has gone: the older entries are not listed to add up -->
+                            {#if g.recached_tokens}<li class="older total">{t('cachemiss.col.recached')}: {fmtCompact(g.recached_tokens)}</li>{/if}
                           </ul>
                         </div>
                       </td>
@@ -349,9 +351,15 @@
       display: none;
     }
   }
+  .events li.older.total {
+    display: none;
+  }
   @container main (max-width: 620px) {
     .projects .opt2 {
       display: none;
+    }
+    .events li.older.total {
+      display: block;
     }
   }
   .projects th,

@@ -80,9 +80,9 @@
     {#if app.settingsTab === 'general'}
       <GeneralSection {guard} />
     {:else if app.settingsTab === 'appearance'}
-      <AppearanceSection />
+      <AppearanceSection {guard} />
     {:else if app.settingsTab === 'notify'}
-      <NotifySection />
+      <NotifySection {guard} />
     {:else if app.settingsTab === 'pricing'}
       <PricingSection {guard} />
     {:else if app.settingsTab === 'data'}

@@ -328,7 +328,10 @@
     if (e.key in STEPS) i = Math.min(n - 1, Math.max(0, at + STEPS[e.key]))
     else if (e.key === 'Home') i = 0
     else if (e.key === 'End') i = n - 1
-    else return
+    else {
+      if (e.key === 'Escape') hover = null
+      return
+    }
     e.preventDefault()
     hover = i
   }

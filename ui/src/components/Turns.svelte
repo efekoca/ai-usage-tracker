@@ -166,7 +166,10 @@
                           </span>
                           <span>{t('turns.tokens', { tokens: fmtCompact(x.total_tokens) })}</span>
                           <span class="when-wide">{t('sessions.duration')} {fmtSpan(x.ended_ms - x.started_ms)}</span>
-                          <span class="when-opt">{t('turns.calls')} {x.tool_calls && !x.calls_hidden ? fmtInt(x.tool_calls) : '—'}</span>
+                          <span class="when-opt" title={x.calls_hidden ? t('turns.callsHidden') : undefined}>
+                            {t('turns.calls')} {x.tool_calls && !x.calls_hidden ? fmtInt(x.tool_calls) : '—'}
+                            {#if x.tool_failed && !x.calls_hidden}<span class="failed small">{t('turns.failed', { n: fmtInt(x.tool_failed) })}</span>{/if}
+                          </span>
                           <span>{named(toolLabel(x.tool), x.client && clientLabel(`${x.tool}:${x.client}`, x.client))}</span>
                           <span class="spacer"></span>
                           {#if x.session_id !== null}
@@ -258,7 +261,7 @@
     vertical-align: middle;
   }
   /* the card's edge closes the table, so the last row needs no line of its own */
-  tbody tr:last-child > td {
+  tbody tr:last-child > * {
     border-bottom: 0;
   }
   thead th {
@@ -388,8 +391,10 @@
   .chev.down {
     transform: rotate(90deg);
   }
+  /* while its details are still folding shut too, so no line or tint flashes back */
   tr.open td,
-  tr.open th {
+  tr.open th,
+  tr.toggles:has(+ tr.detail) > * {
     border-bottom-color: transparent;
   }
   /* as with the findings on the Tips page, a row that opens shows it when the pointer is over it */
@@ -397,7 +402,7 @@
     transition: background-color 150ms var(--ease);
   }
   @media (hover: hover) and (pointer: fine) {
-    tr.toggles:not(.open):hover > * {
+    tr.toggles:not(.open):not(:has(+ tr.detail)):hover > * {
       background: color-mix(in srgb, var(--ink) 2.5%, transparent);
     }
     tr.toggles:hover .toggle-col .btn {

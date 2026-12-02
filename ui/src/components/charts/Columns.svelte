@@ -64,12 +64,16 @@
   // spaced by the widest label, so longer ones ("04:00 PM") never run into each other
   const wide = $derived(Math.max(0, ...dates.map((d) => labelWidth(xLabel(d)))))
   const every = $derived(labelEvery(dates.length, iw, wide, labelStep))
-  // the last bar gets a label too, unless it would touch the regular one before it
-  const lastLabel = $derived(
-    labelStep === 0 && dates.length > 1 && (dates.length - 1) % every !== 0 && ((dates.length - 1) % every) * band >= wide + 8 ? dates.length - 1 : -1,
-  )
   // a label under the last bars stays inside the chart
   const labelX = (cx: number, text: string) => Math.min(cx, iw + m.right - labelWidth(text) / 2)
+  // the last bar gets a label too, unless it would touch the regular one before it where both are drawn
+  const lastLabel = $derived.by(() => {
+    const last = dates.length - 1
+    if (labelStep !== 0 || last < 1 || last % every === 0) return -1
+    const prev = last - (last % every)
+    const at = (i: number) => labelX(band * i + band / 2, xLabel(dates[i]))
+    return at(last) - at(prev) >= (labelWidth(xLabel(dates[last])) + labelWidth(xLabel(dates[prev]))) / 2 + 8 ? last : -1
+  })
 
   const uid = `col-${Math.random().toString(36).slice(2, 9)}`
   const n = $derived(Math.min(dates.length, values.length))
@@ -130,7 +134,8 @@
         <!-- generous hit target: the whole band -->
         {#if onselect}
           <!-- keyboard access is on the list itself (arrow keys, Enter and Space) -->
-          <!-- svelte-ignore a11y_click_events_have_key_events -->
+          <!-- the list holds the focus, so a click never moves it onto one item and leaves its tip behind -->
+          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_interactive_supports_focus -->
           <rect
             class="hit pick"
             x={band * i}
@@ -139,7 +144,6 @@
             height={ih}
             id="{uid}-{i}"
             role="option"
-            tabindex="-1"
             aria-selected={selected === dates[i]}
             aria-label={spoken(i)}
             onpointerenter={() => (hover = i)}

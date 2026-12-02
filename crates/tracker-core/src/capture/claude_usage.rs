@@ -103,6 +103,8 @@ pub enum UsageError {
     /// Plan limits apply but the usage service gave no numbers this time (it limits how often
     /// it is asked); the last reading stays valid and a later read succeeds.
     Throttled,
+    /// The caller called the request off after Claude Code started and before anything was sent.
+    Stopped,
     Failed(String),
 }
 
@@ -112,6 +114,7 @@ impl std::fmt::Display for UsageError {
             UsageError::NotAvailable => f.write_str(NOT_SIGNED_IN),
             UsageError::Unreadable => f.write_str("claude_limits_unreadable"),
             UsageError::Throttled => f.write_str("claude_throttled"),
+            UsageError::Stopped => f.write_str("claude_stopped_before_asking"),
             UsageError::Failed(e) => f.write_str(e),
         }
     }
@@ -225,7 +228,8 @@ fn note_opening(msg: &Value, o: &mut Opened) -> Option<Result<(), UsageError>> {
 /// Opens Claude's five-hour window with the smallest request Claude Code can make: the cheapest
 /// model, no tools, a one-line system prompt and a one-word answer (1,000 to 1,500 tokens).
 /// Nothing of it is kept on disk. `work_dir` should be an empty folder of this app's own.
-pub fn open_window(bin: &Path, work_dir: &Path, config_dir: Option<&Path>, timeout: Duration) -> Result<Opened, UsageError> {
+/// `go` is asked last, right before the request is sent: false stops Claude Code unasked.
+pub fn open_window(bin: &Path, work_dir: &Path, config_dir: Option<&Path>, timeout: Duration, go: &dyn Fn() -> bool) -> Result<Opened, UsageError> {
     let fail = |e: String| UsageError::Failed(e);
     let args = ["--no-session-persistence", "--model", "haiku", "--system-prompt", "Reply with OK.", "--disable-slash-commands", "--tools", ""];
     let mut child = headless(bin, work_dir, config_dir, &args).spawn().map_err(|e| fail(format!("cannot start claude: {e}")))?;
@@ -233,6 +237,9 @@ pub fn open_window(bin: &Path, work_dir: &Path, config_dir: Option<&Path>, timeo
     let stdout = child.stdout.take().ok_or_else(|| fail("no stdout".into()))?;
     let rx = super::json_lines(stdout);
     let result = (|| {
+        if !go() {
+            return Err(UsageError::Stopped);
+        }
         let ask = json!({"type": "user", "message": {"role": "user", "content": "OK"}});
         writeln!(stdin, "{ask}").and_then(|_| stdin.flush()).map_err(|e| fail(format!("claude closed its input: {e}")))?;
         let deadline = Instant::now() + timeout;
@@ -329,7 +336,7 @@ mod tests {
         let cut = json!({"type": "result", "subtype": "error_during_execution"});
         assert!(matches!(note_opening(&cut, &mut o), Some(Err(UsageError::Failed(_)))));
         let missing = std::env::temp_dir().join("aiut-nope").join(super::super::exe("claude"));
-        assert!(matches!(open_window(&missing, &std::env::temp_dir(), None, Duration::from_secs(1)), Err(UsageError::Failed(_))));
+        assert!(matches!(open_window(&missing, &std::env::temp_dir(), None, Duration::from_secs(1), &|| true), Err(UsageError::Failed(_))));
     }
 
     #[test]

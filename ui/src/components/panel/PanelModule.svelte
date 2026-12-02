@@ -477,7 +477,7 @@
   }
   .rf.busy {
     background: color-mix(in srgb, var(--accent) 20%, transparent);
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .rf.busy :global(svg) {
     animation: rf-spin 0.9s linear infinite;

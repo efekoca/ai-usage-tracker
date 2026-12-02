@@ -280,6 +280,11 @@
     background: var(--surface-hover);
     outline: none;
   }
+  /* the keyboard's place in the menu shows as a ring too, not only a faint tint */
+  .menu button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
   @container main (max-width: 640px) {
     .list-row {
       grid-template-columns: minmax(0, 1fr) auto auto 32px;

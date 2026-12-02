@@ -248,7 +248,14 @@ pub fn build_windows(readings: &[Reading], dur_ms: i64, now_ms: i64) -> Vec<Wind
         }
     }
 
-    let mut out: Vec<WindowRecord> = known.iter().zip(&ends).map(|(k, end)| record(&k.items, Some((k.reset, *end)), dur_ms, now_ms, None)).collect();
+    // a window that began before an earlier one was last read starts where that one ended, so no
+    // time belongs to both
+    let mut ended = i64::MIN;
+    let mut out: Vec<WindowRecord> = Vec::with_capacity(known.len());
+    for (k, end) in known.iter().zip(&ends) {
+        out.push(record(&k.items, Some((k.reset, (k.reset - dur_ms).max(ended).min(*end), *end)), dur_ms, now_ms, None));
+        ended = ended.max(*end);
+    }
     // the first reading after a segment (of any window) bounds when that segment's window reset
     let mut all_ts: Vec<i64> = readings.iter().map(|r| r.ts_ms).collect();
     all_ts.sort_unstable();
@@ -262,12 +269,12 @@ pub fn build_windows(readings: &[Reading], dur_ms: i64, now_ms: i64) -> Vec<Wind
     out
 }
 
-/// `reset`: (the named reset time, when the window actually ended).
-fn record(items: &[&Reading], reset: Option<(i64, i64)>, dur_ms: i64, now_ms: i64, next_first: Option<i64>) -> WindowRecord {
+/// `reset`: (the named reset time, when the window began, when it actually ended).
+fn record(items: &[&Reading], reset: Option<(i64, i64, i64)>, dur_ms: i64, now_ms: i64, next_first: Option<i64>) -> WindowRecord {
     let first = items.iter().map(|r| r.ts_ms).min().unwrap_or(now_ms);
     // a status line can show a window's last values again after it reset, stamped with the time
     // they were shown: such a reading did not watch the window to its end
-    let watched = items.iter().map(|r| r.ts_ms).filter(|&t| reset.is_none_or(|(_, end)| t <= end + SAME_RESET_MS)).max();
+    let watched = items.iter().map(|r| r.ts_ms).filter(|&t| reset.is_none_or(|(_, _, end)| t <= end + SAME_RESET_MS)).max();
     let last = watched.unwrap_or(first);
     let peak = items.iter().map(|r| r.used).fold(0.0, f64::max);
     let peak_ms = items.iter().filter(|r| r.used >= peak).map(|r| r.ts_ms).min().unwrap_or(first);
@@ -275,13 +282,13 @@ fn record(items: &[&Reading], reset: Option<(i64, i64)>, dur_ms: i64, now_ms: i6
     let mut reads: Vec<(i64, f64)> = items.iter().map(|r| (r.ts_ms, r.used)).collect();
     reads.sort_by_key(|r| r.0);
     let in_progress = match reset {
-        Some((_, end)) => end > now_ms,
+        Some((_, _, end)) => end > now_ms,
         None => next_first.is_none() && now_ms - first < dur_ms,
     };
     let tail = tail_ms(dur_ms);
     let complete = full_at.is_some()
         || match reset {
-            Some((_, end)) => !in_progress && watched.is_some_and(|l| l >= end - tail),
+            Some((_, _, end)) => !in_progress && watched.is_some_and(|l| l >= end - tail),
             // the reset fell between this window's last reading and the next reading
             None => next_first.is_some_and(|n| n - last <= tail),
         };
@@ -295,13 +302,13 @@ fn record(items: &[&Reading], reset: Option<(i64, i64)>, dur_ms: i64, now_ms: i6
     let mut named: Vec<String> = plans.into_keys().map(str::to_owned).collect();
     named.sort();
     let full_spans = match (full_at, reset) {
-        (Some(_), Some((_, end))) => full_spans(&reads, end.min(now_ms)),
+        (Some(_), Some((_, _, end))) => full_spans(&reads, end.min(now_ms)),
         _ => Vec::new(),
     };
     WindowRecord {
-        start_ms: reset.map(|(r, _)| r - dur_ms),
-        resets_at_ms: reset.map(|(r, _)| r),
-        end_ms: reset.map(|(_, end)| end),
+        start_ms: reset.map(|(_, start, _)| start),
+        resets_at_ms: reset.map(|(r, _, _)| r),
+        end_ms: reset.map(|(_, _, end)| end),
         first_ms: first,
         last_ms: last,
         peak_pct: peak,
@@ -419,10 +426,19 @@ pub fn add_local_usage(h: &mut LimitHistory, store: &Store, book: &PriceBook) ->
         let account = s.by_account.then_some(s.account.as_deref());
         let events: Vec<_> =
             store.events_between(from, to)?.into_iter().filter(|e| counts_toward(s.provider, &s.limit_id, &s.window, e) && of_account(e, account)).collect();
+        // a request counts toward one window of a series at most, even where spans meet or overlap
+        let mut spans: Vec<(i64, i64)> = s.windows.iter().map(span).collect();
+        let mut order: Vec<usize> = (0..spans.len()).collect();
+        order.sort_by_key(|&i| spans[i]);
+        let mut covered = i64::MIN;
+        for i in order {
+            let end = spans[i].1;
+            spans[i].0 = spans[i].0.max(covered);
+            covered = covered.max(end);
+        }
         // the peak reading is compared with the use up to that reading, not with later use
         let mut at_peak: Vec<LocalUsage> = Vec::new();
-        for w in &mut s.windows {
-            let (a, b) = span(w);
+        for (w, &(a, b)) in s.windows.iter_mut().zip(&spans) {
             let lo = events.partition_point(|e| e.ts_ms < a);
             let hi = events.partition_point(|e| e.ts_ms < b).max(lo);
             let (mut u, mut p) = (LocalUsage::default(), LocalUsage::default());

@@ -7,7 +7,7 @@ import { createHash, createPublicKey, verify } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { releaseBase, tauri } from './release-common.mjs'
+import { carriedProblem, keysOf, releaseBase, tauri, trustedComment } from './release-common.mjs'
 
 const repo = resolve(import.meta.dirname, '..', '..')
 const dir = process.argv[2] ? resolve(process.cwd(), process.argv[2]) : null
@@ -33,20 +33,11 @@ function signatureProblem(file, signature) {
     const signed = sig.subarray(0, 2).toString() === 'ED' ? createHash('blake2b512').update(data).digest() : data
     if (!verify(null, signed, publicKey, sig.subarray(10))) return 'does not match the file (was the file changed after signing?)'
   }
+  if (!trustedLine.startsWith('trusted comment: ')) return 'has no trusted comment'
   const trusted = Buffer.from(trustedLine.replace(/^trusted comment: /, ''), 'utf8')
   if (!verify(null, Buffer.concat([sig.subarray(10), trusted]), publicKey, Buffer.from(globalLine, 'base64'))) return 'has an altered trusted comment'
   return null
 }
-
-// the updater looks up `{os}-{arch}-{bundle type}` first, then `{os}-{arch}`
-const kinds = [
-  [/_x64-setup\.exe$/, () => ['windows-x86_64']],
-  [/_universal\.app\.tar\.gz$/, () => ['darwin-aarch64', 'darwin-x86_64']],
-  [/_(aarch64|x64)\.app\.tar\.gz$/, (a) => [a === 'x64' ? 'darwin-x86_64' : 'darwin-aarch64']],
-  [/_(aarch64|x86_64)\.deb$/, (a) => [`linux-${a}-deb`]],
-  [/_(aarch64|x86_64)\.rpm$/, (a) => [`linux-${a}-rpm`]],
-  [/_(aarch64|x86_64)\.AppImage$/, (a) => [`linux-${a}-appimage`, `linux-${a}`]],
-]
 
 const env = { ...process.env }
 const keyPath = env.TAURI_SIGNING_PRIVATE_KEY_PATH ?? join(homedir(), '.tauri', 'ai-usage-tracker.key')
@@ -60,8 +51,8 @@ env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ??= ''
 
 const platforms = {}
 for (const file of readdirSync(dir).filter((f) => f.includes(`_${version}_`))) {
-  const kind = kinds.find(([re]) => re.test(file))
-  if (!kind) {
+  const keys = keysOf(file)
+  if (!keys.length) {
     // disk images, signatures and the manifest are expected; anything else may be a missed package
     if (!/\.(dmg|sig|json)$/.test(file)) console.warn(`Skipping ${file}: not a package the updater knows`)
     continue
@@ -77,12 +68,12 @@ for (const file of readdirSync(dir).filter((f) => f.includes(`_${version}_`))) {
     console.error(`${file}.sig ${problem}, so installed apps would reject the update. Delete it and run this again.`)
     process.exit(1)
   }
-  const trusted = Buffer.from(signature, 'base64').toString('utf8').split('\n').find((l) => l.startsWith('trusted comment:')) ?? ''
+  const trusted = trustedComment(signature)
   if (!trusted.split('\t').includes(`version:${version}`)) {
     console.error(`${file}.sig is not bound to v${version}, so installed apps would reject the update. Delete it and run this again.`)
     process.exit(1)
   }
-  for (const key of kind[1](file.match(kind[0])[1])) {
+  for (const key of keys) {
     if (platforms[key]) {
       console.error(`${platforms[key].file} and ${file} are both for ${key}; keep one of them`)
       process.exit(1)
@@ -111,12 +102,15 @@ if (other && other.version !== version) {
 for (const [key, entry] of Object.entries(other?.platforms ?? {})) {
   if (platforms[key]) continue
   const url = String(entry?.url ?? '')
-  const file = url.split('/').pop() ?? ''
   const signature = String(entry?.signature ?? '')
-  const trusted = Buffer.from(signature, 'base64').toString('utf8').split('\n').find((l) => l.startsWith('trusted comment:')) ?? ''
-  const problem = !url.startsWith(`${base}/`) || !file.includes(`_${version}_`)
-    ? `points to ${url || 'nothing'}, not a v${version} file at ${base}`
-    : signatureProblem(existsSync(join(dir, file)) ? join(dir, file) : null, signature) ?? (trusted.split('\t').includes(`version:${version}`) ? null : `is not bound to v${version}`)
+  const trusted = trustedComment(signature)
+  let file = ''
+  try {
+    file = decodeURIComponent(url.split('/').pop() ?? '')
+  } catch {
+    file = ''
+  }
+  const problem = carriedProblem(key, url, trusted, base, version) ?? signatureProblem(existsSync(join(dir, file)) ? join(dir, file) : null, signature)
   if (problem) {
     console.error(`${existing}: ${key} ${problem}, so installed apps would reject the update. Fix or remove that entry and run this again.`)
     process.exit(1)

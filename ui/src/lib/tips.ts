@@ -286,7 +286,7 @@ export function buildPlanItems(adviceList: PlanAdvice[], plans: PlansFile | null
       case 'upgrade':
         if (a.session_ratio) why.push(t('advice.why.ratio', { to, from, x: fmtNum(a.session_ratio) }))
         if (a.suggested_has_no_five_hour) why.push(t('advice.why.noFive', { to }))
-        if (a.weekly.full > 0 && !a.suggested_has_no_five_hour) why.push(t('advice.why.weeklyUnknown'))
+        if (a.weekly.full > 0 && !a.suggested_has_no_five_hour && !a.session_ratio) why.push(t('advice.why.weeklyUnknown'))
         break
       case 'downgrade':
         why.push(t('advice.why.down', { peak: pct(a.five_hour.peak_complete), to, proj: pct(a.projected_five_hour), x: fmtNum(a.session_ratio ?? 1) }))

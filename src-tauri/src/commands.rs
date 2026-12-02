@@ -42,12 +42,16 @@ pub struct AppInfo {
 
 #[tauri::command]
 pub fn app_info(app: AppHandle, state: State<AppState>) -> AppInfo {
-    // the book before the origin, in the order the price list's writers take them
-    let pricing_updated_at = state.book.read().unwrap().file().updated_at.clone();
+    // both under the book's lock, taken before the origin's as the price list's writers do, so they
+    // always describe the same list
+    let (pricing_updated_at, pricing_origin) = {
+        let book = state.book.read().unwrap();
+        (book.file().updated_at.clone(), state.pricing_origin.read().unwrap().clone())
+    };
     AppInfo {
         version: app.package_info().version.to_string(),
         data_dir: state.data_dir.to_string_lossy().into_owned(),
-        pricing_origin: state.pricing_origin.read().unwrap().clone(),
+        pricing_origin,
         pricing_updated_at,
         platform: std::env::consts::OS,
         supports_mica: windows::supports_mica(),

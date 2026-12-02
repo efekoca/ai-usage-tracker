@@ -24,9 +24,12 @@
   $effect(() => () => clearTimeout(leaveTimer))
   let button: HTMLButtonElement | undefined = $state()
   let hidden = $state<string[]>([])
-  let pos = $state({ right: 0, top: 0, up: false })
-  // only what the table has dropped at this width; a column in view needs no second place
-  const shown = $derived(items.filter((i) => hidden.includes(i.col)))
+  let pos = $state({ right: 0, top: 0, up: false, room: 0 })
+  // only what the table has dropped at this width; a column in view needs no second place, but a box never opens empty
+  const shown = $derived.by(() => {
+    const dropped = items.filter((i) => hidden.includes(i.col))
+    return dropped.length ? dropped : items
+  })
 
   function dropped() {
     const heads = button?.closest('table')?.querySelectorAll<HTMLElement>('thead th[data-col]') ?? []
@@ -37,8 +40,12 @@
     hidden = dropped()
     const r = button.getBoundingClientRect()
     const below = window.innerHeight - r.bottom
-    const up = below < 200 && r.top > below
-    pos = { right: Math.max(8, window.innerWidth - r.right), top: up ? r.top - 4 : r.bottom + 4, up }
+    // about its height: the title lines and a row per value
+    const need = (sub ? 64 : 46) + shown.length * 31
+    const up = below < need && r.top > below
+    // in a short window it keeps 8 px off the edge and scrolls inside instead of running off screen
+    const room = Math.max(80, (up ? r.top : below) - 12)
+    pos = { right: Math.max(8, window.innerWidth - r.right), top: up ? r.top - 4 : r.bottom + 4, up, room }
     clearTimeout(leaveTimer)
     leaving = false
     open = true
@@ -89,7 +96,7 @@
   bind:this={button}
   type="button"
   class="dots"
-  aria-label="{t('table.more')}: {title}"
+  aria-label="{t('table.more')}: {title}{sub ? `, ${sub}` : ''}"
   aria-expanded={open}
   aria-controls={open ? id : undefined}
   aria-describedby={open ? id : undefined}
@@ -99,7 +106,7 @@
 </button>
 
 {#if open || leaving}
-  <div use:portal {id} class="pop" class:up={pos.up} class:leaving={!open} role="note" style="right:{pos.right}px; top:{pos.top}px">
+  <div use:portal {id} class="pop" class:up={pos.up} class:leaving={!open} role="note" style="right:{pos.right}px; top:{pos.top}px; max-height:{pos.room}px; --room-x:{pos.right + 8}px">
     <span class="title">{title}</span>
     {#if sub}<span class="sub">{sub}</span>{/if}
     <dl>
@@ -138,8 +145,9 @@
   .pop {
     position: fixed;
     width: max-content;
-    min-width: 220px;
-    max-width: min(320px, calc(100vw - 16px));
+    /* never past the window's left edge, however far from the right it opens */
+    min-width: min(220px, calc(100vw - var(--room-x, 16px)));
+    max-width: min(320px, calc(100vw - var(--room-x, 16px)));
     box-sizing: border-box;
     /* above the page's own menus, below the dialogs */
     z-index: 40;
@@ -154,6 +162,8 @@
     color: var(--ink);
     text-align: left;
     white-space: normal;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     /* it grows softly out of the corner by its button */
     transform-origin: top right;
     animation: drop var(--dur) var(--ease);

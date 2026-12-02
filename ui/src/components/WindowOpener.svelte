@@ -32,7 +32,9 @@
     load()
   })
 
-  const save = (patch: Partial<Settings['window_opener']>) => saveSettings((c) => ({ window_opener: { ...c.window_opener, ...patch } }))
+  // a refused save shows under the card instead of passing silently
+  const kept = (p: Promise<void>) => p.then(() => (error = ''), (e) => (error = String(e)))
+  const save = (patch: Partial<Settings['window_opener']>) => kept(saveSettings((c) => ({ window_opener: { ...c.window_opener, ...patch } })))
   const hm = (minute: number) => `${String(Math.floor(minute / 60) % 24).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`
   const list = (items: string[]) => new Intl.ListFormat(i18n.lang, { type: 'conjunction' }).format(items)
   function setClock(value: string) {
@@ -43,11 +45,13 @@
   // the list is taken when the save runs, so a quick second click builds on the first
   const setDay = (day: number, on: boolean) =>
     o &&
-    saveSettings((c) => {
-      const days = c.window_opener.days
-      if (!on && days.length <= 1) return {}
-      return { window_opener: { ...c.window_opener, days: on ? [...new Set([...days, day])].sort((a, b) => a - b) : days.filter((d) => d !== day) } }
-    })
+    kept(
+      saveSettings((c) => {
+        const days = c.window_opener.days
+        if (!on && days.length <= 1) return {}
+        return { window_opener: { ...c.window_opener, days: on ? [...new Set([...days, day])].sort((a, b) => a - b) : days.filter((d) => d !== day) } }
+      }),
+    )
 
   async function now() {
     busy = true

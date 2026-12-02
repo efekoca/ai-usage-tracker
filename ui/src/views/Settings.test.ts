@@ -178,9 +178,27 @@ describe('the Settings page', () => {
     expect(cell('Output').getAttribute('aria-invalid')).toBe('true')
     expect(document.getElementById(cell('Output').getAttribute('aria-describedby')!)?.textContent).toContain('claude-x (Output)')
     expect(save().disabled).toBe(true)
-    cell('Output').value = '16'
-    cell('Output').dispatchEvent(new Event('change', { bubbles: true }))
+    cell('Cache read').value = 'y'
+    cell('Cache read').dispatchEvent(new Event('change', { bubbles: true }))
     flushSync()
+    expect(document.getElementById(cell('Cache read').getAttribute('aria-describedby')!)?.textContent, 'each cell names itself').toContain('claude-x (Cache read)')
+
+    t.querySelector<HTMLButtonElement>('[data-tab="general"]')!.click()
+    await settle()
+    t.querySelector<HTMLButtonElement>('[data-tab="pricing"]')!.click()
+    await settle()
+    expect([cell('Output').value, cell('Cache read').value], 'the text that is not a price outlives the tab').toEqual(['x', 'y'])
+    expect(cell('Output').getAttribute('aria-invalid')).toBe('true')
+    expect(save().disabled).toBe(true)
+    cell('Cache read').value = '0.3'
+    cell('Cache read').dispatchEvent(new Event('change', { bubbles: true }))
+    // typed back to a price, Save works before the cell is left (a click there does not always take the focus)
+    cell('Output').focus()
+    cell('Output').value = '16'
+    cell('Output').dispatchEvent(new Event('input', { bubbles: true }))
+    flushSync()
+    expect(save().disabled).toBe(false)
+    cell('Output').addEventListener('blur', () => cell('Output').dispatchEvent(new Event('change', { bubbles: true })), { once: true })
     save().click()
     await settle()
     const sent = mocks.savePricing.mock.calls[0][0].models[0]

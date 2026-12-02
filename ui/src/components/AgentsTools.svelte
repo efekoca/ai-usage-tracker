@@ -95,6 +95,7 @@
             <tbody>
               {#each agentRows as a (`${a.tool}:${a.agent ?? ''}`)}
                 {@const share = shareOf(a.tool, a.totals.cost_usd, a.totals.total_tokens)}
+                {@const noShare = a.totals.unpriced_events === a.totals.events && a.totals.events > 0 && data.agents.some((x) => x.tool === a.tool && x.totals.cost_usd > 0)}
                 <tr>
                   <th scope="row" class:main={a.agent === null}>
                     <span class="tname"><i class="dot" style="background:{toolColor[a.tool]}" title={toolLabel(a.tool)}></i><span class="clip" title={agentLabel(a.agent)}>{agentLabel(a.agent)}</span></span>
@@ -106,7 +107,7 @@
                   <td class="num">
                     {#if a.totals.unpriced_events === a.totals.events}<span class="unpriced" title={t('settings.pricing.noPrice')}><Icon name="warning" size={13} /> —</span>{:else}{fmtMoney(a.totals.cost_usd)}{/if}
                   </td>
-                  {#if a.totals.unpriced_events === a.totals.events && a.totals.events > 0 && data.agents.some((x) => x.tool === a.tool && x.totals.cost_usd > 0)}
+                  {#if noShare}
                     <td class="num subtle opt3" title={t('settings.pricing.noPrice')}>—</td>
                   {:else}
                     <td class="num opt3"><BarValue pct={share * 100} text={fmtPct(share * 100, 1)} /></td>
@@ -117,7 +118,7 @@
                       items={[
                         { col: 'tool', label: t('common.tool'), value: toolLabel(a.tool) },
                         { col: 'requests', label: t('agents.col.requests'), value: fmtInt(a.totals.events) },
-                        { col: 'share', label: t('agents.col.share'), value: a.totals.unpriced_events === a.totals.events && a.totals.events > 0 ? '—' : fmtPct(share * 100, 1) },
+                        { col: 'share', label: t('agents.col.share'), value: noShare ? '—' : fmtPct(share * 100, 1) },
                       ]}
                     />
                   </td>
@@ -368,7 +369,8 @@
     padding-left: 0;
     padding-right: 14px;
   }
-  @container main (max-width: 820px) {
+  /* from where the tool column goes */
+  @container main (max-width: 830px) {
     .table-card .agent-table .row-more {
       display: table-cell;
     }
@@ -376,6 +378,17 @@
   @container main (max-width: 680px) {
     .table-card .tool-table .row-more {
       display: table-cell;
+    }
+  }
+  /* while the details button is hidden, the column before it is the last one and keeps the card's inset */
+  @container main not (max-width: 830px) {
+    .table-card .agent-table :is(th, td):has(+ .row-more) {
+      padding-right: 20px;
+    }
+  }
+  @container main not (max-width: 680px) {
+    .table-card .tool-table :is(th, td):has(+ .row-more) {
+      padding-right: 20px;
     }
   }
 </style>
