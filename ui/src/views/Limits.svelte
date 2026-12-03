@@ -277,11 +277,7 @@
 
   {#if history?.advice.length}
     <h2 class="section">{t('advice.title')}{' '}<span class="subtle small basis">{t('limits.advice.basis', { n: ADVICE_DAYS })}</span></h2>
-    <div class="advice">
-      {#each history.advice as a (a.provider + (a.account ?? ''))}
-        <PlanAdvice advice={a} {plans} />
-      {/each}
-    </div>
+    <PlanAdvice advice={history.advice} {plans} />
   {/if}
 
   {#if plans}
@@ -865,12 +861,6 @@
   }
   .basis {
     font-weight: 400;
-  }
-  .advice {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr));
-    gap: 16px;
-    margin-bottom: 16px;
   }
   .budget {
     display: flex;
