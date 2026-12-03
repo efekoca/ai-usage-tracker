@@ -100,6 +100,11 @@ pub fn show_main(app: &AppHandle) {
 
 /// Shows the main window, on `view` when given.
 pub fn show_main_at(app: &AppHandle, view: Option<&str>) {
+    #[cfg(target_os = "macos")]
+    {
+        MAIN_OPEN.store(true, Ordering::SeqCst);
+        sync_dock(app);
+    }
     if let Some(w) = app.get_webview_window(MAIN) {
         let _ = w.unminimize();
         let _ = w.show();
@@ -228,9 +233,26 @@ fn build_main(app: &AppHandle, view: Option<&str>) {
     }
     match b.build() {
         Ok(w) => {
+            #[cfg(target_os = "macos")]
+            {
+                let app = app.clone();
+                w.on_window_event(move |e| {
+                    if matches!(e, tauri::WindowEvent::Destroyed) {
+                        MAIN_OPEN.store(false, Ordering::SeqCst);
+                        sync_dock(&app);
+                    }
+                });
+            }
             let _ = w.set_focus();
         }
-        Err(e) => log::error!("cannot create main window: {e}"),
+        Err(e) => {
+            log::error!("cannot create main window: {e}");
+            #[cfg(target_os = "macos")]
+            {
+                MAIN_OPEN.store(false, Ordering::SeqCst);
+                sync_dock(app);
+            }
+        }
     }
 }
 
@@ -243,11 +265,57 @@ pub(crate) fn window_theme(s: &Settings) -> Option<tauri::Theme> {
     }
 }
 
-/// The app's icon in the Dock and ⌘Tab; its windows stay open either way.
+/// Whether the main window is open or on its way; a minimized one is open.
 #[cfg(target_os = "macos")]
-pub fn apply_dock(app: &AppHandle, s: &Settings) {
-    if let Err(e) = app.set_dock_visibility(s.show_in_dock) {
+static MAIN_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+struct DockState {
+    shown: bool,
+    shown_at: Option<std::time::Instant>,
+    retry: bool,
+}
+
+/// The app starts with its icon in the Dock.
+#[cfg(target_os = "macos")]
+static DOCK: std::sync::Mutex<DockState> = std::sync::Mutex::new(DockState { shown: true, shown_at: None, retry: false });
+
+/// The app's icon in the Dock and ⌘Tab: there while the main window is open, when `show_in_dock`
+/// is on. The widget and the menu bar panel stay open either way.
+#[cfg(target_os = "macos")]
+pub fn sync_dock(app: &AppHandle) {
+    // tao ignores a hide within a second of a show, against a macOS bug that leaves two icons
+    const HOLD: std::time::Duration = std::time::Duration::from_millis(1100);
+    let state = app.state::<AppState>();
+    if state.quitting.load(Ordering::SeqCst) {
+        return;
+    }
+    let want = state.settings.read().unwrap().show_in_dock && MAIN_OPEN.load(Ordering::SeqCst);
+    let mut d = DOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if want == d.shown {
+        return;
+    }
+    if !want && let Some(wait) = d.shown_at.and_then(|at| HOLD.checked_sub(at.elapsed())) {
+        if !d.retry {
+            let app = app.clone();
+            d.retry = std::thread::Builder::new()
+                .name("dock".into())
+                .spawn(move || {
+                    std::thread::sleep(wait);
+                    DOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retry = false;
+                    sync_dock(&app);
+                })
+                .is_ok();
+        }
+        return;
+    }
+    if let Err(e) = app.set_dock_visibility(want) {
         log::warn!("dock: {e}");
+        return;
+    }
+    d.shown = want;
+    if want {
+        d.shown_at = Some(std::time::Instant::now());
     }
 }
 
@@ -493,7 +561,8 @@ pub fn apply_widget_settings(app: &AppHandle, s: &Settings) {
 
 /// macOS keeps a window on the Space it opened on. A full-screen app's Space takes only the helper
 /// windows of an app without a Dock icon, so the widget can show over full-screen apps only while
-/// `show_in_dock` is off; the full-screen watcher hides it there when asked to.
+/// `show_in_dock` is off; the full-screen watcher hides it there when asked to. With it on the widget
+/// is no helper window, so it stays off them also while the main window is closed and the icon gone.
 #[cfg(target_os = "macos")]
 fn join_all_spaces(w: &WebviewWindow, over_full_screen: bool) {
     let Ok(ptr) = w.ns_window() else { return };
@@ -540,7 +609,7 @@ pub fn popup_widget_menu(app: &AppHandle) {
         let quit = MenuItem::with_id(app, "app:quit", t("Quit", "Çık"), true, None::<&str>)?;
         let sep = || PredefinedMenuItem::separator(app);
         // Windows can tell a full-screen app is in front; macOS lets the widget show there only
-        // without a Dock icon (see `join_all_spaces`)
+        // while `show_in_dock` is off (see `join_all_spaces`)
         if cfg!(windows) || (cfg!(target_os = "macos") && !s.show_in_dock) {
             Menu::with_items(app, &[&open, &customize, &sep()?, &opacity, &size, &position, &autohide, &sep()?, &hide, &quit])
         } else {
@@ -888,7 +957,7 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                     FULLSCREEN_HIDDEN.store(false, Ordering::SeqCst);
                     continue;
                 }
-                // with a Dock icon macOS keeps the widget off full-screen Spaces by itself
+                // with `show_in_dock` on macOS keeps the widget off full-screen Spaces by itself
                 let watch = s.widget.auto_hide_fullscreen && !(cfg!(target_os = "macos") && s.show_in_dock);
                 let busy = watch && fullscreen_app_active(&app);
                 let was = FULLSCREEN_HIDDEN.swap(busy, Ordering::SeqCst);

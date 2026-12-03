@@ -621,7 +621,7 @@ pub struct Settings {
     pub widget: WidgetSettings,
     pub capture: CaptureSettings,
     pub autostart: bool,
-    /// macOS: the app in the Dock and ⌘Tab; without it the menu bar icon opens the app.
+    /// macOS: the app in the Dock and ⌘Tab while the main window is open; off keeps it out of both.
     pub show_in_dock: bool,
     /// Opt-in network use: fetch a newer pricing/plan file.
     pub allow_config_updates: bool,

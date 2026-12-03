@@ -457,10 +457,6 @@ pub fn run() {
             tray::start(app.handle().clone());
             #[cfg(any(target_os = "macos", windows))]
             alerts::init(app.handle());
-            #[cfg(target_os = "macos")]
-            if !settings.show_in_dock {
-                windows::apply_dock(app.handle(), &settings);
-            }
             // a combination another program owns is reported in settings, not fatal
             #[cfg(not(target_os = "linux"))]
             let _ = hotkey::apply(app.handle(), &settings.widget.hotkey, false);
@@ -475,6 +471,9 @@ pub fn run() {
             if !started_hidden || !settings.onboarded {
                 windows::show_main(app.handle());
             }
+            // after the main window is asked for, so its icon is not taken away and put back
+            #[cfg(target_os = "macos")]
+            windows::sync_dock(app.handle());
             windows::apply_widget_settings(app.handle(), &settings);
             // the press that started the app finds the widget off: like a press while it runs, it turns it on
             if toggled && settings.onboarded && !settings.widget.visible {
@@ -608,7 +607,7 @@ pub fn run() {
                 api.prevent_exit();
             }
         }
-        // a Dock click brings back the main window, even while only the widget is open
+        // opening the app again (Dock, Finder, Spotlight) brings back the main window, also while only the widget is open
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } if app.try_state::<AppState>().is_some() => windows::show_main(app),
         _ => {}

@@ -14,7 +14,7 @@
 
   let { embedded = false }: { embedded?: boolean } = $props()
 
-  // Windows sees a full-screen program; macOS lets the widget join one only without a Dock icon
+  // Windows sees a full-screen program; macOS lets the widget join one only with show_in_dock off
   const behaviorKeys = $derived(
     app.info?.platform === 'windows' || (app.info?.platform === 'macos' && app.settings?.show_in_dock === false)
       ? (['visible', 'always_on_top', 'lock_position', 'auto_hide_fullscreen'] as const)

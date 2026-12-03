@@ -200,7 +200,7 @@ Windows 10 ve 11. `AI-Usage-Tracker_x.y.z_x64-setup.exe` dosyasını çalıştı
 
 macOS 11 ve sonrası, Apple Silicon ve Intel Mac'lerde. `AI-Usage-Tracker_x.y.z_universal.dmg` dosyasını açın ve **AI Usage Tracker**'ı **Uygulamalar** klasörüne sürükleyin. Uygulama Apple tarafından imzalanıp onaylandığı (notarize) için uyarı göstermeden açılır.
 
-Uygulamayı disk görüntüsünden değil, Uygulamalar klasöründen çalıştırın. Disk görüntüsünden açılan kopya bilgisayar açılışında başlayamaz, Claude Code durum satırını koruyamaz ve kendini güncelleyemez. Uygulamanın Dock'ta ve ⌘Tab listesinde görünmesini istemiyorsanız **Ayarlar → Genel → Dock'ta göster** seçeneğini kapatın.
+Uygulamayı disk görüntüsünden değil, Uygulamalar klasöründen çalıştırın. Disk görüntüsünden açılan kopya bilgisayar açılışında başlayamaz, Claude Code durum satırını koruyamaz ve kendini güncelleyemez. Uygulama yalnızca penceresi açıkken Dock'ta ve ⌘Tab listesinde görünür. Hiç görünmesini istemiyorsanız **Ayarlar → Genel → Dock'ta göster** seçeneğini kapatın.
 
 **Kaldırma.** macOS'te kaldırıcı olmadığı için önce uygulamanın değişikliklerini geri alın:
 

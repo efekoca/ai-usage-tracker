@@ -200,7 +200,7 @@ Windows 10 and 11. Run `AI-Usage-Tracker_x.y.z_x64-setup.exe`. It installs for y
 
 macOS 11 or newer, on Apple silicon and Intel Macs. Open `AI-Usage-Tracker_x.y.z_universal.dmg` and drag **AI Usage Tracker** to **Applications**. The app is signed and notarized by Apple, so it opens without a warning.
 
-Run the app from Applications, not from the disk image. A copy opened from the disk image cannot start at login, keep the Claude Code status line, or update itself. To keep the app out of the Dock and the ⌘Tab list, turn off **Settings → General → Show in the Dock**.
+Run the app from Applications, not from the disk image. A copy opened from the disk image cannot start at login, keep the Claude Code status line, or update itself. The app is in the Dock and the ⌘Tab list only while its window is open. To keep it out of both, turn off **Settings → General → Show in the Dock**.
 
 **Uninstall.** macOS has no uninstaller, so undo the app's changes first:
 
