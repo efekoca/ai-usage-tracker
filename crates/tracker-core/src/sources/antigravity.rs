@@ -1,6 +1,8 @@
 //! Google Antigravity conversation databases (`~/.gemini/<surface>/conversations/<id>.db`).
 //! The Antigravity 2.0 app, the IDE and the `agy` CLI run the same agent engine and each keeps
-//! its own data folder: `antigravity`, `antigravity-ide`, `antigravity-cli`.
+//! its own data folder: `antigravity`, `antigravity-ide`, `antigravity-cli`, and `antigravity-acp`
+//! when another app runs agy over ACP. T3 Code gives each of its Antigravity instances a home of
+//! its own (`GEMINI_HOME`) under `~/.t3`.
 //!
 //! Format notes (SQLite in WAL mode, protobuf blobs):
 //! * `gen_metadata(idx, data)`: one row per model generation. `data.1` holds `4` = usage summed
@@ -248,7 +250,13 @@ impl Drop for Snapshot {
 
 /// The surface a data folder belongs to, used as the event's client.
 pub fn client_for(data_dir: &Path) -> String {
-    let name = data_dir.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let up = |n: usize| data_dir.ancestors().nth(n).and_then(Path::file_name).map(|n| n.to_string_lossy().to_ascii_lowercase());
+    // `<T3 Code home>/userdata/providers/antigravity/<instance>/antigravity-acp`, named like the
+    // entrypoint T3 Code gives Claude Code
+    if up(0).as_deref() == Some("antigravity-acp") && up(2).as_deref() == Some("antigravity") && up(3).as_deref() == Some("providers") {
+        return "t3-code".into();
+    }
+    let name = up(0).unwrap_or_default();
     if name.is_empty() { "antigravity".into() } else { name.replace('-', "_") }
 }
 
@@ -366,6 +374,8 @@ fn read(path: &Path) -> Result<ParseOutput, Box<dyn std::error::Error + Send + S
             created_ms = msg(&b, 2).and_then(timestamp_ms);
         }
     }
+    // T3 Code writes titles and commit messages from a throwaway folder it deletes right after
+    project = project.filter(|p| !p.rsplit(['/', '\\']).next().is_some_and(|n| n.starts_with("t3-antigravity-text-")));
     // the summary can be written after a subagent's own database was last read, so every read
     // also links the surface's other subagents
     let mut session = id.clone();

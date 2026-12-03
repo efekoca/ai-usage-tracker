@@ -63,7 +63,7 @@ mod tests {
     #[test]
     fn the_default_folders_keep_their_settings_in_the_home_folder() {
         let home = PathBuf::from("/h");
-        let env = Env { home: Some(home.clone()), roaming: None, local: None, claude_config_dir: None, codex_home: None, antigravity_data_dir: None, xdg_data_home: None, opencode_db: None };
+        let env = Env { home: Some(home.clone()), roaming: None, local: None, claude_config_dir: None, codex_home: None, antigravity_data_dir: None, t3code_home: None, xdg_data_home: None, opencode_db: None };
         assert_eq!(config_file(&env, &home.join(".claude")), home.join(".claude.json"));
         assert_eq!(config_file(&env, Path::new("/work/claude-b")), PathBuf::from("/work/claude-b/.claude.json"));
         let set = Env { claude_config_dir: Some("/h/.claude".into()), ..env };

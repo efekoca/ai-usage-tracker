@@ -394,6 +394,77 @@ fn a_custom_data_folder_is_scanned() {
     assert!(r.iter().any(|x| x.client == "agy_data" && x.path.as_deref() == Some("/srv/x")));
 }
 
+/// A conversation with one generation of `input` uncached tokens.
+fn one_generation(dir: &Path, id: &str, uri: &str, secs: u64, input: u64) -> Connection {
+    let c = conversation(dir, id, &workspace(uri, ""));
+    add_step(&c, 0, 14, 3, step_meta(secs, None), None);
+    add_step(&c, 1, 15, 3, step_meta(secs + 1, None), None);
+    add_gen(&c, 0, generation("gemini-3.6-flash", (input, 1, 0, 0, 1), &[], 0));
+    c
+}
+
+#[test]
+fn reads_antigravity_that_t3_code_and_other_acp_hosts_run() {
+    const T3_ID: &str = "0a1b2c3d-0000-4000-8000-0000000000a1";
+    const TEXT_ID: &str = "0a1b2c3d-0000-4000-8000-0000000000a2";
+    const ACP_ID: &str = "0a1b2c3d-0000-4000-8000-0000000000a3";
+    const MOVED_ID: &str = "0a1b2c3d-0000-4000-8000-0000000000a4";
+    let g = gemini();
+    let home = g.env.home.clone().unwrap();
+    let t3_profile = |base: &Path, key: &str| base.join("userdata").join("providers").join("antigravity").join(key).join("antigravity-acp");
+    // T3 Code runs agy with a home of its own for each Antigravity instance
+    let profile = t3_profile(&home.join(".t3"), "9f86d081884c7d65");
+    let t3 = one_generation(&profile, T3_ID, "file:///home/u/t3proj", T0 + 300, 700);
+    // titles and commit messages run in a throwaway folder T3 Code deletes right after
+    let text = one_generation(&profile, TEXT_ID, "file:///c%3A/Users/u/AppData/Local/Temp/t3-antigravity-text-AbC123", T0 + 310, 90);
+    // another editor running agy over ACP with the default home
+    let acp = one_generation(&g.gemini.join("antigravity-acp"), ACP_ID, "file:///home/u/zedproj", T0 + 320, 60);
+
+    let mut store = Store::open_in_memory().unwrap();
+    let rep = run_ag(&mut store, &g.env);
+    assert_eq!(rep.errors, vec![]);
+    let r = rows(&store);
+    let find = |id: &str| r.iter().find(|e| e.session == id).unwrap_or_else(|| panic!("{id} was not read: {r:#?}"));
+    let e = find(T3_ID);
+    assert_eq!((e.client.as_str(), e.path.as_deref(), e.input), ("t3-code", Some("/home/u/t3proj"), 700));
+    let e = find(TEXT_ID);
+    assert_eq!((e.client.as_str(), e.path.as_deref(), e.input), ("t3-code", None, 90), "its tokens count, its throwaway folder is no project");
+    let e = find(ACP_ID);
+    assert_eq!((e.client.as_str(), e.path.as_deref()), ("antigravity_acp", Some("/home/u/zedproj")));
+
+    let ag = detect(&g.env, &ExtraPaths::default()).into_iter().find(|s| s.id == SourceId::Antigravity).unwrap();
+    assert_eq!(ag.file_count, 7);
+    assert!(ag.roots.contains(&profile) && ag.roots.contains(&g.gemini.join("antigravity-acp")), "{:?}", ag.roots);
+
+    // `T3CODE_HOME` moves T3 Code's home
+    let custom = g._dir.path().join("t3 home");
+    let moved = one_generation(&t3_profile(&custom, "abc"), MOVED_ID, "file:///home/u/other", T0 + 330, 40);
+    let env = Env { t3code_home: Some(custom.to_string_lossy().into_owned()), ..g.env.clone() };
+    let files = conversations(enumerate_files(&env, &ExtraPaths::default(), &antigravity_only()));
+    assert!(files.iter().any(|f| f.path.starts_with(&custom)));
+    assert!(!files.iter().any(|f| f.path.starts_with(home.join(".t3"))), "T3CODE_HOME takes the place of ~/.t3");
+    drop((t3, text, acp, moved, g.conns));
+}
+
+#[test]
+fn a_conversation_deleted_after_it_was_listed_is_no_error() {
+    let mut g = gemini();
+    use_test_round();
+    let files = enumerate_files(&g.env, &ExtraPaths::default(), &antigravity_only());
+    // T3 Code deletes its title conversations seconds after writing them
+    drop(g.conns.remove(0));
+    let db = g.gemini.join("antigravity").join("conversations").join(format!("{APP_ID}.db"));
+    for suffix in ["", "-wal", "-shm"] {
+        let mut p = db.clone().into_os_string();
+        p.push(suffix);
+        let _ = fs::remove_file(p);
+    }
+    let mut store = Store::open_in_memory().unwrap();
+    let rep = tracker_core::ingest::ingest(&mut store, &files, |_| {});
+    assert_eq!(rep.errors, vec![]);
+    assert_eq!(rows(&store).len(), 3, "the other conversations are read");
+}
+
 #[test]
 fn backups_and_copies_of_a_conversation_are_not_read_again() {
     let g = gemini();
