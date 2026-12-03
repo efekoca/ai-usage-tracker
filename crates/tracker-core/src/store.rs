@@ -282,6 +282,9 @@ const MIGRATIONS: &[&str] = &[
     "#,
     // v21: Codex's service tier is read from its logs, so requests sent at Fast are priced as such.
     "DELETE FROM file_checkpoint WHERE parser = 'codex_rollout';",
+    // v22: Antigravity requests that only a conversation's steps record are counted, so every
+    // conversation is read again.
+    "DELETE FROM file_checkpoint WHERE parser = 'antigravity_db';",
 ];
 
 /// How long the sign-in of a Claude config folder may go unseen and still count as unchanged: the

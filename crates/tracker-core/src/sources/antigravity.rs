@@ -7,12 +7,15 @@
 //! Format notes (SQLite in WAL mode, protobuf blobs):
 //! * `gen_metadata(idx, data)`: one row per model generation. `data.1` holds `4` = usage summed
 //!   over the generation's API calls (`1` model enum, `2` uncached input, `3` output, `4` cache
-//!   write, `5` cache read, `6` API provider, `9` thinking, `10` response), `17.2` = each call's
-//!   own usage, `19` = model id, `20` = `{key, value}` pairs incl. `last_step_index`.
+//!   write, `5` cache read, `6` API provider, `9` thinking, `10` response, `11`/`12`/`7` request
+//!   ids), `17.2` = each call's own usage, `3` = model enum, `19` = model id, `21` = the model's
+//!   label (`Gemini 4 Neon (High)`), `20` = `{key, value}` pairs incl. `last_step_index`.
 //!   Generations that failed before the model answered carry no usage and are skipped.
 //! * `steps(idx, status, metadata, error_details)`: `metadata.1` = creation timestamp,
 //!   `metadata.4` = the tool call a tool step runs (`1` call id, `2` tool name). A generation
-//!   writes step `last_step_index + 1`.
+//!   writes step `last_step_index + 1`. A step can hold a request's usage too: `metadata.9` like
+//!   a generation's `4`, `28.2` its calls, `8` when it ended, `24` its model (`1` enum, `12` id,
+//!   `8` label). Most repeat a generation's call; the others are requests only the step records.
 //! * `trajectory_metadata_blob.data`: `1` = workspace (`1` URI, `4` git branch), `2` = creation
 //!   time, `7` = workspace URI.
 //! * `<surface>/conversation_summaries.db` names a subagent's parent conversation and agent.
@@ -23,7 +26,7 @@
 use super::{ParseOutput, SubagentLink};
 use crate::model::{Accuracy, Tokens, Tool, ToolCall, UsageEvent};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub const SOURCE: &str = "antigravity_db";
@@ -136,6 +139,101 @@ fn usage_tokens(u: &[u8]) -> Option<Tokens> {
     }
     let [input, output, cache_write, cache_read, thinking, response] = counts;
     Some(Tokens { input, cache_read, cache_write, cache_write_1h: 0, output: output.max(thinking + response), reasoning: thinking })
+}
+
+/// A request's tokens and the largest prompt one of its calls sent; `None` when a count is too
+/// large to be real.
+fn request_tokens(usage: &[u8], calls: &[&[u8]]) -> Option<(Tokens, u64)> {
+    let tokens = usage_tokens(usage)?;
+    if calls.iter().any(|c| usage_tokens(c).is_none()) {
+        return None;
+    }
+    // every count is below MAX_COUNT here, so these sums cannot overflow
+    let prompt = |u: &[u8]| int(u, 2).unwrap_or(0) + int(u, 4).unwrap_or(0) + int(u, 5).unwrap_or(0);
+    // a retried request sums its calls; the long-context tier depends on one call's prompt
+    Some((tokens, calls.iter().map(|c| prompt(c)).max().unwrap_or_else(|| prompt(usage))))
+}
+
+fn request_ids(usage: &[u8]) -> impl Iterator<Item = (u64, String)> + '_ {
+    [11, 12, 7].into_iter().filter_map(|f| text(usage, f).map(|id| (f, id)))
+}
+
+/// `Gemini 4 Neon (XHigh)` → `gemini-4-neon-xhigh`, `Claude 4.6 Opus (Thinking)` →
+/// `claude-opus-4-6-thinking`; `None` for a label that names no model, like `Auto`.
+fn label_model(label: &str) -> Option<String> {
+    let mut s = label.trim().to_lowercase();
+    if s.ends_with(')')
+        && let Some(open) = s.rfind('(')
+        && !s[open + 1..s.len() - 1].contains(')')
+    {
+        s = format!("{}-{}", s[..open].trim_end(), &s[open + 1..s.len() - 1]);
+    }
+    let mut s = s.split_whitespace().collect::<Vec<_>>().join("-");
+    if let Some(rest) = s.strip_prefix("claude-") {
+        let (version, family) = rest.split_once('-').unwrap_or((rest, ""));
+        let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+        let versioned = version.split_once('.').map_or(number(version), |(a, b)| number(a) && number(b));
+        if versioned && let Some(f) = ["sonnet", "opus", "haiku"].into_iter().find(|f| family.starts_with(f)) {
+            s = format!("claude-{f}-{version}{}", &family[f.len()..]);
+        }
+        s = s.replace('.', "-");
+    }
+    let after = |p: &str| s.strip_prefix(p).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()));
+    // routers that pick a model per request
+    let routed = s.strip_prefix("gemini-3-flash-").is_some_and(|r| ["a", "b", "agent", "agent-a", "agent-b"].contains(&r));
+    let named = after("gemini-") || ["claude-sonnet-", "claude-opus-", "claude-haiku-"].into_iter().any(after) || s.starts_with("gpt-");
+    (named && !routed).then_some(s)
+}
+
+/// What a record says about its model: the enum, the served id and the label as an id.
+struct Model {
+    code: Option<u64>,
+    id: Option<String>,
+    label: Option<String>,
+}
+
+impl Model {
+    fn of(usage: &[u8], code: Option<u64>, id: Option<String>, label: Option<String>) -> Model {
+        Model { code: int(usage, 1).or(code), id, label: label.as_deref().and_then(label_model) }
+    }
+}
+
+/// The name each model enum has in one database; `None` once two records disagree. A served id
+/// outranks a label.
+#[derive(Default)]
+struct Names {
+    ids: HashMap<u64, Option<String>>,
+    labels: HashMap<u64, Option<String>>,
+}
+
+impl Names {
+    fn learn(&mut self, m: &Model) {
+        let Some(code) = m.code else { return };
+        for (names, name) in [(&mut self.ids, &m.id), (&mut self.labels, &m.label)] {
+            if let Some(name) = name {
+                let known = names.entry(code).or_insert_with(|| Some(name.clone()));
+                if known.as_ref() != Some(name) {
+                    *known = None;
+                }
+            }
+        }
+    }
+
+    fn get(&self, code: u64) -> Option<&str> {
+        match self.ids.get(&code) {
+            Some(id) => id.as_deref(),
+            None => self.labels.get(&code)?.as_deref(),
+        }
+    }
+}
+
+/// A request read from either table, named once every row of the database is known.
+struct Request {
+    key: String,
+    ts_ms: i64,
+    tokens: Tokens,
+    request_input: u64,
+    model: Model,
 }
 
 /// `file:///c%3A/Users/x` → `c:\Users\x`; `file:///home/x` → `/home/x`.
@@ -389,6 +487,8 @@ fn read(path: &Path) -> Result<ParseOutput, Box<dyn std::error::Error + Send + S
     }
 
     let mut steps: HashMap<i64, Step> = HashMap::new();
+    // steps holding a request's usage
+    let mut step_usages: Vec<(i64, Vec<u8>)> = Vec::new();
     {
         let mut q = conn.prepare("SELECT idx, status, metadata, error_details IS NOT NULL AND length(error_details) > 0 FROM steps")?;
         let rows = q.query_map([], |r| {
@@ -402,9 +502,17 @@ fn read(path: &Path) -> Result<ParseOutput, Box<dyn std::error::Error + Send + S
             let call = msg(&meta, 4).and_then(|c| Some((text(c, 1), text(c, 2)?)));
             let failed = has_error || STEP_FAILED.contains(&status);
             steps.insert(idx, Step { ts_ms: msg(&meta, 1).and_then(timestamp_ms), status, failed, call });
+            if msg(&meta, 9).is_some() {
+                step_usages.push((idx, meta));
+            }
         }
     }
 
+    let mut requests: Vec<Request> = Vec::new();
+    let mut names = Names::default();
+    // request ids the generations hold, and whether any generation recorded usage
+    let mut called: HashSet<(u64, String)> = HashSet::new();
+    let mut generations = false;
     let mut q = conn.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx")?;
     let rows = q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<Vec<u8>>>(1)?)))?;
     for row in rows {
@@ -414,18 +522,19 @@ fn read(path: &Path) -> Result<ParseOutput, Box<dyn std::error::Error + Send + S
         };
         out.lines_total += 1;
         let Some(g) = data.as_deref().and_then(|d| msg(d, 1)) else { continue };
+        let calls: Vec<&[u8]> = msgs(g, 17).filter_map(|c| msg(c, 2)).collect();
+        called.extend(msg(g, 4).into_iter().chain(calls.iter().copied()).flat_map(request_ids));
         let Some(usage) = msg(g, 4) else { continue };
-        let Some(tokens) = usage_tokens(usage) else {
+        generations = true;
+        let model = Model::of(usage, int(g, 3), text(g, 19), text(g, 21));
+        names.learn(&model);
+        let Some((tokens, request_input)) = request_tokens(usage, &calls) else {
             out.warn(format!("antigravity_implausible_tokens:{idx}"));
             continue;
         };
         if tokens.total() == 0 {
             continue;
         }
-        let Some(model) = text(g, 19) else {
-            out.warn(format!("antigravity_no_model:{idx}"));
-            continue;
-        };
         let last_step = msgs(g, 20)
             .find(|kv| text(kv, 1).as_deref() == Some("last_step_index"))
             .and_then(|kv| text(kv, 2))
@@ -436,18 +545,49 @@ fn read(path: &Path) -> Result<ParseOutput, Box<dyn std::error::Error + Send + S
             out.warn(format!("antigravity_no_timestamp:{idx}"));
             continue;
         };
-        let calls: Vec<&[u8]> = msgs(g, 17).filter_map(|c| msg(c, 2)).collect();
-        if calls.iter().any(|c| usage_tokens(c).is_none()) {
-            out.warn(format!("antigravity_implausible_tokens:{idx}"));
-            continue;
+        requests.push(Request { key: format!("ag:{id}:{idx}"), ts_ms, tokens, request_input, model });
+    }
+
+    for (idx, meta) in &step_usages {
+        out.lines_total += 1;
+        let key = format!("ag:{id}:s{idx}");
+        let usage = msg(meta, 9).unwrap_or_default();
+        let m24 = msg(meta, 24).unwrap_or_default();
+        let model = Model::of(usage, int(m24, 1), text(m24, 12), text(m24, 8));
+        names.learn(&model);
+        let calls: Vec<&[u8]> = msgs(meta, 28).filter_map(|c| msg(c, 2)).collect();
+        let ids: Vec<(u64, String)> = std::iter::once(usage).chain(calls.iter().copied()).flat_map(request_ids).collect();
+        // the same request is in gen_metadata when one of its ids is; without ids, when any
+        // generation recorded usage
+        let repeated = if ids.is_empty() { generations } else { ids.iter().any(|i| called.contains(i)) };
+        let read = if repeated { None } else { request_tokens(usage, &calls) };
+        if !repeated && read.is_none() {
+            out.warn(format!("antigravity_implausible_tokens:s{idx}"));
         }
-        // every count is below MAX_COUNT here, so these sums cannot overflow
-        let prompt = |u: &[u8]| int(u, 2).unwrap_or(0) + int(u, 4).unwrap_or(0) + int(u, 5).unwrap_or(0);
-        // a retried generation sums its calls; the long-context tier depends on one request's prompt
-        let request_input = calls.iter().map(|c| prompt(c)).max().unwrap_or_else(|| prompt(usage));
+        let ts_ms = msg(meta, 8).and_then(timestamp_ms).or_else(|| steps.get(idx).and_then(|s| s.ts_ms)).or(created_ms);
+        match (read.filter(|(t, _)| t.total() > 0), ts_ms) {
+            (Some((tokens, request_input)), Some(ts_ms)) => requests.push(Request { key, ts_ms, tokens, request_input, model }),
+            (read, _) => {
+                if read.is_some() {
+                    out.warn(format!("antigravity_no_timestamp:s{idx}"));
+                }
+                // counted by an earlier read, before its generation was written
+                out.stale_events.push(key);
+            }
+        }
+    }
+
+    let prefix = format!("ag:{id}:");
+    for r in requests {
+        let Request { key, ts_ms, tokens, request_input, model: m } = r;
+        let Some(model) = m.id.or_else(|| m.code.and_then(|c| names.get(c)).map(str::to_owned)).or(m.label) else {
+            out.warn(format!("antigravity_no_model:{}", &key[prefix.len()..]));
+            out.stale_events.push(key);
+            continue;
+        };
         out.lines_recognised += 1;
         out.events.push(UsageEvent {
-            key: format!("ag:{id}:{idx}"),
+            key,
             ts_ms,
             tool: Tool::Antigravity,
             client: Some(client.clone()),
@@ -566,6 +706,22 @@ mod tests {
         assert_eq!((t.input, t.output, t.reasoning), (10, 7, 3));
         let max = Tokens { input: u64::MAX, output: u64::MAX, ..Default::default() };
         assert_eq!(max.total(), u64::MAX);
+    }
+
+    #[test]
+    fn labels_become_model_ids() {
+        for (label, id) in [
+            ("Gemini 4 Neon (XHigh)", Some("gemini-4-neon-xhigh")),
+            ("Gemini 3.5 Flash (Extra Low)", Some("gemini-3.5-flash-extra-low")),
+            ("Claude 4.6 Opus (Thinking)", Some("claude-opus-4-6-thinking")),
+            ("Claude Sonnet 4.6", Some("claude-sonnet-4-6")),
+            ("GPT-OSS 120B (Medium)", Some("gpt-oss-120b-medium")),
+            ("Gemini 3 Flash Agent", None),
+            ("Auto", None),
+            ("", None),
+        ] {
+            assert_eq!(label_model(label).as_deref(), id, "{label}");
+        }
     }
 
     #[test]
