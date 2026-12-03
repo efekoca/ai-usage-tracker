@@ -128,7 +128,7 @@ fn save_settings_inner(app: &AppHandle, state: &AppState, make: impl FnOnce(&Set
     }
     #[cfg(target_os = "macos")]
     if old.show_in_dock != settings.show_in_dock {
-        windows::apply_dock(app, &settings);
+        windows::sync_dock(app);
     }
     if settings.onboarded && !old.onboarded {
         crate::capture::resume(app);
