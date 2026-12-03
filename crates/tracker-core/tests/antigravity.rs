@@ -708,3 +708,198 @@ fn a_subagent_summarised_after_its_last_read_joins_the_conversation_that_started
 fn conversations(files: Vec<tracker_core::discovery::DiscoveredFile>) -> Vec<tracker_core::discovery::DiscoveredFile> {
     files.into_iter().filter(|f| f.parser == tracker_core::sources::ParserKind::AntigravityDb).collect()
 }
+
+/// `usage()` with a model enum (0 leaves it out) and a request id.
+fn usage_of(field: u64, model_enum: u64, u: (u64, u64, u64, u64, u64), request: Option<&str>) -> Vec<u8> {
+    let mut p = Vec::new();
+    if model_enum > 0 {
+        p.push(int(1, model_enum));
+    }
+    for (f, v) in [(2, u.0), (3, u.1), (5, u.2), (9, u.3), (10, u.4)] {
+        if v > 0 {
+            p.push(int(f, v));
+        }
+    }
+    p.extend(request.map(|r| s(11, r)));
+    m(field, &p)
+}
+
+/// A generation of one call: `model` is the served id, `label` the name Antigravity shows.
+fn generation_of(model: Option<&str>, label: Option<&str>, model_enum: u64, u: (u64, u64, u64, u64, u64), request: &str, last_step: i64) -> Vec<u8> {
+    let mut inner = vec![int(3, model_enum), usage_of(4, model_enum, u, Some(request)), m(17, &[usage_of(2, model_enum, u, Some(request))])];
+    inner.extend(model.map(|x| s(19, x)));
+    inner.extend(label.map(|x| s(21, x)));
+    inner.push(kv("last_step_index", &last_step.to_string()));
+    m(1, &inner)
+}
+
+/// A step holding a model request, written twice like Antigravity does: as the step's usage and
+/// as its only call, whose copy has no model enum. It ended 30 seconds after it began.
+fn step_request(secs: u64, model_enum: u64, u: (u64, u64, u64, u64, u64), request: Option<&str>) -> Vec<u8> {
+    [ts(1, secs), int(3, 2), ts(8, secs + 30), usage_of(9, model_enum, u, request), m(28, &[usage_of(2, 0, u, request)])].concat()
+}
+
+const NEON: u64 = 1532;
+
+/// A home with one Antigravity conversation and nothing else.
+fn one_conversation(id: &str) -> (tempfile::TempDir, Env, Connection) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = conversation(&dir.path().join(".gemini").join("antigravity"), id, &workspace("file:///home/u/p", ""));
+    let env = Env { home: Some(dir.path().to_owned()), ..Default::default() };
+    (dir, env, c)
+}
+
+fn keys(store: &Store) -> Vec<String> {
+    let mut k: Vec<String> = rows(store).into_iter().map(|e| e.key).collect();
+    k.sort();
+    k
+}
+
+#[test]
+fn a_request_kept_only_in_its_step_is_counted_once() {
+    let id = "0a1b2c3d-0000-4000-8000-0000000000c1";
+    let (_dir, env, c) = one_conversation(id);
+    add_step(&c, 0, 14, 3, step_meta(T0, None), None);
+    add_step(&c, 1, 15, 3, step_request(T0 + 1, NEON, (1_000, 50, 4_000, 0, 50), Some("req-a")), None);
+    add_gen(&c, 0, generation_of(Some("gemini-4-neon"), None, NEON, (1_000, 50, 4_000, 0, 50), "req-a", 0));
+    add_step(&c, 2, 23, 3, step_request(T0 + 10, NEON, (7_000, 300, 20_000, 100, 200), Some("req-b")), None);
+    let mut store = Store::open_in_memory().unwrap();
+    let rep = run_ag(&mut store, &env);
+    assert_eq!((rep.errors.len(), rep.warning_count), (0, 0), "{:?}", rep.warnings);
+    assert_eq!(keys(&store), [format!("ag:{id}:0"), format!("ag:{id}:s2")]);
+    let e = rows(&store).into_iter().find(|e| e.key.ends_with(":s2")).unwrap();
+    assert_eq!(e.model, "gemini-4-neon", "named by the generation with the same model enum");
+    assert_eq!((e.input, e.cache_read, e.output, e.reasoning, e.request_input), (7_000, 20_000, 300, 100, 27_000), "its call's copy is the same request");
+    assert_eq!(e.ts_ms, ((T0 + 40) * 1000 + 250) as i64, "dated when the request ended");
+    assert_eq!((e.client.as_str(), e.session.as_str(), e.path.as_deref()), ("antigravity", id, Some("/home/u/p")));
+}
+
+#[test]
+fn a_step_that_repeats_a_generation_call_is_not_counted_again() {
+    let id = "0a1b2c3d-0000-4000-8000-0000000000c2";
+    let (dir, env, c) = one_conversation(id);
+    add_step(&c, 0, 14, 3, step_meta(T0, None), None);
+    // a retried generation: its usage sums both calls and carries the last call's id
+    let call = |u, r| m(17, &[usage_of(2, NEON, u, Some(r))]);
+    let retried = m(
+        1,
+        &[
+            int(3, NEON),
+            usage_of(4, NEON, (3_000, 300, 0, 0, 300), Some("req-2")),
+            call((1_000, 100, 0, 0, 100), "req-1"),
+            call((2_000, 200, 0, 0, 200), "req-2"),
+            s(19, "gemini-4-neon"),
+            kv("last_step_index", "0"),
+        ],
+    );
+    add_gen(&c, 0, retried);
+    add_step(&c, 1, 15, 3, step_request(T0 + 1, NEON, (1_000, 100, 0, 0, 100), Some("req-1")), None);
+    // no request id, in a conversation whose generations recorded usage
+    add_step(&c, 2, 23, 3, step_request(T0 + 2, NEON, (9_000, 90, 0, 0, 90), None), None);
+
+    // no generation recorded usage here, so a step without an id is the only record of its request
+    let other = "0a1b2c3d-0000-4000-8000-0000000000c3";
+    let o = conversation(&dir.path().join(".gemini").join("antigravity"), other, &workspace("file:///home/u/p", ""));
+    add_step(&o, 0, 14, 3, step_meta(T0, None), None);
+    add_step(&o, 1, 23, 3, [ts(1, T0 + 1), m(24, &[int(1, NEON), s(12, "gemini-4-neon")]), usage_of(9, NEON, (500, 5, 0, 0, 5), None)].concat(), None);
+
+    let mut store = Store::open_in_memory().unwrap();
+    let rep = run_ag(&mut store, &env);
+    assert_eq!((rep.errors.len(), rep.warning_count), (0, 0), "{:?}", rep.warnings);
+    assert_eq!(keys(&store), [format!("ag:{id}:0"), format!("ag:{other}:s1")]);
+    let r = rows(&store);
+    assert_eq!(r.iter().map(|e| e.input).sum::<i64>(), 3_000 + 500);
+    assert_eq!(r.iter().find(|e| e.key.starts_with(&format!("ag:{other}:"))).unwrap().model, "gemini-4-neon", "named by its own step");
+}
+
+#[test]
+fn a_step_request_whose_model_is_not_known_is_skipped_with_a_warning() {
+    let id = "0a1b2c3d-0000-4000-8000-0000000000c4";
+    let (_dir, env, c) = one_conversation(id);
+    add_step(&c, 0, 14, 3, step_meta(T0, None), None);
+    add_gen(&c, 0, generation_of(Some("gemini-4-neon"), None, NEON, (1_000, 50, 0, 0, 50), "req-a", 0));
+    // one model enum served under two names: neither is taken for a step
+    add_gen(&c, 1, generation_of(Some("gemini-4-argon"), None, 1600, (1_000, 50, 0, 0, 50), "req-b", 0));
+    add_gen(&c, 2, generation_of(Some("gemini-4-carbon"), None, 1600, (1_000, 50, 0, 0, 50), "req-c", 0));
+    add_step(&c, 1, 15, 3, step_meta(T0 + 1, None), None);
+    add_step(&c, 2, 23, 3, step_request(T0 + 5, 1187, (8_000, 80, 0, 0, 80), Some("req-x")), None);
+    add_step(&c, 3, 23, 3, step_request(T0 + 6, 1600, (9_000, 90, 0, 0, 90), Some("req-y")), None);
+    let mut store = Store::open_in_memory().unwrap();
+    let rep = run_ag(&mut store, &env);
+    assert_eq!(rep.errors, vec![]);
+    let mut warned: Vec<&str> = rep.warnings.iter().map(|(_, w)| w.as_str()).collect();
+    warned.sort();
+    assert_eq!(warned, ["antigravity_no_model:s2", "antigravity_no_model:s3"]);
+    assert_eq!(keys(&store), [format!("ag:{id}:0"), format!("ag:{id}:1"), format!("ag:{id}:2")]);
+}
+
+#[test]
+fn a_generation_named_only_by_its_label_is_read() {
+    let id = "0a1b2c3d-0000-4000-8000-0000000000c5";
+    let (_dir, env, c) = one_conversation(id);
+    add_step(&c, 0, 14, 3, step_meta(T0, None), None);
+    add_step(&c, 1, 15, 3, step_meta(T0 + 1, None), None);
+    let u = (1_000, 50, 0, 0, 50);
+    add_gen(&c, 0, generation_of(None, Some("Gemini 4 Neon (XHigh)"), 1535, u, "req-a", 0));
+    add_gen(&c, 1, generation_of(None, Some("Claude 4.6 Opus (Thinking)"), 1026, u, "req-b", 0));
+    // the served id of the same model enum comes before a label
+    add_gen(&c, 2, generation_of(Some("gemini-4-neon"), Some("Gemini 4 Neon (High)"), NEON, u, "req-c", 0));
+    add_gen(&c, 3, generation_of(None, Some("Gemini 4 Neon (High)"), NEON, u, "req-d", 0));
+    // a label that names no model
+    add_gen(&c, 4, generation_of(None, Some("Auto"), 77, u, "req-e", 0));
+    let mut store = Store::open_in_memory().unwrap();
+    let rep = run_ag(&mut store, &env);
+    assert_eq!(rep.warnings.iter().map(|(_, w)| w.as_str()).collect::<Vec<_>>(), ["antigravity_no_model:4"]);
+    let mut models: Vec<(String, String)> = rows(&store).into_iter().map(|e| (e.key, e.model)).collect();
+    models.sort();
+    let k = |i: u32| format!("ag:{id}:{i}");
+    assert_eq!(
+        models,
+        [
+            (k(0), "gemini-4-neon-xhigh".into()),
+            (k(1), "claude-opus-4-6-thinking".into()),
+            (k(2), "gemini-4-neon".into()),
+            (k(3), "gemini-4-neon".into()),
+        ]
+    );
+}
+
+#[test]
+fn a_step_request_found_later_in_a_generation_leaves_the_archive() {
+    let id = "0a1b2c3d-0000-4000-8000-0000000000c6";
+    let (_dir, env, c) = one_conversation(id);
+    add_step(&c, 0, 14, 3, step_meta(T0, None), None);
+    add_step(&c, 1, 15, 3, step_request(T0 + 1, NEON, (1_000, 50, 0, 0, 50), Some("req-a")), None);
+    add_gen(&c, 0, generation_of(Some("gemini-4-neon"), None, NEON, (1_000, 50, 0, 0, 50), "req-a", 0));
+    // the step is written before its generation
+    add_step(&c, 2, 15, 3, step_request(T0 + 2, NEON, (2_000, 60, 0, 0, 60), Some("req-b")), None);
+    let mut store = Store::open_in_memory().unwrap();
+    run_ag(&mut store, &env);
+    assert_eq!(keys(&store), [format!("ag:{id}:0"), format!("ag:{id}:s2")]);
+
+    add_gen(&c, 1, generation_of(Some("gemini-4-neon"), None, NEON, (2_000, 60, 0, 0, 60), "req-b", 1));
+    let rep = run_ag(&mut store, &env);
+    assert_eq!(rep.errors, vec![]);
+    assert_eq!(keys(&store), [format!("ag:{id}:0"), format!("ag:{id}:1")]);
+    assert_eq!(rows(&store).iter().map(|e| e.input).sum::<i64>(), 3_000);
+}
+
+#[test]
+fn an_archive_from_before_this_version_reads_its_conversations_again() {
+    let id = "0a1b2c3d-0000-4000-8000-0000000000c7";
+    let (dir, env, c) = one_conversation(id);
+    add_step(&c, 0, 14, 3, step_meta(T0, None), None);
+    add_gen(&c, 0, generation_of(Some("gemini-4-neon"), None, NEON, (1_000, 50, 0, 0, 50), "req-a", 0));
+    add_step(&c, 1, 23, 3, step_request(T0 + 10, NEON, (7_000, 300, 0, 0, 300), Some("req-b")), None);
+    let path = dir.path().join("archive.db");
+    {
+        let mut store = Store::open(&path).unwrap();
+        run_ag(&mut store, &env);
+        // what an older version kept: the generation alone, with the conversation marked as read
+        store.conn().execute_batch(&format!("DELETE FROM usage_event WHERE key = 'ag:{id}:s1'; PRAGMA user_version = 21;")).unwrap();
+        assert_eq!(run_ag(&mut store, &env).files_read, 0);
+    }
+    let mut store = Store::open(&path).unwrap();
+    run_ag(&mut store, &env);
+    assert_eq!(keys(&store), [format!("ag:{id}:0"), format!("ag:{id}:s1")]);
+}
