@@ -61,6 +61,8 @@ pub fn ingest(store: &mut Store, files: &[DiscoveredFile], mut on_progress: impl
                 rep.warnings.extend(read.warnings.into_iter().map(|w| (p.clone(), w)));
             }
             Ok(None) => {}
+            // deleted since it was listed: nothing is left to read
+            Err(_) if !f.path.exists() => {}
             Err(e) => {
                 // the worker logs it with the user name taken out
                 let p = file_key(&f.path);

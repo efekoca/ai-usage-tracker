@@ -63,6 +63,8 @@ pub struct Env {
     pub claude_config_dir: Option<String>,
     pub codex_home: Option<String>,
     pub antigravity_data_dir: Option<String>,
+    /// T3 Code's home folder (`T3CODE_HOME`), `~/.t3` when unset.
+    pub t3code_home: Option<String>,
     pub xdg_data_home: Option<String>,
     pub opencode_db: Option<String>,
 }
@@ -77,6 +79,7 @@ impl Env {
             claude_config_dir: var("CLAUDE_CONFIG_DIR"),
             codex_home: var("CODEX_HOME"),
             antigravity_data_dir: var("ANTIGRAVITY_APP_DATA_DIR"),
+            t3code_home: var("T3CODE_HOME"),
             xdg_data_home: var("XDG_DATA_HOME"),
             opencode_db: var("OPENCODE_DB"),
         }
@@ -194,13 +197,14 @@ fn chatgpt_desktop_dirs(env: &Env) -> Vec<PathBuf> {
     v
 }
 
-/// Data folders of the Antigravity 2.0 app, IDE and CLI under `~/.gemini`, plus
+/// Data folders of the Antigravity 2.0 app, IDE and CLI under `~/.gemini`, of agy run over ACP by
+/// another app (`antigravity-acp`), of each Antigravity instance T3 Code runs, plus
 /// `ANTIGRAVITY_APP_DATA_DIR`. Other `antigravity*` folders are left alone: Antigravity keeps
 /// backups there (`antigravity-backup`).
 pub fn antigravity_dirs(env: &Env) -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(gemini) = env.home.as_ref().map(|h| h.join(".gemini")) {
-        for name in ["antigravity", "antigravity-ide", "antigravity-cli"] {
+        for name in ["antigravity", "antigravity-ide", "antigravity-cli", "antigravity-acp"] {
             v.push(gemini.join(name));
         }
         if let Some(d) = &env.antigravity_data_dir {
@@ -210,6 +214,21 @@ pub fn antigravity_dirs(env: &Env) -> Vec<PathBuf> {
             }
         }
     }
+    v.extend(t3_antigravity_dirs(env));
+    v
+}
+
+/// T3 Code runs agy with a home of its own for each Antigravity instance:
+/// `<T3 Code home>/userdata/providers/antigravity/<instance>/antigravity-acp`.
+fn t3_antigravity_dirs(env: &Env) -> Vec<PathBuf> {
+    let base = match (&env.t3code_home, &env.home) {
+        (Some(h), _) => PathBuf::from(h),
+        (None, Some(h)) => h.join(".t3"),
+        (None, None) => return Vec::new(),
+    };
+    let Ok(rd) = std::fs::read_dir(base.join("userdata").join("providers").join("antigravity")) else { return Vec::new() };
+    let mut v: Vec<PathBuf> = rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path().join("antigravity-acp")).collect();
+    v.sort();
     v
 }
 
@@ -497,7 +516,7 @@ mod tests {
 
     #[test]
     fn a_folder_listed_twice_is_one_root() {
-        let env = Env { home: Some(PathBuf::from("/home/u")), roaming: None, local: None, claude_config_dir: None, codex_home: None, antigravity_data_dir: None, xdg_data_home: None, opencode_db: None };
+        let env = Env { home: Some(PathBuf::from("/home/u")), roaming: None, local: None, claude_config_dir: None, codex_home: None, antigravity_data_dir: None, t3code_home: None, xdg_data_home: None, opencode_db: None };
         let extra = ExtraPaths { claude_config_dirs: vec![PathBuf::from("/home/u/.claude/"), PathBuf::from("/x")], codex_homes: vec![PathBuf::from("/home/u/.codex")] };
         assert_eq!(claude_config_roots(&env, &extra), [PathBuf::from("/home/u/.claude"), PathBuf::from("/home/u/.config/claude"), PathBuf::from("/x")]);
         assert_eq!(codex_homes(&env, &extra), [PathBuf::from("/home/u/.codex")]);
