@@ -9,7 +9,7 @@ use crate::pricing::{CostInput, PriceBook};
 use crate::store::Store;
 use rusqlite::Result;
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const MIN_MS: i64 = 60_000;
 const DAY_MS: i64 = 86_400_000;
@@ -130,11 +130,14 @@ fn tail_ms(dur_ms: i64) -> i64 {
 
 /// The five-hour and weekly windows of the last `days` days (and the one running now).
 pub fn limit_history(store: &Store, now_ms: i64, days: i64) -> Result<LimitHistory> {
+    limit_history_with(store, now_ms, days, &crate::accounts::several(store)?)
+}
+
+/// [`limit_history`] for a caller that already knows which providers have several accounts.
+pub fn limit_history_with(store: &Store, now_ms: i64, days: i64, several: &HashSet<Provider>) -> Result<LimitHistory> {
     let from_ms = now_ms - days * DAY_MS;
     // a weekly window that ends inside the range started up to a week before it
     let snaps = store.owned_limits_between(from_ms - 7 * DAY_MS, now_ms + 1)?;
-    // two accounts' windows in one series would read as early resets
-    let several = crate::accounts::several(store)?;
     let mut groups: BTreeMap<(Provider, Option<String>, String, String), Vec<Reading>> = BTreeMap::new();
     let mut days_seen: HashMap<(Provider, Option<String>), BTreeSet<i64>> = HashMap::new();
     let mut newest: HashMap<Provider, (i64, Option<String>)> = HashMap::new();
@@ -143,8 +146,9 @@ pub fn limit_history(store: &Store, now_ms: i64, days: i64) -> Result<LimitHisto
         if owner.as_deref() == Some(crate::accounts::NAMELESS) {
             continue;
         }
-        if s.ts_ms >= now_ms - ADVICE_DAYS * DAY_MS {
-            days_seen.entry((s.provider, owner.clone())).or_default().insert(s.ts_ms.div_euclid(DAY_MS));
+        // days counted back from now, so the period holds exactly ADVICE_DAYS of them
+        if s.ts_ms > now_ms - ADVICE_DAYS * DAY_MS {
+            days_seen.entry((s.provider, owner.clone())).or_default().insert((now_ms - s.ts_ms).div_euclid(DAY_MS));
         }
         let n = newest.entry(s.provider).or_insert((s.ts_ms, owner.clone()));
         if s.ts_ms > n.0 {
@@ -158,7 +162,7 @@ pub fn limit_history(store: &Store, now_ms: i64, days: i64) -> Result<LimitHisto
         }
     }
     let mut in_use: HashMap<Provider, Option<Option<String>>> = HashMap::new();
-    for p in &several {
+    for p in several {
         in_use.insert(*p, crate::accounts::in_use(store, *p, now_ms)?);
     }
     let current = |p: &Provider| match in_use.get(p) {
@@ -439,12 +443,16 @@ pub fn early_restart(h: &LimitHistory, provider: Provider, since_ms: i64) -> Opt
 /// actual end, or first to last reading when the reset time is unknown), and estimates what a
 /// whole window holds from the windows watched to their end.
 pub fn add_local_usage(h: &mut LimitHistory, store: &Store, book: &PriceBook) -> Result<()> {
+    let span = |w: &WindowRecord| (w.start_ms.unwrap_or(w.first_ms), w.end_ms.unwrap_or(w.last_ms + 1));
+    let windows = || h.series.iter().flat_map(|s| s.windows.iter().map(span));
+    let (Some(from), Some(to)) = (windows().map(|w| w.0).min(), windows().map(|w| w.1).max()) else { return Ok(()) };
+    // one read for every series: reading the events is most of the work
+    let all = store.events_between(from, to)?;
     for s in &mut h.series {
-        let span = |w: &WindowRecord| (w.start_ms.unwrap_or(w.first_ms), w.end_ms.unwrap_or(w.last_ms + 1));
         let (Some(from), Some(to)) = (s.windows.iter().map(|w| span(w).0).min(), s.windows.iter().map(|w| span(w).1).max()) else { continue };
         let account = s.by_account.then_some(s.account.as_deref());
-        let events: Vec<_> =
-            store.events_between(from, to)?.into_iter().filter(|e| counts_toward(s.provider, &s.limit_id, &s.window, e) && of_account(e, account)).collect();
+        let (lo, hi) = (all.partition_point(|e| e.ts_ms < from), all.partition_point(|e| e.ts_ms < to));
+        let events: Vec<_> = all[lo..hi.max(lo)].iter().filter(|e| counts_toward(s.provider, &s.limit_id, &s.window, e) && of_account(e, account)).collect();
         // a request counts toward one window of a series at most, even where spans meet or overlap
         let mut spans: Vec<(i64, i64)> = s.windows.iter().map(span).collect();
         let mut order: Vec<usize> = (0..spans.len()).collect();

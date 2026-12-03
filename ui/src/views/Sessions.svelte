@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fitColumns } from '../lib/fit'
   import { tick } from 'svelte'
   import { app, latest, toolColor } from '../lib/store.svelte'
   import { api, type SessionRow, type Sessions } from '../lib/api'
@@ -212,7 +213,7 @@
     {:else if rows.length === 0}
       <p class="muted pad">{t('sessions.noMatch')}</p>
     {:else}
-      <div class="scroll" bind:clientWidth={visibleW} style:--visible={visibleW ? `${visibleW}px` : undefined}>
+      <div class="scroll" use:fitColumns bind:clientWidth={visibleW} style:--visible={visibleW ? `${visibleW}px` : undefined}>
         <table>
           <thead>
             <tr>
@@ -483,6 +484,14 @@
     .when-opt5 {
       display: inline;
     }
+  }
+  /* the same when the table drops them to fit (lib/fit.ts) */
+  .scroll:global([data-fit~='opt3']) .when-opt3,
+  .scroll:global([data-fit~='opt5']) .when-opt5 {
+    display: inline;
+  }
+  .scroll:global([data-fit~='opt4']) .edge {
+    padding-right: 20px;
   }
   @container main (max-width: 640px) {
     th,

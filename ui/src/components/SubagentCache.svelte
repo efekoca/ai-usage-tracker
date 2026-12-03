@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fitColumns } from '../lib/fit'
   import { api, type PromptShare, type SubagentCache, type Tokens, type Totals } from '../lib/api'
   import { app, latest, toolColor } from '../lib/store.svelte'
   import { agentLabel, fmtCompact, fmtDec, fmtInt, fmtMoney, fmtPct, t, toolLabel } from '../lib/i18n.svelte'
@@ -135,7 +136,7 @@
           </div>
 
           <h3>{t('subcache.byAgent')}</h3>
-          <div class="scroll">
+          <div class="scroll" use:fitColumns>
             <table class="agents">
               <thead>
                 <tr>

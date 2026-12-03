@@ -310,6 +310,14 @@ fn history_covers_both_windows_and_counts_observed_days() {
 }
 
 #[test]
+fn readings_every_few_hours_count_at_most_the_period_in_days() {
+    // NOW is midday, so 28 days back the readings touch 29 calendar dates
+    let snaps = (0..=28 * 6).map(|k| NOW - k * 4 * HOUR).map(|ts| snap(ts, Provider::Anthropic, "five_hour", 10.0, ts + HOUR, None)).collect();
+    let h = limit_history(&store_with(snaps), NOW, 28).unwrap();
+    assert_eq!(h.observed_days[&Provider::Anthropic], 28);
+}
+
+#[test]
 fn a_weekly_window_cut_short_by_a_later_one_is_an_early_restart() {
     // one account's week filled up and stopped being read three days before its reset; another
     // account's week, resetting two days later, was read from then on

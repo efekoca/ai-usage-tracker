@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fitColumns } from '../lib/fit'
   import { app, toolColor } from '../lib/store.svelte'
   import { clientLabel, fmtCompact, fmtMoney, fmtPct, t, toolLabel } from '../lib/i18n.svelte'
   import Segmented from '../components/Segmented.svelte'
@@ -31,7 +32,7 @@
 
   <section class="card table-card">
     <h2 class="pad">{t('breakdown.models')}</h2>
-    <div class="scroll">
+    <div class="scroll" use:fitColumns>
       <table>
         <thead>
           <tr>

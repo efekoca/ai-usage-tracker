@@ -406,7 +406,6 @@
             <th scope="col" rowspan="2" class="num">{t('metric.input')}</th>
             <th scope="col" rowspan="2" class="num">{t('metric.output')}</th>
             <th scope="colgroup" colspan="3" class="group">{t('settings.pricing.cache')}</th>
-            <th scope="col" rowspan="2"><span class="sr-only">{t('settings.pricing.rowActions')}</span></th>
           </tr>
           <tr>
             <th scope="col" class="num" title={t('metric.cacheRead')}>{t('settings.pricing.cacheRead')}</th>
@@ -418,13 +417,23 @@
           {#each listed as m, i (m.id)}
             {@const base = baseOf(m)}
             <tr>
-              <th scope="row" title={m.notes ?? ''}>
+              <td class="name" title={m.notes ?? ''}>
                 <span class="model">
                   <code>{m.id}</code>
                   {#if m.long_context}<span class="tag">{t('settings.pricing.longContext', { n: fmtInt(m.long_context.threshold / 1000) })}</span>{/if}
-                  {#if !base}<span class="tag">{t('settings.pricing.mine')}</span>{:else if changed(m)}<span class="tag edited">{t('settings.pricing.changed')}</span>{/if}
+                  {#if !base}
+                    <span class="own">
+                      <span class="tag">{t('settings.pricing.mine')}</span>
+                      <button type="button" class="txt" aria-label="{t('common.remove')}: {m.id}" onclick={() => removeOwn(m.id)}>{t('common.remove')}</button>
+                    </span>
+                  {:else if changed(m)}
+                    <span class="own">
+                      <span class="tag edited">{t('settings.pricing.changed')}</span>
+                      <button type="button" class="txt" aria-label="{t('settings.pricing.undo')}: {m.id}" title={t('settings.pricing.revert')} onclick={() => revert(m)}>{t('settings.pricing.undo')}</button>
+                    </span>
+                  {/if}
                 </span>
-              </th>
+              </td>
               {#each RATE_KEYS as k (k)}
                 {@const key = `${m.id}:${k}`}
                 <td class="num">
@@ -448,13 +457,6 @@
                   {#if badKeys.includes(key)}<span class="sr-only" id="price-cell-error-{i}-{k}">{cellError(key)}</span>{/if}
                 </td>
               {/each}
-              <td class="act">
-                {#if !base}
-                  <button type="button" class="txt" aria-label="{t('common.remove')}: {m.id}" onclick={() => removeOwn(m.id)}>{t('common.remove')}</button>
-                {:else if changed(m)}
-                  <button type="button" class="txt" aria-label="{t('settings.pricing.undo')}: {m.id}" title={t('settings.pricing.revert')} onclick={() => revert(m)}>{t('settings.pricing.undo')}</button>
-                {/if}
-              </td>
             </tr>
           {/each}
         </tbody>
@@ -708,6 +710,10 @@
   .prices tbody > tr > :first-child {
     padding-left: 14px;
   }
+  /* a set share, so the columns stay put when a row's Undo or Remove appears beside its name */
+  .prices thead tr:first-child > th:first-child {
+    width: 30%;
+  }
   .prices thead tr:first-child > th:last-child,
   .prices tbody > tr > :last-child {
     padding-right: 14px;
@@ -727,12 +733,15 @@
   .prices thead th.num {
     padding-right: 12px;
   }
+  .prices thead tr:last-child > th.num:last-child {
+    padding-right: 20px;
+  }
   .prices thead th.group {
     text-align: center;
     padding-bottom: 4px;
   }
   /* a long id breaks at its hyphens and its notes go below it, so the table fits beside the section list */
-  .prices tbody th {
+  .prices tbody .name {
     font-weight: 450;
     white-space: normal;
   }
@@ -756,6 +765,13 @@
   }
   .tag.edited {
     color: var(--accent-text);
+  }
+  /* a row's state and its Undo or Remove wrap below the name together */
+  .own {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 8px;
+    white-space: nowrap;
   }
   .cell {
     width: 62px;
@@ -792,6 +808,9 @@
     .prices thead th.num {
       padding-right: 8px;
     }
+    .prices thead tr:last-child > th.num:last-child {
+      padding-right: 19px;
+    }
     .cell {
       width: 52px;
       padding: 4px;
@@ -809,21 +828,6 @@
   .cell[aria-invalid='true'] {
     border-color: var(--bad-ink);
     color: var(--bad-ink);
-  }
-  /* a fixed width, so the columns stay put when an Undo or Remove appears */
-  .prices thead tr:first-child > th:last-child,
-  .prices tbody > tr > :last-child {
-    width: 72px;
-    min-width: 72px;
-    text-align: right;
-  }
-  @container main (max-width: 720px) {
-    .prices thead tr:first-child > th:last-child,
-    .prices tbody > tr > :last-child {
-      /* room for "Remove" beside the edge */
-      width: 66px;
-      min-width: 66px;
-    }
   }
   .empty {
     margin: 0;

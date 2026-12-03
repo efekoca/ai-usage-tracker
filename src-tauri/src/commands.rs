@@ -1337,12 +1337,19 @@ pub async fn get_limit_history(app: AppHandle, days: Option<i64>) -> Res<LimitHi
         d if d >= 3650 => 36_500,
         d => d.clamp(1, 3660),
     };
-    let mut history = tracker_core::history::limit_history(&store, now, days).map_err(err)?;
-    history.series.retain(|s| providers.contains(&s.provider));
-    tracker_core::history::add_local_usage(&mut history, &store, &book).map_err(err)?;
-    let advice_history = tracker_core::history::limit_history(&store, now, tracker_core::history::ADVICE_DAYS).map_err(err)?;
-    let plans = tracker_core::plans::PlansFile::bundled();
     let accounts = tracker_core::accounts::accounts(&store).map_err(err)?;
+    let several = accounts.iter().map(|a| a.provider).collect();
+    let mut history = tracker_core::history::limit_history_with(&store, now, days, &several).map_err(err)?;
+    history.series.retain(|s| providers.contains(&s.provider));
+    // the advice reads its own period, which is the shown one unless another range was picked
+    let advice_history = if days == tracker_core::history::ADVICE_DAYS {
+        None
+    } else {
+        Some(tracker_core::history::limit_history_with(&store, now, tracker_core::history::ADVICE_DAYS, &several).map_err(err)?)
+    };
+    tracker_core::history::add_local_usage(&mut history, &store, &book).map_err(err)?;
+    let advice_history = advice_history.as_ref().unwrap_or(&history);
+    let plans = tracker_core::plans::PlansFile::bundled();
     // a provider whose plans have no limit windows never reports readings to advise on
     let mut ordered: Vec<Provider> =
         providers.into_iter().filter(|p| plans.plans(*p).iter().any(|d| !d.windows.is_empty())).collect();
@@ -1354,7 +1361,7 @@ pub async fn get_limit_history(app: AppHandle, days: Option<i64>) -> Res<LimitHi
             accounts.iter().filter(|a| a.provider == p).filter_map(|a| Some((a.id.as_deref()?, a.read_plan.as_deref(), a.active))).collect();
         if several.is_empty() {
             let detected = if chosen.is_none() { detected_plan(&store, p, &plans) } else { None };
-            let mut a = tracker_core::history::plan_advice(&advice_history, p, chosen.or(detected.as_deref()), &plans, now);
+            let mut a = tracker_core::history::plan_advice(advice_history, p, chosen.or(detected.as_deref()), &plans, now);
             a.detected = detected.is_some();
             advice.push(a);
             continue;
@@ -1362,7 +1369,7 @@ pub async fn get_limit_history(app: AppHandle, days: Option<i64>) -> Res<LimitHi
         for (id, read, active) in several {
             let own = settings.account_plans.get(id).map(String::as_str).filter(|own| plans.find(p, own).is_some());
             let plan = plans.account_plan(p, own, read, chosen);
-            let mut a = tracker_core::history::account_advice(&advice_history, p, id, plan.as_deref(), &plans, now);
+            let mut a = tracker_core::history::account_advice(advice_history, p, id, plan.as_deref(), &plans, now);
             // another account not read in the advice period is not in use
             if a.observed_days == 0 && !active {
                 continue;

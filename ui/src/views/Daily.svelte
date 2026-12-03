@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fitColumns } from '../lib/fit'
   import { accountName, app, latest, toolColor } from '../lib/store.svelte'
   import { api, type DayDetail, type DayPoint } from '../lib/api'
   import { fmtClock, fmtCompact, fmtDate, fmtHour, fmtInt, fmtMoney, fmtPct, limitName, limitWindow, t, toolLabel, weekdayNames } from '../lib/i18n.svelte'
@@ -265,7 +266,7 @@
     </div>
   </div>
 {:else}
-  <section class="card table-card">
+  <section class="card table-card" use:fitColumns={['opt']}>
     <table data-tools={Math.min(tools.length, 6)}>
       <thead>
         <tr>

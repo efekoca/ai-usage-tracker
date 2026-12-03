@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fitColumns } from '../lib/fit'
   import { api, type Branches } from '../lib/api'
   import { app, latest, setFilter, toolColor } from '../lib/store.svelte'
   import { fmtCompact, fmtDateTime, fmtInt, fmtMoney, fmtPct, t, toolLabel } from '../lib/i18n.svelte'
@@ -42,7 +43,7 @@
     {#if data.rows.length === 0}
       <p class="muted pad empty">{t('branches.empty')}</p>
     {:else}
-      <div class="scroll">
+      <div class="scroll" use:fitColumns>
         <table>
           <thead>
             <tr>
