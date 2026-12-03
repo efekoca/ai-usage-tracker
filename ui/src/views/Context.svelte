@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fitColumns } from '../lib/fit'
   import { app, latest } from '../lib/store.svelte'
   import { api, type ContextStats } from '../lib/api'
   import { fmtCompact, fmtInt, fmtMoney, fmtPct, i18n, localDate, t } from '../lib/i18n.svelte'
@@ -114,7 +115,7 @@
 
   <section class="card table-card">
     <h2 class="pad">{t('context.byModel')} <Explain text={t('context.longHelp')} /></h2>
-    <div class="scroll">
+    <div class="scroll" use:fitColumns>
       <table>
         <thead>
           <tr>

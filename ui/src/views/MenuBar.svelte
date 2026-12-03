@@ -1260,6 +1260,10 @@
   .item:last-child {
     border-bottom: 0;
   }
+  /* the Advanced fold under it draws the line */
+  .item:has(+ .adv) {
+    border-bottom: 0;
+  }
   .item > div:first-child:not(:last-child) {
     flex: 1 1 180px;
     min-width: 0;

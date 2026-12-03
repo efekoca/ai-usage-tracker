@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fitColumns } from '../lib/fit'
   import { api, type AgentsTools, type Tool, type ToolRow } from '../lib/api'
   import { app, latest, toolColor } from '../lib/store.svelte'
   import { agentLabel, fmtCompact, fmtInt, fmtMoney, fmtPct, has, t, toolLabel } from '../lib/i18n.svelte'
@@ -78,7 +79,7 @@
         <p class="muted pad empty">{t('agents.none')}</p>
       {/if}
       {#if agentRows.length}
-        <div class="scroll">
+        <div class="scroll" use:fitColumns={['opt2', 'opt', 'opt3']}>
           <table class="agent-table" class:has-tool={agentPick === 'all' && tools.length > 1}>
             <thead>
               <tr>
@@ -151,7 +152,7 @@
       {#if rows.length === 0}
         <p class="muted pad empty">{t('tools.none')}</p>
       {:else}
-        <div class="scroll">
+        <div class="scroll" use:fitColumns={['opt4', 'opt5']}>
           <table class="tool-table">
             <thead>
               <tr>

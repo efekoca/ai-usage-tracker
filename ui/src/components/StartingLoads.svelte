@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fitColumns } from '../lib/fit'
   import { app, latest } from '../lib/store.svelte'
   import { api, type StartingLoad } from '../lib/api'
   import { cacheClient } from '../lib/caches'
@@ -81,7 +82,7 @@
   <section class="card table-card">
     <h2 class="pad">{t('context.start')} <Explain text={t('context.start.note')} /></h2>
     <p class="subtle small help">{t('context.start.help')}</p>
-    <div class="scroll">
+    <div class="scroll" use:fitColumns>
       <table>
         <thead>
           <tr>

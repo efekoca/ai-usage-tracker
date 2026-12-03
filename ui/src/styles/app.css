@@ -496,3 +496,15 @@ summary.fold .fold-chev {
 details[open] > summary.fold .fold-chev {
   transform: rotate(-90deg);
 }
+
+/* columns a table dropped to fit its box (lib/fit.ts), past the page's own width steps */
+[data-fit~='opt'] .opt,
+[data-fit~='opt2'] .opt2,
+[data-fit~='opt3'] .opt3,
+[data-fit~='opt4'] .opt4,
+[data-fit~='opt5'] .opt5 {
+  display: none !important;
+}
+[data-fit]:not([data-fit='']) :is(th, td).row-more {
+  display: table-cell !important;
+}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fitColumns } from '../lib/fit'
   import { app, navigate, toolColor } from '../lib/store.svelte'
   import { clientLabel, fmtCompact, fmtDec, fmtMoney, fmtPct, hourLabels, named, t, toolLabel } from '../lib/i18n.svelte'
   import { onMount } from 'svelte'
@@ -118,7 +119,7 @@
       <span class="spacer"></span>
       <Segmented label={t('cache.breakdown')} bind:value={breakdown} options={[{ value: 'model', label: t('common.model') }, { value: 'client', label: t('common.tool') }, { value: 'project', label: t('common.project') }]} />
     </div>
-    <div class="scroll">
+    <div class="scroll" use:fitColumns>
       <table>
         <thead>
           <tr>

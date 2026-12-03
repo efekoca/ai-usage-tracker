@@ -1,6 +1,14 @@
+<script lang="ts" module>
+  import type { LimitHistoryView } from '../lib/api'
+
+  const FIRST_RANGE = 28
+  // the last history read, so coming back to the tab shows it at once while a fresh one loads
+  let last: { days: number; restart: number; view: LimitHistoryView } | null = null
+</script>
+
 <script lang="ts">
-  import { api, providersOf, type LimitHistoryView, type Provider, type WindowRecord } from '../lib/api'
-  import { accountKey, accountName, accountOf, app, latest, markTint, providerAccount } from '../lib/store.svelte'
+  import { api, providersOf, type Provider, type WindowRecord } from '../lib/api'
+  import { accountKey, accountName, accountOf, app, latest, markTint, providerAccount, restartCount } from '../lib/store.svelte'
   import { fmtCompact, fmtDateTime, fmtDuration, fmtInt, fmtMoney, fmtPct, fmtSpan, i18n, limitName, limitWindow, t, windowLabel } from '../lib/i18n.svelte'
   import Segmented from './Segmented.svelte'
   import Select from './Select.svelte'
@@ -10,28 +18,31 @@
   import BarValue from './BarValue.svelte'
   import RowMore from './RowMore.svelte'
   import WindowHistory from './charts/WindowHistory.svelte'
+  import { fitColumns } from '../lib/fit'
 
   const DAY = 864e5
   let provider: 'all' | Provider = $state('all')
   /** 'all', or an account as `provider:id` (`provider:` for windows of no known account) */
   let acct = $state('all')
   let win: 'five_hour' | 'seven_day' = $state('five_hour')
-  let range = $state(28)
+  let range = $state(FIRST_RANGE)
   let status: 'all' | 'full' | 'high' | 'complete' = $state('all')
   let sortKey: 'start' | 'peak' | 'toFull' | 'local' = $state('start')
   let sortDesc = $state(true)
   let showAll = $state(false)
 
-  let view = $state<LimitHistoryView | null>(null)
+  let view = $state<LimitHistoryView | null>(last?.days === FIRST_RANGE && last.restart === restartCount() ? last.view : null)
   /** The range the shown view was read for: until another range's comes, its axis and title stay with its windows. */
-  let loaded = $state(28)
+  let loaded = $state(FIRST_RANGE)
   let failed = $state('')
   $effect(() => {
     void app.tick
     const days = range
+    const restart = restartCount()
     return latest(
       () => api.limitHistory(days),
       (v) => {
+        last = { days, restart, view: v }
         view = v
         loaded = days
         failed = ''
@@ -263,7 +274,7 @@
     {#if rows.length === 0}
       <p class="muted pad empty">{t('history.none')}</p>
     {:else}
-      <div class="scroll">
+      <div class="scroll" use:fitColumns={['opt', 'opt2', 'opt3', 'opt4']}>
         <table>
           <thead>
             <tr>
@@ -657,6 +668,10 @@
       display: block;
       margin-left: 14px;
     }
+  }
+  .scroll:global([data-fit~='opt2']) .early {
+    display: block;
+    margin-left: 14px;
   }
   /* then the local usage, or the time to fill when the table is sorted by local usage */
   @container main (max-width: 890px) {
