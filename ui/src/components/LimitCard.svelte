@@ -155,8 +155,13 @@
         {/if}
         <div class="caption">
           {#if k === 'current'}
-            {#if r.ran}<span class="num">{r.ran}</span>{/if}
-            <span class="spacer"></span>
+            <!-- a model's own week says what it counts in place of the pace, on a line of its own -->
+            {#if has(`limits.note.${l.window}`)}
+              <span class="own">{t(`limits.note.${l.window}`)}</span>
+            {:else}
+              {#if r.ran}<span class="num">{r.ran}</span>{/if}
+              <span class="spacer"></span>
+            {/if}
             {#if r.ahead}<span class="ahead num" class:bad={r.bad} title={t('forecast.help')}>{r.ahead}</span>{/if}
             <!-- a full window read before later use stays full, and turning the reading on still brings a newer value -->
             {#if l.state === 'behind' && readingOff}<button type="button" class="act" disabled={busy} onclick={turnOn}>{t('limits.row.turnOn')}</button>{/if}
@@ -283,6 +288,9 @@
   }
   .spacer {
     flex: 1;
+  }
+  .own {
+    flex-basis: 100%;
   }
   .txt,
   .act {

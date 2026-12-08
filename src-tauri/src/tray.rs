@@ -235,7 +235,7 @@ pub(crate) fn readings(app: &AppHandle, s: &Settings) -> Option<Vec<Reading>> {
     Some(
         views
             .into_iter()
-            .filter(|v| (v.active || v.account.is_some()) && providers.contains(&v.provider) && (v.window == "five_hour" || v.window == "seven_day"))
+            .filter(|v| (v.active || v.account.is_some()) && providers.contains(&v.provider) && matches!(v.window.as_str(), "five_hour" | "seven_day" | "seven_day_fable"))
             .filter(|v| matches!(v.state, LimitState::Fresh | LimitState::Behind))
             .filter_map(|v| {
                 let (fills_at_ms, at_reset) = match &v.forecast {
@@ -262,10 +262,11 @@ pub(crate) fn readings(app: &AppHandle, s: &Settings) -> Option<Vec<Reading>> {
     )
 }
 
-/// The fullest pool of each provider's window in use, for the icon and the tooltip.
+/// The fullest pool of each provider's window in use, for the icon and the tooltip. A model's own
+/// week (Claude's Fable) leaves the others usable, so it stays out.
 pub(crate) fn current_limits(readings: &[Reading]) -> Vec<Current> {
     let mut out: Vec<Current> = Vec::new();
-    for r in readings.iter().filter(|r| r.active) {
+    for r in readings.iter().filter(|r| r.active && (r.window == "five_hour" || r.window == "seven_day")) {
         // the icon has no room for a lock: five hours behind a full week show as full
         let c = Current { provider: r.provider, window: r.window.clone(), used: if r.blocked { 100.0 } else { r.used }, behind: r.behind, blocked: r.blocked };
         match out.iter_mut().find(|x| x.provider == c.provider && x.window == c.window) {
@@ -1164,7 +1165,8 @@ mod tests {
             blocked,
             active: true,
         };
-        let l = current_limits(&[at("five_hour", 0.0, true), at("seven_day", 100.0, false)]);
+        let l = current_limits(&[at("five_hour", 0.0, true), at("seven_day", 100.0, false), at("seven_day_fable", 100.0, false)]);
+        assert_eq!(l.len(), 2, "a full Fable week leaves the other models usable, so the icon does not show it");
         assert_eq!((l[0].used, l[0].blocked), (100.0, true), "the icon has no room for a lock");
         let s = Settings { language: "tr".into(), ..Default::default() };
         assert_eq!(tooltip(&l, &s, None, None), "AI Usage Tracker\nClaude · 5 sa 🔒 haftalık dolu · haftalık %100");

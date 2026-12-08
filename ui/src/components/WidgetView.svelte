@@ -29,11 +29,11 @@
 
   const on = (k: WidgetItemKind) => ws.items.some((i) => i.kind === k && i.enabled)
   const order = $derived(ws.items.filter((i) => i.enabled).map((i) => i.kind))
-  const limitKinds: WidgetItemKind[] = ['limit_five_hour', 'limit_seven_day']
+  const limitKinds: WidgetItemKind[] = ['limit_five_hour', 'limit_seven_day', 'limit_seven_day_fable']
   const showOpencode = $derived(on('opencode') && !!data?.opencode)
   const statKinds = $derived(order.filter((k) => !limitKinds.includes(k) && k !== 'opencode'))
   const limitOrder = $derived(order.filter((k) => limitKinds.includes(k)))
-  const rowKinds = $derived(order.filter((k) => (k === limitOrder[0] && providers.length > 0 && (on('limit_five_hour') || on('limit_seven_day'))) || (k === 'opencode' && showOpencode)))
+  const rowKinds = $derived(order.filter((k) => (k === limitOrder[0] && providers.length > 0) || (k === 'opencode' && showOpencode)))
 
   const period = $derived(data ? data[ws.primary_period] : null)
   const rankOf = (p: Provider) => {
@@ -64,7 +64,7 @@
   const periodLabel = $derived(t(`widget.period.${ws.primary_period}`))
 
   function limit(p: Provider, kind: WidgetItemKind, pool: string | null, account: string | null) {
-    const w = kind === 'limit_five_hour' ? 'five_hour' : 'seven_day'
+    const w = kind.slice('limit_'.length)
     // with several pools (Antigravity) the fullest current one is shown, as in the tray
     const mine = (x: { active: boolean; account: string | null }) => (account === null ? x.active : x.account === account)
     const l = (data?.limits ?? []).filter((x) => x.provider === p && x.window === w && (pool === null || x.limit_id === pool) && mine(x)).sort((a, b) => poolRank(b) - poolRank(a))[0]
@@ -81,7 +81,7 @@
   }
   // a tool's own color only for the calm range; warnings keep their colors
   const level = (pct: number, p: Provider) => (pct >= ws.high_at ? 'var(--critical)' : pct >= ws.warn_at ? 'var(--serious)' : colors?.[p] || 'var(--w-accent)')
-  const winShort = (k: WidgetItemKind) => (k === 'limit_five_hour' ? t('widget.5h') : t('widget.week'))
+  const winShort = (k: WidgetItemKind) => (k === 'limit_five_hour' ? t('widget.5h') : k === 'limit_seven_day_fable' ? t('widget.fable') : t('widget.week'))
 
   let now = $state(Date.now())
   $effect(() => {

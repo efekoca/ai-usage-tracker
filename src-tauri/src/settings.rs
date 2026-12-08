@@ -10,8 +10,8 @@ const KEY: &str = "settings.v1";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WidgetItem {
-    /// `primary` (big number), `cost`, `limit_five_hour`, `limit_seven_day`, `opencode`, `tools`,
-    /// `week_cost`, `month_cost`, `week_tokens`, `updated`
+    /// `primary` (big number), `cost`, `limit_five_hour`, `limit_seven_day`,
+    /// `limit_seven_day_fable`, `opencode`, `tools`, `week_cost`, `month_cost`, `week_tokens`, `updated`
     pub kind: String,
     pub enabled: bool,
 }
@@ -22,6 +22,7 @@ fn default_items() -> Vec<WidgetItem> {
         ("cost", true),
         ("limit_five_hour", true),
         ("limit_seven_day", true),
+        ("limit_seven_day_fable", false),
         ("opencode", true),
         ("tools", false),
         ("week_tokens", false),
@@ -261,7 +262,7 @@ pub struct TrayItem {
     pub kind: String,
     /// For usage kinds: empty for every tool, `opencode` for OpenCode alone.
     pub provider: String,
-    /// "five_hour" or "seven_day".
+    /// "five_hour" or "seven_day"; Claude's limit items also "seven_day_fable".
     pub window: String,
     /// Antigravity's pool, "gemini" or "3p"; empty elsewhere.
     pub pool: String,
@@ -280,6 +281,8 @@ impl TrayItem {
 
 const POOLS: [(&str, &str); 4] = [("anthropic", ""), ("openai", ""), ("google", "gemini"), ("google", "3p")];
 const WINDOWS: [&str; 2] = ["five_hour", "seven_day"];
+/// Claude's Fable week, offered as one limit of its own.
+const FABLE: &str = "seven_day_fable";
 const PERIODS: [&str; 3] = ["today", "days7", "month1"];
 
 /// Every item the text next to the icon can show.
@@ -292,6 +295,7 @@ pub fn tray_catalog() -> Vec<TrayItem> {
             }
         }
     }
+    out.push(TrayItem { kind: "limit".into(), provider: "anthropic".into(), window: FABLE.into(), ..TrayItem::default() });
     for provider in ["", "opencode"] {
         for kind in ["tokens", "cost", "sessions", "cache"] {
             for period in PERIODS {
@@ -475,6 +479,7 @@ pub fn panel_catalog() -> Vec<PanelModule> {
             out.push(PanelModule { provider: provider.into(), pool: pool.into(), window: window.into(), style: "ring".into(), ..m("limit") });
         }
     }
+    out.push(PanelModule { provider: "anthropic".into(), window: FABLE.into(), style: "ring".into(), ..m("limit") });
     for (provider, pool) in POOLS {
         for window in WINDOWS {
             out.push(PanelModule { provider: provider.into(), pool: pool.into(), window: window.into(), ..m("forecast") });
@@ -1383,8 +1388,24 @@ mod tests {
         store.set_setting(KEY, saved).unwrap();
         let s = Settings::load(&store);
         let kinds: Vec<_> = s.widget.items.iter().map(|i| (i.kind.as_str(), i.enabled)).collect();
-        assert_eq!(&kinds[..3], [("limit_seven_day", false), ("opencode", true), ("primary", true)], "the user's order is kept");
+        assert_eq!(&kinds[..4], [("limit_seven_day", false), ("limit_seven_day_fable", false), ("opencode", true), ("primary", true)], "the user's order is kept");
         assert_eq!(kinds.len(), default_items().len());
+    }
+
+    #[test]
+    fn the_fable_week_joins_turned_off_after_the_week_and_is_offered_once() {
+        let store = Store::open_in_memory().unwrap();
+        let saved = r#"{"widget":{"items":[{"kind":"primary","enabled":true},{"kind":"limit_five_hour","enabled":true},{"kind":"limit_seven_day","enabled":true},{"kind":"opencode","enabled":true}]}}"#;
+        store.set_setting(KEY, saved).unwrap();
+        let s = Settings::load(&store);
+        let kinds: Vec<_> = s.widget.items.iter().map(|i| (i.kind.as_str(), i.enabled)).collect();
+        let week = kinds.iter().position(|k| k.0 == "limit_seven_day").unwrap();
+        assert_eq!(kinds[week..week + 3], [("limit_seven_day", true), ("limit_seven_day_fable", false), ("opencode", true)]);
+        assert_eq!(s.tray.items, TraySettings::default().items, "the menu bar text stays as it was");
+        let fable = |w: &str| w == "seven_day_fable";
+        assert_eq!(tray_catalog().iter().filter(|i| fable(&i.window)).map(|i| (i.kind.as_str(), i.provider.as_str())).collect::<Vec<_>>(), [("limit", "anthropic")]);
+        assert_eq!(panel_catalog().iter().filter(|m| fable(&m.window)).map(|m| (m.kind.as_str(), m.provider.as_str())).collect::<Vec<_>>(), [("limit", "anthropic")]);
+        assert!(!PanelSettings::default().modules.iter().any(|m| fable(&m.window)));
     }
 
     #[test]

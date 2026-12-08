@@ -218,15 +218,17 @@ pub(crate) fn check(app: &AppHandle, s: &Settings, readings: &[Reading], caches:
         return;
     }
     let f = crate::tray::format(s, &s.tray);
-    // which account to switch to is worked out only when the account in use fills
-    let routes = if s.account_router && n.route && alerts.iter().any(|a| matches!(a, Alert::Full { .. })) {
+    // which account to switch to is worked out only when the account in use fills; a full Fable
+    // week only asks for another model
+    let fills = |a: &Alert| matches!(a, Alert::Full { limit, .. } if limit.window != "seven_day_fable");
+    let routes = if s.account_router && n.route && alerts.iter().any(fills) {
         crate::commands::routes(&app.state::<crate::state::AppState>()).unwrap_or_default()
     } else {
         Vec::new()
     };
     let names = if routes.is_empty() { Default::default() } else { crate::tray::account_tags(app, s) };
     let switch = |a: &Alert| match a {
-        Alert::Full { limit, .. } => routes.iter().find(|r| r.provider == limit.provider).map(|r| route_text(r, &names, f.tr)),
+        Alert::Full { limit, .. } if fills(a) => routes.iter().find(|r| r.provider == limit.provider).map(|r| route_text(r, &names, f.tr)),
         _ => None,
     };
     for a in alerts.iter() {
@@ -701,6 +703,8 @@ fn text<Tz: TimeZone>(a: &Alert, f: &Format<'_, Tz>) -> (String, String) {
         let window = match (l.window.as_str(), tr) {
             ("five_hour", true) => "5 saatlik",
             ("five_hour", false) => "5-hour",
+            ("seven_day_fable", true) => "Fable haftalık",
+            ("seven_day_fable", false) => "Fable weekly",
             (_, true) => "haftalık",
             (_, false) => "weekly",
         };
@@ -1373,6 +1377,19 @@ mod tests {
         assert_eq!(CACHE_TOLD.lock().unwrap().as_ref().unwrap().get(id), Some(&2_000), "from before a wipe");
         untell_cache(dir.path(), id, 2_000, epoch);
         assert_eq!(CACHE_TOLD.lock().unwrap().as_ref().unwrap().get(id), None);
+    }
+
+    #[test]
+    fn the_fable_week_is_named_and_follows_the_weekly_switch() {
+        let tz = FixedOffset::east_opt(3 * 3600).unwrap();
+        let cfg = TraySettings::default();
+        let f = |tr| Format { cfg: &cfg, tr, app_remaining: false, warn_at: 70.0, currency: "USD", fx: 1.0, now_ms: NOW * 1000, tz: &tz, hour12: false };
+        let hour = f(true).clock(NOW + 3600).unwrap();
+        let fable = Limit { provider: Provider::Anthropic, pool: String::new(), window: "seven_day_fable".into(), account: None };
+        let full = Alert::Full { limit: fable, resets_at: Some(NOW + 3600) };
+        assert_eq!(text(&full, &f(true)), ("Claude Fable haftalık limitiniz doldu".into(), format!("Sıfırlanma: {hour}.")));
+        assert_eq!(text(&full, &f(false)).0, "Your Claude Fable weekly limit is full");
+        assert!(wanted(&full, &NotifySettings::default()));
     }
 
     #[test]

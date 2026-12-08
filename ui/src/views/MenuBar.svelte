@@ -107,6 +107,8 @@
   const SIZES: Record<string, PanelSize[]> = { limit: ['w', 's', 'm'], provider: ['m', 'w', 'l'], usage: ['w', 's', 'm'], forecast: ['w', 'l'], caches: ['t', 'l'], scan: ['w'], action: ['s', 'w'] }
   const ORDER: PanelSize[] = ['s', 'w', 'm', 'l', 't']
   const POOLS = [['anthropic', ''], ['openai', ''], ['google', 'gemini'], ['google', '3p']] as const
+  // Claude's Fable week is offered as one limit of its own, after Claude's week
+  const limitWindows = (provider: string) => (provider === 'anthropic' ? ['five_hour', 'seven_day', 'seven_day_fable'] : ['five_hour', 'seven_day'])
   const mk = (m: Partial<PanelModule> & { kind: PanelModule['kind'] }): PanelModule => ({ provider: '', pool: '', window: '', period: '', action: '', size: SIZES[m.kind][0], style: '', account: '', ...m })
   // each Codex or Claude limit for the account in use, followed by the same limit of every known account
   const idsOf = (provider: string) => app.accounts.flatMap((a) => (a.provider === provider && a.id ? [a.id] : []))
@@ -118,7 +120,7 @@
       : named(t(`provider.${provider}`), account ? nameAccount(account, provider as Provider, app.accounts, app.settings?.account_names, true) : t('menubar.inUse'))
   const baseCatalog: PanelModule[] = [
     ...POOLS.map(([provider, pool]) => mk({ kind: 'provider', provider, pool, style: 'ring' })),
-    ...POOLS.flatMap(([provider, pool]) => ['five_hour', 'seven_day'].map((window) => mk({ kind: 'limit', provider, pool, window, style: 'ring' }))),
+    ...POOLS.flatMap(([provider, pool]) => limitWindows(provider).map((window) => mk({ kind: 'limit', provider, pool, window, style: 'ring' }))),
     ...POOLS.flatMap(([provider, pool]) => ['five_hour', 'seven_day'].map((window) => mk({ kind: 'forecast', provider, pool, window }))),
     ...['', 'opencode'].flatMap((provider) => ['today', 'days7', 'month1'].map((period) => mk({ kind: 'usage', provider, period }))),
     mk({ kind: 'caches' }),
@@ -379,7 +381,7 @@
   // text next to the icon
   const textCatalog: TrayItem[] = $derived(
     withAccounts([
-      ...(['limit', 'forecast'] as const).flatMap((kind) => POOLS.flatMap(([provider, pool]) => ['five_hour', 'seven_day'].map((window) => ({ kind, provider, pool, window, period: '', account: '' })))),
+      ...(['limit', 'forecast'] as const).flatMap((kind) => POOLS.flatMap(([provider, pool]) => (kind === 'limit' ? limitWindows(provider) : ['five_hour', 'seven_day']).map((window) => ({ kind, provider, pool, window, period: '', account: '' })))),
       ...['', 'opencode'].flatMap((provider) => (['tokens', 'cost', 'sessions', 'cache'] as const).flatMap((kind) => ['today', 'days7', 'month1'].map((period) => ({ kind, provider, pool: '', window: '', period, account: '' })))),
       { kind: 'scan', provider: '', pool: '', window: '', period: '', account: '' },
     ]),

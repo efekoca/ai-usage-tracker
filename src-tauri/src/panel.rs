@@ -328,10 +328,11 @@ pub fn panel_action(app: AppHandle, window: WebviewWindow, action: String) -> Re
     Ok(())
 }
 
-/// The windows a provider tile can show: the usual two, and a plan's own when it has neither
-/// (Codex's 30 days, an Antigravity day). Per-model weeks stay out.
+/// The windows a tile can show: the usual two, a plan's own when it has neither (Codex's 30 days,
+/// an Antigravity day), and Claude's Fable week, which has a tile of its own. Other per-model
+/// weeks stay out.
 fn tile_window(w: &str) -> bool {
-    matches!(w, "five_hour" | "one_day" | "seven_day" | "thirty_day")
+    matches!(w, "five_hour" | "one_day" | "seven_day" | "thirty_day" | "seven_day_fable")
 }
 
 #[cfg(test)]
@@ -341,7 +342,7 @@ mod tests {
     #[test]
     fn a_plans_own_window_reaches_the_tile() {
         assert!(["five_hour", "seven_day", "thirty_day", "one_day"].iter().all(|w| tile_window(w)));
-        assert!(!tile_window("seven_day_opus") && !tile_window("seven_day_sonnet"));
+        assert!(!tile_window("seven_day_opus") && !tile_window("seven_day_sonnet") && tile_window("seven_day_fable"));
     }
 
     #[test]

@@ -7,7 +7,8 @@
 //! one stdin line `{"type":"control_request","request_id":…,"request":{"subtype":"get_usage",
 //! "skip_behaviors":true}}`. The matching `control_response` carries `subscription_type`,
 //! `rate_limits_available` and `rate_limits.{five_hour,seven_day,seven_day_opus,
-//! seven_day_sonnet}` = `{utilization (0–100), resets_at (ISO 8601)}`. Claude Code marks the
+//! seven_day_sonnet}` = `{utilization (0–100), resets_at (ISO 8601)}`, plus the per-model weeks in
+//! `rate_limits.model_scoped[]` = `{display_name, utilization, resets_at}`. Claude Code marks the
 //! SDK wrapper of this request experimental, so the parser accepts missing fields and reports a
 //! clear error instead of guessing.
 
@@ -22,8 +23,12 @@ use std::time::{Duration, Instant};
 
 pub const SOURCE: &str = "claude_code_usage";
 
-/// Windows read from the answer; per-model buckets are left out (they change names often).
+/// Windows read from the answer.
 const WINDOWS: [&str; 4] = ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"];
+
+/// Per-model weeks read from `model_scoped` by display name; other names are left out (they
+/// change often).
+const MODEL_WEEKS: [(&str, &str); 1] = [("fable", "seven_day_fable")];
 
 /// Documented opt-outs (code.claude.com/docs/en/data-usage), so a limit read neither reports
 /// anything nor updates the install; `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` covers more.
@@ -130,9 +135,10 @@ pub fn parse_response(resp: &Value, now_ms: i64) -> Result<Vec<LimitSnapshot>, U
     let Some(limits) = resp.get("rate_limits").filter(|v| v.is_object()) else {
         return Err(UsageError::Throttled);
     };
+    let scoped = limits.get("model_scoped").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let model_weeks = MODEL_WEEKS.iter().filter_map(|(name, w)| Some((*w, scoped.iter().find(|m| str_at(m, "display_name").is_some_and(|n| n.eq_ignore_ascii_case(name)))?)));
     let mut out = Vec::new();
-    for w in WINDOWS {
-        let Some(win) = limits.get(w).filter(|v| v.is_object()) else { continue };
+    for (w, win) in WINDOWS.iter().filter_map(|w| Some((*w, limits.get(w)?))).chain(model_weeks) {
         let Some(used) = f64_at(win, "utilization") else { continue };
         out.push(LimitSnapshot {
             ts_ms: now_ms,
@@ -295,13 +301,33 @@ mod tests {
             "five_hour": {"utilization": 42.5, "resets_at": "2026-10-02T20:00:00Z"},
             "seven_day": {"utilization": 31, "resets_at": "2026-10-07T09:00:00.000+00:00"},
             "seven_day_opus": null, "seven_day_oauth_apps": {"utilization": 3, "resets_at": null},
-            "model_scoped": [{"display_name": "Fable", "utilization": 10, "resets_at": null}]}});
+            "model_scoped": [{"display_name": "Haiku", "utilization": 4, "resets_at": null}]}});
         let s = parse_response(&r, 7).unwrap();
-        assert_eq!(s.len(), 2);
+        assert_eq!(s.len(), 2, "a model week it does not know is left out");
         assert_eq!((s[0].window.as_str(), s[0].used_pct), ("five_hour", Some(42.5)));
         assert_eq!(s[0].resets_at, parse_ts_ms("2026-10-02T20:00:00Z").map(|m| m / 1000));
         assert_eq!(s[1].window, "seven_day");
         assert!(s.iter().all(|x| x.plan.as_deref() == Some("max") && x.accuracy == Accuracy::Captured && x.ts_ms == 7 && x.limit_id.is_empty()));
+    }
+
+    #[test]
+    fn the_fable_week_is_read_from_the_model_weeks() {
+        // as Claude Code answered on a Max plan in 2026-12, trimmed
+        let r = json!({"subscription_type": "max", "rate_limits_available": true, "rate_limits": {
+            "five_hour": {"utilization": 12, "utilization_precise": 11.5, "resets_at": "2026-12-08T19:00:00.632070+00:00"},
+            "seven_day": {"utilization": 9, "utilization_precise": 8.7, "resets_at": "2026-12-14T13:00:00.632096+00:00"},
+            "seven_day_opus": null, "seven_day_sonnet": null,
+            "weekly_scoped_shares": [{"limit_index": 2, "used_percent_of_weekly": 0, "allowance_percent_of_weekly": 50}],
+            "model_scoped": [{"display_name": "Fable", "utilization": 37.5, "resets_at": "2026-12-14T13:00:00+00:00"}]}});
+        let s = parse_response(&r, 7).unwrap();
+        assert_eq!(s.iter().map(|x| x.window.as_str()).collect::<Vec<_>>(), ["five_hour", "seven_day", "seven_day_fable"]);
+        assert_eq!((s[2].used_pct, s[2].resets_at), (Some(37.5), parse_ts_ms("2026-12-14T13:00:00Z").map(|m| m / 1000)));
+
+        for scoped in [json!(null), json!([]), json!({"display_name": "Fable"}), json!([{"display_name": "Fable", "utilization": null}])] {
+            let r = json!({"subscription_type": "max", "rate_limits_available": true, "rate_limits": {
+                "seven_day": {"utilization": 9, "resets_at": null}, "model_scoped": scoped}});
+            assert_eq!(parse_response(&r, 7).unwrap().len(), 1, "{scoped}");
+        }
     }
 
     #[test]
