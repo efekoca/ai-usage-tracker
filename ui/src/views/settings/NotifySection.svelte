@@ -93,7 +93,7 @@
       <Toggle checked={s.notify.full} label={t('settings.notify.full')} onchange={(v) => saveNotify({ full: v })} />
     </div>
     <div class="item">
-      <span>{t('settings.notify.reset')}</span>
+      <div><span>{t('settings.notify.reset')}</span><div class="subtle small">{t('settings.notify.reset.help')}</div></div>
       <Toggle checked={s.notify.reset} label={t('settings.notify.reset')} onchange={(v) => saveNotify({ reset: v })} />
     </div>
     <div class="item">
