@@ -11,7 +11,7 @@ file-id = "0.2.3"
 log = "0.4.34"
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.151", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sha2 = "0.10.9"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
