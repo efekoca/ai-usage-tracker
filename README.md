@@ -32,12 +32,13 @@ The app reads your five-hour and weekly limits through the official interfaces o
 - Percentages can read as **used** or **left** (**Settings → Appearance**). Warning colors follow the **Caution** and **Critical** levels in **Settings → Notifications and thresholds** (70% and 90% by default).
 - Without a real reading, you can set your own limit estimate per window on the **Plans and accounts** tab. The percentage is then marked **≈ Estimated**.
 - Each project gets an estimated share of the limit. Use from elsewhere, such as the web or a phone, shows separately as **Not in local logs**.
+- If your Claude plan has a weekly limit of its own for Fable, it shows as a separate window. Only requests made with Fable count toward it, and when it is full Claude Code asks you to switch to another model. You can add it to the widget, the menu bar text and the control panel from **Indicators**.
 
 **More than one account.** Each Claude and Codex account gets its own limits, history and forecast, and you can name it and choose its plan on the **Plans and accounts** tab of the **Limits** page. A request counts for an account only when the logs show it for certain. Otherwise it stays under **Unidentified account**. If you switch Claude accounts in the same config folder, turn on the local telemetry receiver under [Live capture](#live-capture). When the account in use is full, the **Limits** page names the account to continue with (controlled on the **Automations** page).
 
 ![Claude and Codex accounts on the Plans and accounts tab, each named, with the account in use marked, its plan, monthly price and renewal day, the dates each was seen, its requests, and the requests of no known account](assets/readme/accounts-en.webp)
 
-**Notifications.** You get a notification when a limit passes your warning level, when it fills, and when it resets. Others tell you when a weekly limit is about to reset with 30% or more unused, and when a tool is signed out so its limits cannot be read. Choose them in **Settings → Notifications and thresholds**. On Windows, notifications go through the app's Start menu shortcut, so keep it.
+**Notifications.** You get a notification when a limit passes your warning level, when it fills, and when it resets. For a weekly limit, the reset notice comes if you used it that week. For a 5-hour or Fable limit, it comes only when the limit was full. Others tell you when a weekly limit is about to reset with 30% or more unused, and when a tool is signed out so its limits cannot be read. Choose them in **Settings → Notifications and thresholds**. On Windows, notifications go through the app's Start menu shortcut, so keep it.
 
 **Automations and shared consent.** Every feature that edits a tool's settings file or sends a model request lives on the **Automations** page (or under **Sources → Live capture**) and opens the same five-question consent panel before turning on: when it runs, which conversations it affects, which file it edits, whether it sends model requests, and how to turn it off.
 
@@ -57,7 +58,7 @@ The **History** tab on the **Limits** page lists every five-hour and weekly wind
 
 ### Efficiency, tips, and plan advice
 
-The **Tips** tab of **Efficiency** turns your own records into findings, such as the cache written again after a long pause, subagent cache misses, long-context surcharges, and tools that often fail. Each finding shows the figures it rests on and what helps. Amounts are API equivalents. On a subscription you do not pay them, but they show the size of your use.
+The **Tips** tab of **Efficiency** turns your own records into findings, such as the cache written again after a long pause, subagent cache misses, long-context surcharges, quick jobs that ran on a large model, and tools that often fail. Each finding shows the figures it rests on and what helps. Amounts are API equivalents. On a subscription you do not pay them, but they show the size of your use.
 
 ![Efficiency Tips tab with the avoidable extra cost, findings about cache rebuilds, long-context surcharges and failing tool calls, and a plan recommendation for each Claude and Codex account with a note that one account keeps filling its limits while another has room](assets/readme/tips-en.webp)
 
@@ -186,7 +187,7 @@ ai-usage-tracker --json | jq '.limits[] | select(.window == "five_hour") | .used
 
 ## Install
 
-Download the file for your system from the [latest release](../../releases/latest). On first launch, the app lists the tools it found on this computer. Choose the sources you want and press **Start tracking**. Nothing is read until you confirm.
+Download the file for your system from the [latest release](../../releases/latest). On first launch, the app shows the tools it found on this computer, already turned on. Turn off any you do not want and press **Start tracking**. Nothing is read until you confirm.
 
 ### Windows
 

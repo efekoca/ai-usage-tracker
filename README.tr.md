@@ -32,12 +32,13 @@ Windows, macOS ve Linux için, verilerinizi bilgisayarınızda tutan bir uygulam
 - Yüzdeleri **kullanılan** ya da **kalan** olarak görebilirsiniz (**Ayarlar → Görünüm**). Uyarı renkleri **Ayarlar → Bildirimler ve eşikler** bölümündeki **Dikkat** ve **Kritik** seviyelerine göre değişir (varsayılan %70 ve %90).
 - Okuma yoksa **Plan ve hesaplar** sekmesinde her pencere için kendi limit tahmininizi belirleyebilirsiniz. Yüzde o zaman **≈ Tahmini** olarak gösterilir.
 - Her projenin limitten aldığı pay tahmin edilir. Web ya da telefon gibi başka yerlerdeki kullanımınız **Yerel kayıtlarda olmayan kullanım** satırında ayrı görünür.
+- Claude planınızda Fable için ayrı bir haftalık limit varsa ayrı bir pencere olarak görünür. Yalnızca Fable ile yapılan istekler sayılır ve limit dolarsa Claude Code başka bir modele geçmenizi ister. Bu limiti **Göstergeler** sayfasından widget'a, menü çubuğu metnine ve kontrol paneline ekleyebilirsiniz.
 
 **Birden fazla hesap.** Her Claude ve Codex hesabının limiti, geçmişi ve dolma tahmini ayrı görünür. **Limitler** sayfasının **Plan ve hesaplar** sekmesinde her hesaba ad verip planını seçebilirsiniz. Bir istek, yalnızca kayıtlar bunu kesin gösteriyorsa bir hesaba yazılır. Gerisi **Tanımlanmamış hesap** altında kalır. Aynı Claude ayar klasöründe hesap değiştiriyorsanız [Canlı yakalama](#canlı-yakalama) altındaki yerel telemetri alıcısını açın. Kullandığınız hesap dolunca **Limitler** sayfası hangi hesapla devam edebileceğinizi söyler (**Otomasyonlar** sayfasından yönetilir).
 
 ![Plan ve hesaplar sekmesinde Claude ve Codex hesapları: her birinin adı, kullanımdaki hesap, planı, aylık ücreti ve yenilenme günü, görüldüğü tarihler, istek sayısı ve hesabı belirlenemeyen istekler](assets/readme/accounts-tr.webp)
 
-**Bildirimler.** Bir limit uyarı eşiğini geçince, dolunca ve sıfırlanınca bildirim alırsınız. Haftalık limitinizin en az %30'u kullanılmadan sıfırlanmak üzereyse ya da bir araçta giriş yapılmadığı için limitleri okunamıyorsa da haber alırsınız. Bildirimleri **Ayarlar → Bildirimler ve eşikler** bölümünden seçin. Windows'ta bildirimler uygulamanın Başlat menüsü kısayolu üzerinden gelir, bu yüzden kısayolu silmeyin.
+**Bildirimler.** Bir limit uyarı eşiğini geçince, dolunca ve sıfırlanınca bildirim alırsınız. Haftalık limitin sıfırlandığı, o hafta kullandıysanız bildirilir. 5 saatlik ve Fable limitlerinde bu bildirim yalnızca limit dolduysa gelir. Haftalık limitinizin en az %30'u kullanılmadan sıfırlanmak üzereyse ya da bir araçta giriş yapılmadığı için limitleri okunamıyorsa da haber alırsınız. Bildirimleri **Ayarlar → Bildirimler ve eşikler** bölümünden seçin. Windows'ta bildirimler uygulamanın Başlat menüsü kısayolu üzerinden gelir, bu yüzden kısayolu silmeyin.
 
 **Otomasyonlar ve ortak izin paneli.** Bir aracın ayar dosyasını değiştiren ya da modele istek gönderen tüm özellikler **Otomasyonlar** sayfasında (veya **Kaynaklar → Canlı yakalama** altında) yer alır ve açılmadan önce aynı beş soruluk onay panelini gösterir: ne zaman çalışır, hangi konuşmaları etkiler, hangi dosyayı değiştirir, model isteği gönderir mi ve nasıl kapatılır.
 
@@ -57,7 +58,7 @@ Windows, macOS ve Linux için, verilerinizi bilgisayarınızda tutan bir uygulam
 
 ### Verimlilik, öneriler ve plan tavsiyesi
 
-**Verimlilik → Öneriler** sekmesi kendi kayıtlarınızdan bulgular çıkarır: uzun bir aradan sonra baştan yazılan önbellek, alt ajan önbellek kaçırmaları, uzun bağlam ek ücretleri ve sık hata veren araçlar gibi. Her bulgu dayandığı sayıları ve ne yapabileceğinizi gösterir. Tutarlar API eşdeğeridir. Abonelikle kullanıyorsanız bunları ödemezsiniz, ama kullanımınızın büyüklüğünü gösterirler.
+**Verimlilik → Öneriler** sekmesi kendi kayıtlarınızdan bulgular çıkarır: uzun bir aradan sonra baştan yazılan önbellek, alt ajan önbellek kaçırmaları, uzun bağlam ek ücretleri, büyük modelle yapılan kısa işler ve sık hata veren araçlar gibi. Her bulgu dayandığı sayıları ve ne yapabileceğinizi gösterir. Tutarlar API eşdeğeridir. Abonelikle kullanıyorsanız bunları ödemezsiniz, ama kullanımınızın büyüklüğünü gösterirler.
 
 ![Verimlilik Öneriler sekmesi: önlenebilir ek maliyet, önbelleğin yeniden yazılması, uzun bağlam ek ücreti ve sık hata veren araç çağrıları bulguları, her Claude ve Codex hesabı için plan önerisi ve bir hesap limitlere takılırken diğerinin rahat olduğunu söyleyen not](assets/readme/tips-tr.webp)
 
@@ -186,7 +187,7 @@ Kurulumunuza uygun komutu ve tmux, SketchyBar, Raycast ve PowerShell için hazı
 
 ## Kurulum
 
-[Son sürümden](../../releases/latest) sisteminize uygun dosyayı indirin. İlk açılışta bilgisayarınızda bulunan araçlar listelenir. İstediğiniz kaynakları seçip **Takibi başlat**'a basın. Siz onay vermeden hiçbir kayıt okunmaz.
+[Son sürümden](../../releases/latest) sisteminize uygun dosyayı indirin. İlk açılışta bilgisayarınızda bulunan araçlar seçili olarak listelenir. İstemediğinizi kapatıp **Takibi başlat**'a basın. Siz onay vermeden hiçbir kayıt okunmaz.
 
 ### Windows
 
