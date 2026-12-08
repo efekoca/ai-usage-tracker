@@ -16,6 +16,9 @@ const weekFull = scenario.get('weekfull') === '1'
 const showcase = scenario.get('showcase') === '1'
 // ?opencode=missing: OpenCode not installed
 const ocMissing = scenario.get('opencode') === 'missing'
+// ?onboarding=1&onb=loading | none | error | cloud | savefail: the first setup while it looks, with nothing found,
+// when looking fails, with Cowork only in the cloud, and when its settings cannot be saved
+const onb = scenario.get('onb')
 // ?platform=macos | linux: the pages as they look there
 const platform = scenario.get('platform') ?? 'windows'
 // ?accounts=2: two Codex and two Claude accounts, the second one in use, plus requests of no known account
@@ -1003,6 +1006,7 @@ export function installMock() {
         case 'cli_command':
           return platform === 'windows' ? "& 'C:/Users/you/AppData/Local/AI Usage Tracker/ai-usage-tracker.exe' --json | Out-String" : "'/Applications/AI Usage Tracker.app/Contents/MacOS/ai-usage-tracker' --json"
         case 'save_settings':
+          if (onb === 'savefail' && (a.settings as Partial<Settings>).onboarded) throw 'No space left on device (os error 28)'
           Object.assign(settings, a.settings)
           return settings
         case 'scan_status':
@@ -1261,9 +1265,12 @@ export function installMock() {
         case 'list_fonts':
           return ['Arial', 'Bahnschrift', 'Calibri', 'Cascadia Mono', 'Consolas', 'Georgia', 'Segoe UI', 'Segoe UI Variable Display', 'Times New Roman', 'Verdana']
         case 'detect_sources':
+          if (onb === 'loading') return new Promise(() => {})
+          if (onb === 'error') throw 'Permission denied (os error 13)'
+          if (onb === 'none') return ['claude_code', 'cowork', 'claude_desktop', 'codex', 'antigravity', 'opencode'].map((id) => ({ id, found: false, supported: true, roots: [], file_count: 0, cloud_only: false, enabled: false }))
           return [
             { id: 'claude_code', found: true, supported: true, roots: ['C:\\Users\\you\\.claude'], file_count: 27, cloud_only: false, enabled: true },
-            { id: 'cowork', found: true, supported: true, roots: ['C:\\Users\\you\\AppData\\Roaming\\Claude\\local-agent-mode-sessions'], file_count: 39, cloud_only: false, enabled: true },
+            { id: 'cowork', found: true, supported: true, roots: ['C:\\Users\\you\\AppData\\Roaming\\Claude\\local-agent-mode-sessions'], file_count: onb === 'cloud' ? 0 : 39, cloud_only: onb === 'cloud', enabled: true },
             { id: 'claude_desktop', found: true, supported: true, roots: ['C:\\Users\\you\\AppData\\Roaming\\Claude'], file_count: 1, cloud_only: false, enabled: true },
             { id: 'codex', found: true, supported: true, roots: ['C:\\Users\\you\\.codex'], file_count: 55, cloud_only: false, enabled: true },
             { id: 'antigravity', found: true, supported: true, roots: ['C:\\Users\\you\\.gemini\\antigravity', 'C:\\Users\\you\\.gemini\\antigravity-ide', 'C:\\Users\\you\\.gemini\\antigravity-cli'], file_count: 12, cloud_only: false, enabled: true },
