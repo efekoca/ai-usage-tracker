@@ -534,7 +534,7 @@ pub fn window_minutes(window: &str) -> Option<i64> {
     match window {
         "five_hour" => Some(300),
         "one_day" => Some(1440),
-        "seven_day" | "seven_day_opus" | "seven_day_sonnet" => Some(10080),
+        "seven_day" | "seven_day_opus" | "seven_day_sonnet" | "seven_day_fable" => Some(10080),
         "thirty_day" => Some(43200),
         // a stored or imported damaged duration counts as unknown
         w => w.strip_suffix('m').and_then(|n| n.parse().ok()).filter(|m| (1..=crate::model::MAX_WINDOW_MINUTES).contains(m)),
@@ -561,6 +561,7 @@ pub(crate) fn counts_toward(provider: Provider, limit_id: &str, window: &str, e:
     let family = match window {
         "seven_day_opus" => Some("opus"),
         "seven_day_sonnet" => Some("sonnet"),
+        "seven_day_fable" => Some("fable"),
         _ => None,
     };
     // Antigravity's Gemini models and its other models (Claude, GPT-OSS) have separate pools

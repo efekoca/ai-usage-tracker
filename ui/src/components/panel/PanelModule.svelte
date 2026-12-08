@@ -19,7 +19,7 @@
 
 <script lang="ts">
   import { api, type LiveCache, type Settings } from '../../lib/api'
-  import { fmtClock, fmtCompact, fmtInt, fmtMoney, fmtPct, fmtSpan, fmtTime, limitName, limitShown, t, toolLabel, windowLabel, type LimitMode } from '../../lib/i18n.svelte'
+  import { fmtClock, fmtCompact, fmtInt, fmtMoney, fmtPct, fmtSpan, fmtTime, limitName, limitShown, named, t, toolLabel, windowLabel, type LimitMode } from '../../lib/i18n.svelte'
   import { nameAccount } from '../../lib/store.svelte'
   import { page } from '../../lib/page.svelte'
   import BrandIcon from '../BrandIcon.svelte'
@@ -51,12 +51,18 @@
     return settings.panel.modules.some((x) => x.provider === m.provider && x.account) ? (data?.limits.find((l) => l.provider === m.provider && l.active)?.account ?? null) : null
   })
   // Antigravity's pools and other accounts by their short names, as on the widget; the logo stands beside them
+  // Claude's Fable week names the model beside the Claude logo, and in place of the week on a small tile
+  const fable = $derived(m.window === 'seven_day_fable')
   const name = $derived(
     m.provider === 'google'
       ? t(`widget.pool.google.${m.pool === 'gemini' ? 'gemini' : '3p'}`)
       : account
-        ? nameAccount(account, m.provider as Provider, data?.accounts ?? [], settings.account_names, true)
-        : limitName(m.provider, m.pool),
+        ? fable
+          ? named(t('widget.fable'), nameAccount(account, m.provider as Provider, data?.accounts ?? [], settings.account_names, true))
+          : nameAccount(account, m.provider as Provider, data?.accounts ?? [], settings.account_names, true)
+        : fable
+          ? t('widget.fable')
+          : limitName(m.provider, m.pool),
   )
   const short = (w: string) => t(`panel.window.${w}`)
 
@@ -187,11 +193,11 @@
         <span class="vfill" style:height="{s.value ?? 0}%" style:background={color(s.used, m.provider)}></span>
         <span class="stack">
           <b class="num">{@render val(s, 14)}</b>
-          <span class="tiny">{short(m.window)}</span>
+          <span class="tiny">{fable ? t('widget.fable') : short(m.window)}</span>
         </span>
       {:else}
         <Ring value={s.value} color={color(s.used, m.provider)} size={40} stroke={4}><b class="num small">{#if s.locked}<Icon name="lock" size={14} />{:else}{s.value === null ? '—' : Math.round(s.value)}{/if}</b></Ring>
-        <span class="tiny">{short(m.window)}</span>
+        <span class="tiny">{fable ? t('widget.fable') : short(m.window)}</span>
       {/if}
     {:else if m.size === 'w'}
       {#if m.style === 'bar'}

@@ -430,7 +430,7 @@ pub async fn get_widget_data(state: State<'_, AppState>) -> Res<WidgetData> {
     let limits = analytics::limits_view(&store, &book, now, &settings.thresholds)
         .map_err(err)?
         .into_iter()
-        .filter(|l| (l.active || l.account.is_some()) && providers.contains(&l.provider) && (l.window == "five_hour" || l.window == "seven_day"))
+        .filter(|l| (l.active || l.account.is_some()) && providers.contains(&l.provider) && matches!(l.window.as_str(), "five_hour" | "seven_day" | "seven_day_fable"))
         .map(|l| WidgetLimit {
             provider: l.provider,
             limit_id: l.limit_id,

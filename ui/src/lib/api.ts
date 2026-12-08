@@ -485,7 +485,7 @@ export interface Threshold {
   cost_usd?: number | null
 }
 
-export type WidgetItemKind = 'primary' | 'cost' | 'limit_five_hour' | 'limit_seven_day' | 'opencode' | 'tools' | 'week_tokens' | 'week_cost' | 'month_cost' | 'updated'
+export type WidgetItemKind = 'primary' | 'cost' | 'limit_five_hour' | 'limit_seven_day' | 'limit_seven_day_fable' | 'opencode' | 'tools' | 'week_tokens' | 'week_cost' | 'month_cost' | 'updated'
 
 export type AntigravityPool = 'fullest' | 'gemini' | '3p' | 'all'
 

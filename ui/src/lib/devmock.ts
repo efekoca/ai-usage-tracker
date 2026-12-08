@@ -24,6 +24,9 @@ const twoAccounts = scenario.get('accounts') === '2'
 const parallelTimeline = scenario.get('timeline') === 'parallel'
 // ?early=1: a Claude week that started again days early (another account's limit)
 const early = scenario.get('early') === '1'
+// ?fable=none: a Claude account whose answer has no Fable week; ?fable=on: its widget item turned on
+const fableNone = scenario.get('fable') === 'none'
+const fableOn = scenario.get('fable') === 'on'
 // `?long=1`: long conversation, project and branch names, to check that nothing overflows
 const longNames = scenario.get('long') === '1'
 const ACCOUNT_A = '3f9c1a7e52b0d846'
@@ -50,7 +53,7 @@ const settings: Settings = {
   monthly_budget_usd: 0,
   widget: {
     visible: true, opacity: showcase ? 1 : 0.85, size: 'm', scale: 1, x: null, y: null, points: false, anchor: 'bottom-right', auto_hide_fullscreen: true, layout: 'horizontal',
-    items: (['primary', 'cost', 'limit_five_hour', 'limit_seven_day', 'opencode', 'tools', 'week_tokens', 'week_cost', 'month_cost', 'updated'] as const).map((k, i) => ({ kind: k, enabled: i < 5 })),
+    items: (['primary', 'cost', 'limit_five_hour', 'limit_seven_day', 'limit_seven_day_fable', 'opencode', 'tools', 'week_tokens', 'week_cost', 'month_cost', 'updated'] as const).map((k) => ({ kind: k, enabled: ['primary', 'cost', 'limit_five_hour', 'limit_seven_day', 'opencode'].includes(k) || (fableOn && k === 'limit_seven_day_fable') })),
     providers: [], provider_order: ['anthropic', 'google', 'openai'], antigravity_pool: 'fullest', accounts: twoAccounts ? [ACCOUNT_A, CLAUDE_A] : [], primary_period: 'today', primary_metric: 'tokens', limit_style: 'ring', theme: 'system', accent: '', corner_radius: 14,
     border: true, shadow: false, show_labels: true, show_icons: false, show_reset_time: false, warn_at: 70, high_at: 90, always_on_top: true, lock_position: false, click_action: 'open_dashboard',
     font_family: '', text_scale: 1, number_scale: 1, number_weight: 700, tabular_nums: true, hotkey: 'Ctrl+Alt+Shift+W',
@@ -278,6 +281,7 @@ function allLimits(): LimitView[] {
   const all: LimitView[] = ([
     { provider: 'anthropic', limit_id: '', window: 'five_hour', window_minutes: 300, used_pct: 46, resets_at: Math.round(now / 1000 + 2.3 * 3600), observed_ms: now - 192 * 60000, source: 'cowork_audit', status: 'allowed', plan: null, accuracy: 'exact', state: 'behind', window_start_ms: now - 2.7 * 3600e3, window_usage: totals(41e6, 31.2), usage_since: totals(190e6, 65.9), forecast: null, projects: [share('demo-app', 0.62, 46), share('notes', 0.38, 46)] },
     { provider: 'anthropic', limit_id: '', window: 'seven_day', window_minutes: 10080, used_pct: 73, resets_at: Math.round(now / 1000 + 2.6 * 86400), observed_ms: now - 4 * 60000, source: 'cowork_audit', status: 'allowed_warning', plan: null, accuracy: 'exact', state: 'fresh', window_start_ms: now - 4.4 * 86400e3, window_usage: totals(612e6, 402.5), usage_since: totals(0, 0), forecast: { kind: 'fills', rate_per_hour: 0.9, fills_at_ms: now + 30 * 3600e3, at_reset_pct: null, basis_minutes: 5760 }, projects: [share('demo-app', 0.42, 73), share('website', 0.26, 73), share('notes', 0.17, 73)], unlogged_pct: 10.95 },
+    ...(fableNone ? [] : [{ provider: 'anthropic', limit_id: '', window: 'seven_day_fable', window_minutes: 10080, used_pct: 38, resets_at: Math.round(now / 1000 + 2.6 * 86400), observed_ms: now - 4 * 60000, source: 'claude_code_usage', status: null, plan: null, accuracy: 'captured', state: 'fresh', window_start_ms: now - 4.4 * 86400e3, window_usage: totals(208e6, 151.4), usage_since: totals(0, 0), forecast: { kind: 'safe', rate_per_hour: 0.35, fills_at_ms: null, at_reset_pct: 60, basis_minutes: 5760 }, projects: [share('demo-app', 0.71, 38), share('notes', 0.29, 38)] }]),
     { provider: 'openai', limit_id: 'codex', window: 'five_hour', window_minutes: 300, used_pct: 12, resets_at: Math.round(now / 1000 + 4 * 3600), observed_ms: now - 20 * 60000, source: 'codex_rollout', status: null, plan: 'plus', accuracy: 'exact', state: 'fresh', window_start_ms: now - 3600e3, window_usage: totals(5e6, 3.1), usage_since: totals(0, 0), forecast: { kind: 'safe', rate_per_hour: 4.2, fills_at_ms: null, at_reset_pct: 29, basis_minutes: 60 }, projects: [share('data-pipeline', 1, 12)] },
     { provider: 'openai', limit_id: 'codex', window: 'seven_day', window_minutes: 10080, used_pct: 31, resets_at: null, observed_ms: now - 9 * 86400e3, source: 'codex_rollout', status: null, plan: 'plus', accuracy: 'exact', state: 'reset', window_start_ms: now - 7 * 86400e3, window_usage: totals(0, 0), usage_since: totals(0, 0), forecast: null, projects: [] },
     { provider: 'google', limit_id: 'gemini', window: 'five_hour', window_minutes: 300, used_pct: 18, resets_at: Math.round(now / 1000 + 3.1 * 3600), observed_ms: now - 90000, source: 'antigravity_cli_usage', status: null, plan: null, accuracy: 'captured', state: 'fresh', window_start_ms: now - 1.9 * 3600e3, window_usage: totals(2.4e6, 0.6), usage_since: totals(0, 0), forecast: { kind: 'safe', rate_per_hour: 6.1, fills_at_ms: null, at_reset_pct: 37, basis_minutes: 114 }, projects: [share('website', 1, 18)] },
@@ -290,7 +294,9 @@ function allLimits(): LimitView[] {
         ? l
         : l.window === 'seven_day'
           ? { ...l, used_pct: 100, state: 'fresh', resets_at: Math.round(now / 1000 + 4.5 * 3600), observed_ms: now - 60000, forecast: null }
-          : { ...l, used_pct: 0, state: 'fresh', resets_at: null, observed_ms: now - 60000, forecast: null, blocked: true },
+          : l.window === 'five_hour'
+            ? { ...l, used_pct: 0, state: 'fresh', resets_at: null, observed_ms: now - 60000, forecast: null, blocked: true }
+            : l,
     )
   if (!showcase) return all
   return all.map((l) => {
@@ -802,7 +808,8 @@ function mockTrayPreview(tray: TraySettings) {
     if (it.period) return `${periods[it.period][cfg.label === 'short' ? 0 : 1]} `
     const w5 = it.window === 'five_hour'
     const acct = it.account ? ` ${settings.account_names[it.account] ?? mockAccounts().filter((a) => a.id && a.provider === it.provider).findIndex((a) => a.id === it.account) + 1}` : ''
-    return cfg.label === 'name' ? `${name(it)}${acct} ${w5 ? (tr ? '5 sa' : '5h') : tr ? 'hafta' : 'week'} ` : `${short[it.provider === 'google' ? it.pool : it.provider]}${acct} ${w5 ? (tr ? '5s' : '5h') : tr ? 'H' : 'W'} `
+    const fable = it.window === 'seven_day_fable'
+    return cfg.label === 'name' ? `${name(it)}${acct} ${fable ? 'Fable' : w5 ? (tr ? '5 sa' : '5h') : tr ? 'hafta' : 'week'} ` : `${short[it.provider === 'google' ? it.pool : it.provider]}${acct} ${fable ? 'F' : w5 ? (tr ? '5s' : '5h') : tr ? 'H' : 'W'} `
   }
   const part = (it: TrayItem, cfg: TraySettings) => {
     if (it.kind === 'scan') return `${label(it, cfg)}${clock(Date.now() - 42000)}`

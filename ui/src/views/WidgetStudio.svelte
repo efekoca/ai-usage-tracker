@@ -247,7 +247,7 @@
     const d: WidgetSettings = {
       visible: ws.visible, opacity: 0.85, size: 'm', scale: 1, x: ws.x, y: ws.y, points: ws.points, anchor: 'bottom-right', auto_hide_fullscreen: true,
       layout: 'horizontal',
-      items: (['primary', 'cost', 'limit_five_hour', 'limit_seven_day', 'opencode', 'tools', 'week_tokens', 'week_cost', 'month_cost', 'updated'] as WidgetItemKind[]).map((k, i) => ({ kind: k, enabled: i < 5 })),
+      items: (['primary', 'cost', 'limit_five_hour', 'limit_seven_day', 'limit_seven_day_fable', 'opencode', 'tools', 'week_tokens', 'week_cost', 'month_cost', 'updated'] as WidgetItemKind[]).map((k) => ({ kind: k, enabled: ['primary', 'cost', 'limit_five_hour', 'limit_seven_day', 'opencode'].includes(k) })),
       providers: [], provider_order: ['anthropic', 'google', 'openai'], antigravity_pool: 'fullest', accounts: [], primary_period: 'today', primary_metric: 'tokens', limit_style: 'ring', theme: 'system', accent: '',
       corner_radius: 14, border: true, shadow: false, show_labels: true, show_icons: false, show_reset_time: false, warn_at: ws.warn_at, high_at: ws.high_at,
       always_on_top: true, lock_position: false, click_action: 'open_dashboard',

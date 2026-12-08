@@ -67,5 +67,21 @@ describe('a provider tile', () => {
     expect(tileWindows(data(limit('openai', 'thirty_day'), limit('openai', 'one_day')), 'openai', ''), 'shortest first').toEqual(['one_day', 'thirty_day'])
     expect(tileWindows(data(limit('anthropic', 'five_hour'), limit('anthropic', 'seven_day')), 'anthropic', '')).toEqual(['five_hour', 'seven_day'])
     expect(tileWindows(data(), 'openai', ''), 'nothing read yet').toEqual(['five_hour', 'seven_day'])
+    expect(tileWindows(data(limit('anthropic', 'five_hour'), limit('anthropic', 'seven_day'), limit('anthropic', 'seven_day_fable')), 'anthropic', '')).toEqual(['five_hour', 'seven_day'])
+    expect(tileWindows(data(limit('anthropic', 'seven_day_fable')), 'anthropic', ''), "the Fable week has a tile of its own").toEqual(['five_hour', 'seven_day'])
+  })
+
+  it("Claude's Fable week names its model beside the Claude logo", () => {
+    const fable = { ...tile, kind: 'limit', provider: 'anthropic', window: 'seven_day_fable', size: 'w', style: 'ring' } as PanelModule
+    const target = document.body.appendChild(document.createElement('div'))
+    const s = { ...settings, widget: { warn_at: 80, high_at: 95 }, panel: { value: 'app', modules: [fable] }, account_names: {} } as unknown as Settings
+    const c = mount(PanelGrid, { target, props: { modules: [fable], data: data(limit('anthropic', 'seven_day_fable')), settings: s, now } })
+    flushSync()
+    done.push(() => {
+      unmount(c)
+      target.remove()
+    })
+    expect(target.querySelector('.mod.limit .lbl')?.textContent).toBe('Fable')
+    expect(target.querySelector('.mod.limit .unit')?.textContent).toBe('Week')
   })
 })

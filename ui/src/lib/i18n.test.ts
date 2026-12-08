@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { dicts, fmtInput, i18n, parseNumber, t, warningText } from './i18n.svelte'
+import { dicts, fmtInput, i18n, limitWindow, parseNumber, t, warningText } from './i18n.svelte'
 
 const langs = ['tr', 'en'] as const
 afterEach(() => {
@@ -66,6 +66,15 @@ describe('t', () => {
   it('puts a value in as it is, dollar signs and all', () => {
     expect(t('common.error', { e: "unexpected '$' here" })).toContain("unexpected '$' here")
     expect(t('common.error', { e: "a$'b $& $$" })).toContain("a$'b $& $$")
+  })
+})
+
+describe('limitWindow', () => {
+  it("lowers the window's first letter but keeps a model's name", () => {
+    i18n.lang = 'tr'
+    expect([limitWindow('Claude', 'seven_day'), limitWindow('Claude', 'seven_day_fable'), limitWindow('Claude', 'seven_day_opus')]).toEqual(['Claude haftalık limit', 'Claude Fable haftalık limiti', 'Claude haftalık Opus limiti'])
+    i18n.lang = 'en'
+    expect([limitWindow('Claude', 'seven_day'), limitWindow('Claude', 'seven_day_fable')]).toEqual(['Claude weekly limit', 'Claude Fable weekly limit'])
   })
 })
 

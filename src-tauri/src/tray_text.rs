@@ -160,6 +160,7 @@ impl<Tz: TimeZone> Format<'_, Tz> {
             (_, "tokens" | "cost" | "sessions" | "cache") => period_label(&item.period, tr, short).into(),
             ("name", _) => {
                 let window = match (item.window.as_str(), tr) {
+                    ("seven_day_fable", _) => "Fable",
                     ("five_hour", true) => "5 sa",
                     ("five_hour", false) => "5h",
                     (_, true) => "hafta",
@@ -169,6 +170,7 @@ impl<Tz: TimeZone> Format<'_, Tz> {
             }
             _ => {
                 let window = match (item.window.as_str(), tr) {
+                    ("seven_day_fable", _) => "F",
                     ("five_hour", true) => "5s",
                     ("five_hour", false) => "5h",
                     (_, true) => "H",
@@ -416,6 +418,23 @@ mod tests {
         let f = Format { hour12: true, now_ms: at * 1000, ..fmt(&c, false, &tz) };
         assert_eq!(f.clock(at).as_deref(), Some("04:05 PM"));
         assert_eq!(Format { hour12: false, ..f }.clock(at).as_deref(), Some("16:05"));
+    }
+
+    #[test]
+    fn claudes_fable_week_is_named_by_its_model() {
+        let tz = FixedOffset::east_opt(3 * 3600).unwrap();
+        let mut d = data();
+        d.readings.push(read(Provider::Anthropic, "", "seven_day_fable", 37.6, 3 * 86_400 + 5 * 3600));
+        let c = cfg(vec![limit("anthropic", "seven_day", ""), limit("anthropic", "seven_day_fable", "")], |c| c.warn_mark = false);
+        assert_eq!(fmt(&c, true, &tz).title(&d), "Cl H %86 · Cl F %38");
+        assert_eq!(fmt(&c, false, &tz).title(&d), "Cl W 86% · Cl F 38%");
+        let c = cfg(c.items.clone(), |c| {
+            c.warn_mark = false;
+            c.label = "name".into();
+        });
+        assert_eq!(fmt(&c, true, &tz).title(&d), "Claude hafta %86 · Claude Fable %38");
+        assert_eq!(fmt(&c, false, &tz).title(&d), "Claude week 86% · Claude Fable 38%");
+        assert_eq!(fmt(&c, true, &tz).title(&data()), "Claude hafta %86", "an account without the Fable week shows nothing for it");
     }
 
     #[test]

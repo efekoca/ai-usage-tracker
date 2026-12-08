@@ -376,6 +376,8 @@ const tr: Dict = {
   'limits.window.one_day': 'Günlük limit',
   'limits.window.seven_day_opus': 'Haftalık Opus limiti',
   'limits.window.seven_day_sonnet': 'Haftalık Sonnet limiti',
+  'limits.window.seven_day_fable': 'Fable haftalık limiti',
+  'limits.note.seven_day_fable': 'Yalnızca Fable ile yapılan istekler sayılır. Dolarsa Claude Code başka bir modele geçmenizi ister.',
   'limits.used': '%{pct} kullanıldı',
   'limits.resetsIn': '{t} sonra sıfırlanır',
   'limits.resetsAt': 'Sıfırlanma: {t}',
@@ -1207,6 +1209,7 @@ const tr: Dict = {
   'panel.window.five_hour': "5 sa",
   'panel.window.one_day': 'Gün',
   'panel.window.seven_day': "Hafta",
+  'panel.window.seven_day_fable': "Hafta",
   'panel.window.thirty_day': '30 gün',
   'panel.forecast': "Tahmin",
   'panel.forecast.fills': "Bu hızla {t} sonra dolar",
@@ -1887,6 +1890,7 @@ const tr: Dict = {
   'ws.item.cost': 'İkincil değer (maliyet/token)',
   'ws.item.limit_five_hour': '5 saatlik limit',
   'ws.item.limit_seven_day': 'Haftalık limit',
+  'ws.item.limit_seven_day_fable': 'Fable haftalık limiti',
   'ws.item.opencode': 'OpenCode kullanımı',
   'ws.item.tools': 'Araçlara göre dağılım',
   'ws.item.week_tokens': 'Son 7 gün token',
@@ -2131,6 +2135,7 @@ const tr: Dict = {
   'widget.open': 'Uygulamayı aç',
   'widget.5h': '5 sa',
   'widget.week': 'Hafta',
+  'widget.fable': 'Fable',
   'panel.empty.taskbar': 'Panel boş. Uygulamadaki Görev çubuğu sayfasından kutucuk ekleyin.',
   'settings.cacheTimer.taskbar': 'Görev çubuğunda',
   'nav.taskbar': 'Görev çubuğu',
@@ -2536,6 +2541,8 @@ const en: Dict = {
   'limits.window.one_day': 'Daily limit',
   'limits.window.seven_day_opus': 'Weekly Opus limit',
   'limits.window.seven_day_sonnet': 'Weekly Sonnet limit',
+  'limits.window.seven_day_fable': 'Fable weekly limit',
+  'limits.note.seven_day_fable': 'Only requests made with Fable count. When it is full, Claude Code asks you to switch to another model.',
   'limits.used': '{pct}% used',
   'limits.resetsIn': 'Resets in {t}',
   'limits.resetsAt': 'Resets {t}',
@@ -3367,6 +3374,7 @@ const en: Dict = {
   'panel.window.five_hour': "5 h",
   'panel.window.one_day': 'Day',
   'panel.window.seven_day': "Week",
+  'panel.window.seven_day_fable': "Week",
   'panel.window.thirty_day': '30 days',
   'panel.forecast': "Forecast",
   'panel.forecast.fills': "Full in {t} at this pace",
@@ -4047,6 +4055,7 @@ const en: Dict = {
   'ws.item.cost': 'Secondary value (cost/tokens)',
   'ws.item.limit_five_hour': '5-hour limit',
   'ws.item.limit_seven_day': 'Weekly limit',
+  'ws.item.limit_seven_day_fable': 'Fable weekly limit',
   'ws.item.opencode': 'OpenCode usage',
   'ws.item.tools': 'Per-tool split',
   'ws.item.week_tokens': 'Last 7 days tokens',
@@ -4290,6 +4299,7 @@ const en: Dict = {
   'widget.open': 'Open app',
   'widget.5h': '5 h',
   'widget.week': 'Week',
+  'widget.fable': 'Fable',
   'panel.empty.taskbar': "The panel is empty. Add tiles on the app's Taskbar page.",
   'settings.cacheTimer.taskbar': 'On the taskbar',
   'nav.taskbar': 'Taskbar',
@@ -4562,10 +4572,13 @@ export function windowLabel(w: string): string {
   return has(`limits.window.${w}`) ? t(`limits.window.${w}`) : w
 }
 
-/** A limit and its window as one name: "Claude haftalık limit", "Codex (İş) 5-hour limit". */
+const MODELS = ['Fable', 'Opus', 'Sonnet']
+
+/** A limit and its window as one name: "Claude haftalık limit", "Codex (İş) 5-hour limit". A model's name keeps its capital: "Claude Fable haftalık limiti". */
 export function limitWindow(name: string, w: string): string {
   const label = windowLabel(w)
-  return `${name} ${label.charAt(0).toLocaleLowerCase(i18n.lang) + label.slice(1)}`
+  const model = MODELS.some((m) => label.startsWith(`${m} `))
+  return `${name} ${model ? label : label.charAt(0).toLocaleLowerCase(i18n.lang) + label.slice(1)}`
 }
 
 /** Why a hook could not be added or taken out: a code the app sends ("codex_hooks_unparseable:<why>") in words, any other error as it came. */
