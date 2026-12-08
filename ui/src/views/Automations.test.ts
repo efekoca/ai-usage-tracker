@@ -42,6 +42,7 @@ beforeEach(() => {
     folder: '/u/notes',
     codex_found: true,
     claude_found: true,
+    antigravity_found: false,
     codex_here: true,
     codex_installed: false,
     codex_hooks_file: '/u/.codex/hooks.json',

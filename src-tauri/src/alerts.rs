@@ -487,14 +487,15 @@ pub(crate) fn test(app: &AppHandle, s: &Settings) -> Sent {
 const REFRESH: &str = "refresh";
 const CODEX: &str = "codex";
 const CLAUDE: &str = "claude";
+const ANTIGRAVITY: &str = "antigravity";
 const NOTE: &str = "note";
 
-/// A notification's buttons: Refresh on a cache's; Continue in Codex or in Claude and Open the note
-/// on a handoff note's. A click, or a button that cannot do its job, opens the app on the page the
-/// notification is about.
+/// A notification's buttons: Refresh on a cache's; Continue in Codex or in Claude, Continue in
+/// Antigravity and Open the note on a handoff note's. A click, or a button that cannot do its job,
+/// opens the app on the page the notification is about.
 fn act(app: &AppHandle, tag: &str, action: &str) {
     if let Some(id) = tag.strip_prefix("handoff-")
-        && [CODEX, CLAUDE, NOTE].contains(&action)
+        && [CODEX, CLAUDE, ANTIGRAVITY, NOTE].contains(&action)
     {
         // macOS calls this on the main thread, and starting a terminal takes a moment
         let (app, tag, id, action) = (app.clone(), tag.to_owned(), id.to_owned(), action.to_owned());
@@ -502,6 +503,7 @@ fn act(app: &AppHandle, tag: &str, action: &str) {
             let done = match action.as_str() {
                 CODEX => crate::handoff::continue_in_codex(&app, &id),
                 CLAUDE => crate::handoff::continue_in_claude(&app, &id),
+                ANTIGRAVITY => crate::handoff::continue_in_antigravity(&app, &id),
                 _ => crate::handoff::open_note(&app, &id),
             };
             if let Err(e) = done {
@@ -543,12 +545,60 @@ fn claude_label(tr: bool) -> &'static str {
     if tr { "Claude'da devam et" } else { "Continue in Claude" }
 }
 
+fn antigravity_label(tr: bool) -> &'static str {
+    if tr { "Antigravity'de devam et" } else { "Continue in Antigravity" }
+}
+
 fn note_label(tr: bool) -> &'static str {
     if tr { "Notu aç" } else { "Open the note" }
 }
 
+fn other_tool(agent: Agent) -> &'static str {
+    match agent {
+        Agent::Claude => CODEX,
+        Agent::Codex => CLAUDE,
+    }
+}
+
+/// The tools a handoff note can go on in from its notification, each only when found here.
+fn handoff_tools(agent: Agent, other_found: bool, agy_found: bool) -> Vec<&'static str> {
+    [(other_tool(agent), other_found), (ANTIGRAVITY, agy_found)].into_iter().filter_map(|(tool, found)| found.then_some(tool)).collect()
+}
+
+fn handoff_buttons(tr: bool, tools: &[&str]) -> Vec<(&'static str, &'static str)> {
+    let button = |tool: &str| match tool {
+        CODEX => (CODEX, codex_label(tr)),
+        CLAUDE => (CLAUDE, claude_label(tr)),
+        _ => (ANTIGRAVITY, antigravity_label(tr)),
+    };
+    tools.iter().map(|t| button(t)).chain([(NOTE, note_label(tr))]).collect()
+}
+
+/// Names the tools offered. With none found it still names the other tool, where the note can be
+/// pasted by hand. Only a Claude Code conversation `resumes` by itself after the reset.
+fn handoff_text(tr: bool, name: &str, at: &str, resumes: bool, agent: Agent, tools: &[&str]) -> String {
+    let other = [other_tool(agent)];
+    let tools = if tools.is_empty() { &other[..] } else { tools };
+    // in Turkish with its ending
+    let named = |tool: &str| match (tool, tr) {
+        (CODEX, false) => "Codex",
+        (CODEX, true) => "Codex'te",
+        (CLAUDE, false) => "Claude",
+        (CLAUDE, true) => "Claude'da",
+        (_, false) => "Antigravity",
+        (_, true) => "Antigravity'de",
+    };
+    let place = tools.iter().map(|t| named(t)).collect::<Vec<_>>().join(if tr { " ya da " } else { " or " });
+    match (tr, resumes) {
+        (true, true) => format!("{name}: limit {at} sularında sıfırlanınca konuşma kendiliğinden devam eder. Beklemek istemezseniz işi notla {place} sürdürebilirsiniz."),
+        (true, false) => format!("{name}: limit {at} sularında sıfırlanıyor. İşi notla {place} sürdürebilirsiniz."),
+        (false, true) => format!("{name}: the conversation goes on by itself when the limit resets around {at}. You can also carry on in {place} now."),
+        (false, false) => format!("{name}: the limit resets around {at}. You can carry on in {place} with the note."),
+    }
+}
+
 /// A conversation that wrote its handoff note was stopped by the limit; the user can go on in the
-/// other tool with that very note. `id` is the conversation.
+/// other tool or in Antigravity with that very note. `id` is the conversation.
 pub(crate) fn handoff_ready(app: &AppHandle, s: &Settings, id: &str, project: &str, resets_ms: i64, agent: Agent) {
     if !s.onboarded || !s.notify.enabled || !s.notify.handoff {
         return;
@@ -556,35 +606,16 @@ pub(crate) fn handoff_ready(app: &AppHandle, s: &Settings, id: &str, project: &s
     let tr = crate::tray::turkish(s);
     // a weekly reset days away carries its day
     let at = crate::tray::format(s, &s.tray).clock(resets_ms / 1000).unwrap_or_default();
-    // the other tool's name, in Turkish with its ending
-    let (own, other, other_tr) = match agent {
-        Agent::Claude => ("Claude Code", "Codex", "Codex'te"),
-        Agent::Codex => ("Codex", "Claude", "Claude'da"),
+    let (own, other_found) = match agent {
+        Agent::Claude => ("Claude Code", crate::capture::codex_binary(s).is_some()),
+        Agent::Codex => ("Codex", crate::capture::claude_binary(s).is_some()),
     };
     let name = if project.is_empty() { own } else { project };
     let title = if tr { "Devir notu hazır" } else { "Handoff note ready" };
-    // only a Claude Code conversation is continued by itself after the reset
-    let body = match (tr, s.limit_resume && agent == Agent::Claude) {
-        (true, true) => format!("{name}: limit {at} sularında sıfırlanınca konuşma kendiliğinden devam eder. Beklemeden {other_tr} de sürdürebilirsiniz."),
-        (true, false) => format!("{name}: limit {at} sularında sıfırlanıyor. İşi notla {other_tr} sürdürebilirsiniz."),
-        (false, true) => format!("{name}: the conversation goes on by itself when the limit resets around {at}. You can also carry on in {other} now."),
-        (false, false) => format!("{name}: the limit resets around {at}. You can carry on in {other} with the note."),
-    };
-    let go = match agent {
-        Agent::Claude => crate::capture::codex_binary(s).is_some().then_some((CODEX, codex_label(tr))),
-        Agent::Codex => crate::capture::claude_binary(s).is_some().then_some((CLAUDE, claude_label(tr))),
-    };
-    let note = (NOTE, note_label(tr));
-    let both;
-    let buttons: &[(&str, &str)] = match go {
-        Some(go) => {
-            both = [go, note];
-            &both
-        }
-        None => &[note],
-    };
+    let tools = handoff_tools(agent, other_found, crate::capture::agy_binary(s).is_some());
+    let body = handoff_text(tr, name, &at, s.limit_resume && agent == Agent::Claude, agent, &tools);
     log::info!("handoff notification");
-    send_with(app, &format!("handoff-{id}"), title, &body, buttons, |_| {});
+    send_with(app, &format!("handoff-{id}"), title, &body, &handoff_buttons(tr, &tools), |_| {});
 }
 
 /// A conversation the limit stopped went on by itself after the limit started again.
@@ -787,8 +818,9 @@ pub(crate) fn init(app: &AppHandle) {
     std::mem::forget(delegate);
     let tr = crate::tray::turkish(&app.state::<crate::state::AppState>().settings.read().unwrap());
     let own = |set: &[(&str, &str)]| set.iter().map(|(id, label)| ((*id).to_owned(), (*label).to_owned())).collect::<Vec<_>>();
-    for set in [own(&[(REFRESH, refresh_label(tr))]), own(&[(CODEX, codex_label(tr)), (NOTE, note_label(tr))]), own(&[(CLAUDE, claude_label(tr)), (NOTE, note_label(tr))]), own(&[(NOTE, note_label(tr))])] {
-        register_category(set);
+    register_category(own(&[(REFRESH, refresh_label(tr))]));
+    for tools in [&[CODEX, ANTIGRAVITY][..], &[CLAUDE, ANTIGRAVITY], &[CODEX], &[CLAUDE], &[ANTIGRAVITY], &[]] {
+        register_category(own(&handoff_buttons(tr, tools)));
     }
 }
 
@@ -1117,6 +1149,33 @@ mod tests {
                 Alert::Reset { .. } => "reset",
             })
             .collect()
+    }
+
+    #[test]
+    fn a_handoff_note_offers_the_other_tool_and_antigravity_when_each_is_found() {
+        assert_eq!(handoff_tools(Agent::Claude, true, true), [CODEX, ANTIGRAVITY]);
+        assert_eq!(handoff_tools(Agent::Codex, false, true), [ANTIGRAVITY]);
+        assert_eq!(handoff_tools(Agent::Codex, true, false), [CLAUDE]);
+        assert!(handoff_tools(Agent::Claude, false, false).is_empty());
+        let ids = |tools: &[&str]| handoff_buttons(false, tools).iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        assert_eq!(ids(&[CODEX, ANTIGRAVITY]), [CODEX, ANTIGRAVITY, NOTE]);
+        assert_eq!(ids(&[]), [NOTE]);
+        assert_eq!(handoff_buttons(true, &[CLAUDE, ANTIGRAVITY])[1], (ANTIGRAVITY, "Antigravity'de devam et"));
+
+        assert_eq!(
+            handoff_text(true, "Quick", "14:30", false, Agent::Claude, &[CODEX, ANTIGRAVITY]),
+            "Quick: limit 14:30 sularında sıfırlanıyor. İşi notla Codex'te ya da Antigravity'de sürdürebilirsiniz."
+        );
+        assert_eq!(
+            handoff_text(true, "Quick", "14:30", true, Agent::Claude, &[ANTIGRAVITY]),
+            "Quick: limit 14:30 sularında sıfırlanınca konuşma kendiliğinden devam eder. Beklemek istemezseniz işi notla Antigravity'de sürdürebilirsiniz."
+        );
+        assert_eq!(
+            handoff_text(false, "Quick", "14:30", true, Agent::Claude, &[CODEX, ANTIGRAVITY]),
+            "Quick: the conversation goes on by itself when the limit resets around 14:30. You can also carry on in Codex or Antigravity now."
+        );
+        // with neither found the note can still be pasted into the other tool
+        assert_eq!(handoff_text(false, "Codex", "14:30", false, Agent::Codex, &[]), "Codex: the limit resets around 14:30. You can carry on in Claude with the note.");
     }
 
     #[test]

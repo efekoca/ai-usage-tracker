@@ -122,6 +122,43 @@
     a === 'codex'
       ? { label: t('limits.handoff.claude'), found: !!info?.claude_found, missing: 'claude_not_found', to: 'claude' as const }
       : { label: t('limits.handoff.codex'), found: !!info?.codex_found, missing: 'codex_not_found', to: 'codex' as const }
+  const brandOf = (to: 'claude' | 'codex' | 'antigravity') => (to === 'codex' ? 'openai' : to === 'claude' ? 'anthropic' : 'google')
+  const inAntigravity = (id: string) => api.continueHandoff(id, 'antigravity')
+
+  // with `agy` on this computer every note can also go on in Antigravity, from a menu beside the button
+  const agy = $derived(!!info?.antigravity_found)
+  let menu = $state<string | null>(null)
+  // the menu takes the focus when it opens and gives it back to its arrow when it closes
+  const triggers: Record<string, HTMLButtonElement | null> = {}
+  $effect(() => {
+    if (!menu) return
+    const away = (e: PointerEvent) => {
+      if (!(e.target as Element | null)?.closest?.('.chev, .menu')) menu = null
+    }
+    window.addEventListener('pointerdown', away)
+    return () => window.removeEventListener('pointerdown', away)
+  })
+  function focusFirst(node: HTMLElement) {
+    node.querySelector<HTMLElement>('[role=menuitem]:not([aria-disabled=true])')?.focus()
+  }
+  function menuKeys(e: KeyboardEvent, id: string) {
+    const items = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('[role=menuitem]')]
+    const i = items.indexOf(document.activeElement as HTMLElement)
+    if (e.key === 'Escape') {
+      menu = null
+      triggers[id]?.focus()
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus()
+    } else if (e.key === 'Tab') {
+      menu = null
+    }
+  }
+  function pick(id: string, job: (id: string) => Promise<void>) {
+    menu = null
+    triggers[id]?.focus()
+    run(id, job)
+  }
 </script>
 
 {#snippet icon()}
@@ -214,14 +251,46 @@
             <div class="who">
               <b class="name">{project(n)}</b>
               <span class="meta"><span>{toolName(n.agent)}</span> <span>{t('limits.handoff.written', { when: clock(n.written_ms) })}</span></span>
-              {#if !next.found}<span class="meta" id="handoff-why-{n.id}">{t(`limits.handoff.failed.${next.missing}`)}</span>{/if}
+              {#if !next.found && !agy}<span class="meta" id="handoff-why-{n.id}">{t(`limits.handoff.failed.${next.missing}`)}</span>{/if}
               {#if failed?.id === n.id}<span class="error small" role="alert">{failed.why}</span>{/if}
             </div>
             <div class="buttons">
               <button type="button" class="txt" aria-label="{t('limits.handoff.open')}: {project(n)}" onclick={() => run(n.id, api.openHandoffNote)}>{t('limits.handoff.open')}</button>
-              <button type="button" class="btn small go" disabled={!next.found} aria-describedby={next.found ? undefined : `handoff-why-${n.id}`} aria-label="{next.label}: {project(n)}" onclick={() => run(n.id, api.continueHandoff)}
-                ><BrandIcon provider={next.to === 'codex' ? 'openai' : 'anthropic'} size={13} color={markTint(next.to === 'codex' ? 'openai' : 'anthropic')} />{next.label}</button
-              >
+              {#if agy}
+                <!-- the other tool stays one click away; when it is missing the button goes on in Antigravity -->
+                {@const main = next.found ? next : { label: t('limits.handoff.antigravity'), to: 'antigravity' as const }}
+                <span class="split">
+                  <button type="button" class="btn small go" aria-label="{main.label}: {project(n)}" onclick={() => run(n.id, main.to === 'antigravity' ? inAntigravity : api.continueHandoff)}
+                    ><BrandIcon provider={brandOf(main.to)} size={13} color={markTint(brandOf(main.to))} />{main.label}</button
+                  >
+                  <button
+                    type="button"
+                    class="btn small chev"
+                    bind:this={() => triggers[n.id], (el) => (triggers[n.id] = el)}
+                    aria-haspopup="menu"
+                    aria-expanded={menu === n.id}
+                    aria-label="{t('limits.handoff.more')}: {project(n)}"
+                    onclick={() => (menu = menu === n.id ? null : n.id)}
+                    ><svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6" /></svg></button
+                  >
+                  {#if menu === n.id}
+                    <div class="menu" role="menu" tabindex="-1" aria-label={t('limits.handoff.menu')} use:focusFirst onkeydown={(e) => menuKeys(e, n.id)}>
+                      <button type="button" role="menuitem" aria-disabled={!next.found} onclick={() => next.found && pick(n.id, api.continueHandoff)}>
+                        <span class="ico"><BrandIcon provider={brandOf(next.to)} size={14} color={markTint(brandOf(next.to))} /></span>
+                        <span class="label">{next.label}{#if !next.found}<small>{t(`limits.handoff.failed.${next.missing}`)}</small>{/if}</span>
+                      </button>
+                      <button type="button" role="menuitem" onclick={() => pick(n.id, inAntigravity)}>
+                        <span class="ico"><BrandIcon provider="google" size={14} color={markTint('google')} /></span>
+                        <span class="label">{t('limits.handoff.antigravity')}<small>{t('limits.handoff.antigravity.trust')}</small></span>
+                      </button>
+                    </div>
+                  {/if}
+                </span>
+              {:else}
+                <button type="button" class="btn small go" disabled={!next.found} aria-describedby={next.found ? undefined : `handoff-why-${n.id}`} aria-label="{next.label}: {project(n)}" onclick={() => run(n.id, api.continueHandoff)}
+                  ><BrandIcon provider={brandOf(next.to)} size={13} color={markTint(brandOf(next.to))} />{next.label}</button
+                >
+              {/if}
             </div>
           </div>
         {:else}
@@ -321,6 +390,107 @@
   .go {
     min-width: 168px;
     justify-content: center;
+  }
+  /* the button and its arrow read as one; Antigravity's name is the longest the button holds */
+  .split {
+    position: relative;
+    display: inline-flex;
+  }
+  .split .go,
+  .split .go:focus-visible {
+    min-width: 192px;
+    border-radius: 8px 0 0 8px;
+  }
+  .chev,
+  .chev:focus-visible {
+    width: 30px;
+    padding: 0;
+    justify-content: center;
+    border-left: 0;
+    border-radius: 0 8px 8px 0;
+  }
+  .chev[aria-expanded='true'] {
+    background: var(--surface-2);
+  }
+  .menu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    z-index: 5;
+    display: grid;
+    gap: 2px;
+    width: max-content;
+    min-width: 220px;
+    max-width: 300px;
+    padding: 5px;
+    border-radius: 11px;
+    background: var(--surface);
+    border: 0.5px solid var(--hairline-strong);
+    box-shadow: var(--shadow-pop);
+    animation: drop 120ms var(--ease);
+  }
+  @keyframes drop {
+    from {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+  .menu button {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    width: 100%;
+    min-height: 34px;
+    padding: 7px 10px 7px 8px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+  }
+  .menu button:hover,
+  .menu button:focus-visible {
+    background: var(--surface-hover);
+    outline: none;
+  }
+  /* the keyboard's place in the menu shows as a ring too, not only a faint tint */
+  .menu button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .menu button[aria-disabled='true'] {
+    color: var(--ink-3);
+    cursor: default;
+  }
+  .menu button[aria-disabled='true']:hover {
+    background: transparent;
+  }
+  .ico {
+    flex: none;
+    display: inline-flex;
+    padding-top: 2px;
+    color: var(--ink-3);
+  }
+  .ico:empty {
+    display: none;
+  }
+  .label {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .label small {
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--ink-3);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .menu {
+      animation: none;
+    }
   }
   .empty-line {
     display: flex;

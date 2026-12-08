@@ -1246,6 +1246,7 @@ export function installMock() {
             folder: win ? 'C:\\Users\\you\\AppData\\Local\\AIUsageTracker\\handoff\\notes' : mac ? '/Users/you/Library/Application Support/AIUsageTracker/handoff/notes' : '/home/you/.local/share/AIUsageTracker/handoff/notes',
             codex_found: !codexMissing,
             claude_found: true,
+            antigravity_found: !agyMissing,
             codex_here: !codexMissing,
             codex_installed: settings.codex_handoff,
             codex_hooks_file: win ? 'C:\\Users\\you\\.codex\\hooks.json' : mac ? '/Users/you/.codex/hooks.json' : '/home/you/.codex/hooks.json',
@@ -1258,6 +1259,11 @@ export function installMock() {
         case 'open_handoff_note':
           return null
         case 'continue_handoff':
+          if (scenario.get('handoff') === 'fail') throw 'terminal_failed'
+          if (a.to === 'antigravity') {
+            if (agyMissing) throw 'antigravity_not_found'
+            return null
+          }
           if (codexMissing && a.id !== '0199c4d2-7e8f-7a1b-9c2d-3e4f5a6b7c8d') throw 'codex_not_found'
           return null
         case 'cache_project_choices':
