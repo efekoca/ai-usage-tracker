@@ -426,6 +426,8 @@ export interface HandoffInfo {
   folder: string
   codex_found: boolean
   claude_found: boolean
+  /** Antigravity's `agy` is on this computer, so a note can go on there too. */
+  antigravity_found: boolean
   /** Codex's folder or program is on this computer. */
   codex_here: boolean
   /** Our hook is in Codex's `hooks.json`. */
@@ -1372,7 +1374,8 @@ export const api = {
   setLimitHandoff: (on: boolean) => invoke<HandoffInfo>('set_limit_handoff', { on }),
   openHandoffNote: (id: string) => invoke<void>('open_handoff_note', { id }),
   setCodexHandoff: (on: boolean) => invoke<HandoffInfo>('set_codex_handoff', { on }),
-  continueHandoff: (id: string) => invoke<void>('continue_handoff', { id }),
+  /** In the other tool than the one that wrote the note, or in Antigravity. */
+  continueHandoff: (id: string, to?: 'antigravity') => invoke<void>('continue_handoff', to ? { id, to } : { id }),
   windowOpenerInfo: () => invoke<OpenerInfo>('window_opener_info'),
   openWindowNow: () => invoke<OpenerInfo>('open_window_now'),
   /** A page asked for while this window was still loading; with `shown`, says that page was shown. */

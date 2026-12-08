@@ -1,8 +1,8 @@
 //! The handoff note, as the app runs it: the hook in Claude Code's settings with its write rule and
 //! the hook in Codex's `hooks.json`, the app's own limit readings for conversations whose own the
 //! hook cannot read, the notes Codex left in the temp folder moved over, a notification once the
-//! limit stops a conversation that wrote its note, and the other tool started on the note in a
-//! terminal. The app never reads a note; it opens it or passes its path on.
+//! limit stops a conversation that wrote its note, and the other tool or Antigravity started on the
+//! note in a terminal. The app never reads a note; it opens it or passes its path on.
 
 use crate::settings::Settings;
 use crate::state::AppState;
@@ -270,6 +270,8 @@ pub struct HandoffInfo {
     folder: String,
     codex_found: bool,
     claude_found: bool,
+    /// Antigravity's `agy` is on this computer, so a note can go on there too.
+    antigravity_found: bool,
     /// Codex's folder or program is on this computer.
     codex_here: bool,
     codex_installed: bool,
@@ -297,6 +299,7 @@ fn info(state: &AppState) -> HandoffInfo {
         folder: ho::note_path(&dir(state), "x").parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
         codex_found: crate::capture::codex_binary(&s).is_some(),
         claude_found: crate::capture::claude_binary(&s).is_some(),
+        antigravity_found: crate::capture::agy_binary(&s).is_some(),
         codex_here: codex_here(&s),
         codex_installed: codex.as_ref().is_some_and(ch::in_place),
         codex_hooks_file: codex_home(&s).map(|h| ch::hooks_file(&h).to_string_lossy().into_owned()).unwrap_or_default(),
@@ -396,6 +399,21 @@ pub fn continue_in_claude(app: &AppHandle, id: &str) -> Result<(), String> {
     start(app, "claude", &claude, &note, &[ho::continue_prompt(&path), "--add-dir".into(), folder])
 }
 
+/// Starts Antigravity's `agy` on the note in the project's folder, with the notes folder added to
+/// the folders it may read. The first run in a folder asks once whether to trust it.
+pub fn continue_in_antigravity(app: &AppHandle, id: &str) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let s = state.settings.read().unwrap().clone();
+    let (note_dir, note) = note_of(&state, id)?;
+    let agy = crate::capture::agy_binary(&s).ok_or("antigravity_not_found")?;
+    start(app, "antigravity", &agy, &note, &antigravity_args(&ho::note_path(&note_dir, id)))
+}
+
+fn antigravity_args(note: &Path) -> Vec<String> {
+    let folder = note.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    vec!["--add-dir".into(), folder, "-i".into(), ho::continue_prompt(note)]
+}
+
 /// The other tool than the one that wrote the note.
 pub fn continue_in_other(app: &AppHandle, id: &str) -> Result<(), String> {
     let state = app.state::<AppState>();
@@ -428,11 +446,16 @@ fn start(app: &AppHandle, tool: &str, bin: &Path, note: &ho::Note, args: &[Strin
 }
 
 #[tauri::command]
-pub async fn continue_handoff(window: WebviewWindow, app: AppHandle, id: String) -> Result<(), String> {
+pub async fn continue_handoff(window: WebviewWindow, app: AppHandle, id: String, to: Option<String>) -> Result<(), String> {
     if window.label() != crate::windows::MAIN {
         return Err("not_allowed".into());
     }
-    tauri::async_runtime::spawn_blocking(move || continue_in_other(&app, &id)).await.map_err(|e| e.to_string())?
+    let antigravity = match to.as_deref() {
+        None => false,
+        Some("antigravity") => true,
+        Some(_) => return Err("not_allowed".into()),
+    };
+    tauri::async_runtime::spawn_blocking(move || if antigravity { continue_in_antigravity(&app, &id) } else { continue_in_other(&app, &id) }).await.map_err(|e| e.to_string())?
 }
 
 /// "Delete all data" takes the notes and the records with it, and what Codex left in the temp folder.
@@ -516,6 +539,15 @@ mod tests {
         let q = super::sh_quote("it's $HOME `x`");
         let out = std::process::Command::new("sh").args(["-c", &format!("printf %s {q}")]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "it's $HOME `x`");
+    }
+
+    #[test]
+    fn antigravity_reads_the_note_from_its_folder_and_starts_on_it() {
+        let note = std::path::Path::new("/notes/handoff/abc.md");
+        let args = super::antigravity_args(note);
+        assert_eq!(args[..3], ["--add-dir", "/notes/handoff", "-i"]);
+        assert_eq!(args[3], tracker_core::capture::handoff::continue_prompt(note));
+        assert!(args[3].contains("/notes/handoff/abc.md"));
     }
 
     #[test]

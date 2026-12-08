@@ -1114,7 +1114,7 @@ pub(crate) fn codex_binary(s: &Settings) -> Option<PathBuf> {
     codex_limits::find_codex(&Env::from_system(), configured.as_deref())
 }
 
-fn agy_binary(s: &Settings) -> Option<PathBuf> {
+pub(crate) fn agy_binary(s: &Settings) -> Option<PathBuf> {
     let configured = (!s.capture.antigravity_path.trim().is_empty()).then(|| PathBuf::from(s.capture.antigravity_path.trim()));
     antigravity_limits::find_agy(&Env::from_system(), configured.as_deref())
 }
