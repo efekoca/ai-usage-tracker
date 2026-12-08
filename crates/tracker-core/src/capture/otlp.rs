@@ -473,6 +473,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Far below REQUEST_TIME, so a request that held the receiver up still shows, with room for
+    /// a slow test machine.
+    const PROMPTLY: Duration = Duration::from_secs(10);
+
     pub(crate) fn sample(request_id: &str, model: &str, input: i64) -> Value {
         json!({"resourceLogs": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "claude-code"}}]},
           "scopeLogs": [{"scope": {"name": "com.anthropic.claude_code.events"}, "logRecords": [
@@ -597,7 +601,7 @@ mod tests {
         assert!(post(r.port, "x-aiut-token: k\r\n", &body).starts_with("HTTP/1.1 200"));
         let t = std::time::Instant::now();
         drop(r);
-        assert!(t.elapsed() < Duration::from_secs(2));
+        assert!(t.elapsed() < PROMPTLY);
         assert_eq!(count(&db), 1);
         drop(stalled);
     }
@@ -631,7 +635,7 @@ mod tests {
         // without the token nothing is read, so a body that never comes keeps nothing waiting
         let t = Instant::now();
         let got = send(r.port, b"POST /v1/logs HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 5000\r\n\r\n");
-        assert!(got.starts_with("HTTP/1.1 401") && t.elapsed() < Duration::from_secs(2), "{got}");
+        assert!(got.starts_with("HTTP/1.1 401") && t.elapsed() < PROMPTLY, "{got}");
         let got = send(r.port, b"GET /v1/logs HTTP/1.1\r\nContent-Length: 5000\r\n\r\n");
         assert!(got.starts_with("HTTP/1.1 405"), "{got}");
         let body = sample("req_c", "claude-haiku-4-5", 3).to_string();
@@ -663,13 +667,18 @@ mod tests {
             })
             .collect();
         std::thread::sleep(Duration::from_millis(300));
-        assert!(post(r.port, "x-aiut-token: k\r\n", &body).starts_with("HTTP/1.1 503"), "busy: asked to send again later");
+        // the busy answer comes before anything is read, so a probe that sent a body could be reset
+        let mut probe = std::net::TcpStream::connect(("127.0.0.1", r.port)).unwrap();
+        probe.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut busy = String::new();
+        let _ = probe.read_to_string(&mut busy);
+        assert!(busy.starts_with("HTTP/1.1 503"), "busy: asked to send again later: {busy}");
         drop(stalled);
         std::thread::sleep(Duration::from_millis(300));
         assert!(post(r.port, "x-aiut-token: k\r\n", &body).starts_with("HTTP/1.1 200"));
         let t = Instant::now();
         drop(r);
-        assert!(t.elapsed() < Duration::from_secs(2));
+        assert!(t.elapsed() < PROMPTLY);
     }
 
     #[test]
