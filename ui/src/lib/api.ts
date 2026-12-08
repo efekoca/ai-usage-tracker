@@ -1206,6 +1206,26 @@ export type Tip =
   | { kind: 'residency'; requests: number; extra_usd: number; cost_share_pct: number }
   | { kind: 'large_contexts'; requests: number; requests_pct: number; cost_usd: number; cost_share_pct: number; threshold: number }
   | { kind: 'tool_errors'; tool: Tool; name: string; calls: number; known?: number; failed: number; rate_pct: number }
+  | {
+      kind: 'smaller_model'
+      conversations: number
+      of: number
+      turns: number
+      cost_usd: number
+      alt_usd: number
+      extra_usd: number
+      cost_share_pct: number
+      pairs: ModelPair[]
+      max_requests: number
+      max_calls: number
+    }
+export interface ModelPair {
+  model: string
+  alt: string
+  conversations: number
+  cost_usd: number
+  alt_usd: number
+}
 export interface Tips {
   tips: Tip[]
   requests: number

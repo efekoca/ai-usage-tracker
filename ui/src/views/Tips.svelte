@@ -320,6 +320,35 @@
 
                   <p class="prose muted">{item.body}</p>
 
+                  {#if item.pairs?.length}
+                    <div class="pairs-scroll">
+                      <table class="pairs">
+                        <thead>
+                          <tr>
+                            <th scope="col">{t('tips.pair.model')}</th>
+                            <th scope="col">{t('tips.pair.alt')}</th>
+                            <th scope="col" class="num">{t('tips.pair.conversations')}</th>
+                            <th scope="col" class="num">{t('tips.pair.now')}</th>
+                            <th scope="col" class="num">{t('tips.pair.altCost')}</th>
+                            <th scope="col" class="num">{t('tips.pair.diff')}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {#each item.pairs as p (p.model + p.alt)}
+                            <tr>
+                              <th scope="row">{p.model}</th>
+                              <td>{p.alt}</td>
+                              <td class="num">{p.conversations}</td>
+                              <td class="num">{p.now}</td>
+                              <td class="num">{p.altCost}</td>
+                              <td class="num diff">{p.diff}</td>
+                            </tr>
+                          {/each}
+                        </tbody>
+                      </table>
+                    </div>
+                  {/if}
+
                   <div class="action-panel">
                     <span class="action-icon" aria-hidden="true"><Icon name="tips" size={15} /></span>
                     <div class="action-content">
@@ -879,6 +908,44 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .pairs-scroll {
+    overflow-x: auto;
+  }
+  .pairs {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  .pairs th,
+  .pairs td {
+    padding: 8px 0 8px 16px;
+    text-align: left;
+    white-space: nowrap;
+  }
+  .pairs :is(th, td):first-child {
+    padding-left: 0;
+  }
+  .pairs thead th {
+    padding-top: 0;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-3);
+  }
+  .pairs tbody th {
+    font-weight: 500;
+    color: var(--ink);
+  }
+  .pairs tbody :is(th, td) {
+    border-top: 0.5px solid var(--hairline);
+  }
+  .pairs .num {
+    text-align: right;
+  }
+  .pairs .diff {
+    font-weight: 600;
+    color: var(--ink);
   }
 
   /* Single deliberate focal surface inside the expanded finding */

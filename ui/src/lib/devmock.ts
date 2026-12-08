@@ -632,6 +632,27 @@ function mockTips(p?: Period, f?: Filter) {
       threshold: 100_000,
     })
   }
+  if (hasTool('claude_code') && days >= 7) {
+    const fable = { cost: round2(28.69 * scale), alt: round2(21.59 * scale) }
+    const opus = { cost: round2(221.92 * scale * 0.08), alt: round2(110.96 * scale * 0.08) }
+    const extra = round2(fable.cost - fable.alt + opus.cost - opus.alt)
+    tips.push({
+      kind: 'smaller_model',
+      conversations: Math.max(3, Math.round(9 * scale)),
+      of: Math.max(8, Math.round(37 * scale)),
+      turns: Math.max(4, Math.round(14 * scale)),
+      cost_usd: round2(fable.cost + opus.cost),
+      alt_usd: round2(fable.alt + opus.alt),
+      extra_usd: extra,
+      cost_share_pct: costUsd > 0 ? round2((extra / costUsd) * 100) : 0,
+      pairs: [
+        { model: 'claude-opus-5-5', alt: 'claude-sonnet-5-5', conversations: Math.max(2, Math.round(6 * scale)), cost_usd: opus.cost, alt_usd: opus.alt },
+        { model: 'claude-fable-5-2', alt: 'claude-opus-5-5', conversations: Math.max(1, Math.round(3 * scale)), cost_usd: fable.cost, alt_usd: fable.alt },
+      ].sort((a, b) => b.cost_usd - b.alt_usd - (a.cost_usd - a.alt_usd)),
+      max_requests: 5,
+      max_calls: 4,
+    })
+  }
   if (hasTool('codex') && days >= 3) {
     const calls = Math.max(20, Math.round(310 * scale))
     const failed = Math.max(5, Math.round(84 * scale))
@@ -645,6 +666,8 @@ function mockTips(p?: Period, f?: Filter) {
     })
   }
 
+  // the core lists the findings with an amount first, the largest first
+  tips.sort((a, b) => ('extra_usd' in b ? b.extra_usd : -1) - ('extra_usd' in a ? a.extra_usd : -1))
   const avoidable = tips.reduce((sum, x) => sum + ('extra_usd' in x ? x.extra_usd : 0), 0)
   return { tips, requests, cost_usd: costUsd, tool_calls: toolCalls, avoidable_usd: round2(avoidable) }
 }

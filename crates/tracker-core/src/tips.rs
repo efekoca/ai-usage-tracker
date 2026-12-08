@@ -19,6 +19,12 @@ pub const LARGE_CONTEXT: u64 = 100_000;
 /// Tool error rates are judged on at least this many calls with a known outcome.
 pub const TOOL_MIN_CALLS: u64 = 20;
 pub const TOOL_ERROR_RATE: f64 = 0.25;
+/// A turn is short when the model finished it in at most this many requests and
+/// [`SHORT_TURN_CALLS`] tool calls, with no subagent.
+pub const SHORT_TURN_REQUESTS: u64 = 5;
+pub const SHORT_TURN_CALLS: u64 = 4;
+/// A smaller model is suggested from this many conversations of short turns on.
+pub const SHORT_MIN_CONVERSATIONS: u64 = 3;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -34,6 +40,32 @@ pub enum Tip {
     LargeContexts { requests: u64, requests_pct: f64, cost_usd: f64, cost_share_pct: f64, threshold: u64 },
     /// `rate_pct` = `failed` ÷ `known`, not ÷ `calls`.
     ToolErrors { tool: Tool, name: String, calls: u64, known: u64, failed: u64, rate_pct: f64 },
+    /// Claude Code conversations that began in the period on a model with a smaller one below it
+    /// (see [`lower_model`]) and had only short turns (see [`SHORT_TURN_REQUESTS`]); `extra_usd` =
+    /// their cost above the same tokens on the smaller model. `of` = the conversations that began
+    /// in the period on such a model.
+    SmallerModel {
+        conversations: u64,
+        of: u64,
+        turns: u64,
+        cost_usd: f64,
+        alt_usd: f64,
+        extra_usd: f64,
+        cost_share_pct: f64,
+        /// Largest difference first.
+        pairs: Vec<ModelPair>,
+        max_requests: u64,
+        max_calls: u64,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ModelPair {
+    pub model: String,
+    pub alt: String,
+    pub conversations: u64,
+    pub cost_usd: f64,
+    pub alt_usd: f64,
 }
 
 impl Tip {
@@ -42,7 +74,8 @@ impl Tip {
             Tip::CacheRebuild { extra_usd, .. }
             | Tip::LongContext { extra_usd, .. }
             | Tip::FastMode { extra_usd, .. }
-            | Tip::Residency { extra_usd, .. } => *extra_usd,
+            | Tip::Residency { extra_usd, .. }
+            | Tip::SmallerModel { extra_usd, .. } => *extra_usd,
             Tip::LargeContexts { .. } | Tip::ToolErrors { .. } => -1.0,
         }
     }
@@ -163,23 +196,29 @@ pub fn rewrite_extra_usd(book: &PriceBook, cur: &EventRow, rewritten: u64) -> Op
 }
 
 /// The cost the shown findings add together. Each request is priced once without every surcharge
-/// a shown finding names (fast mode, data residency, the long-context tier, a rebuilt cache), so
-/// two that multiply on the same request count their overlap once. `events` sit in the list
+/// a shown finding names (fast mode, data residency, the long-context tier, a rebuilt cache, the
+/// larger model of a quick conversation), so two that multiply on the same request count their
+/// overlap once. `events` sit in the list
 /// `rebuilds` was found in from `offset` on.
-fn avoidable(book: &PriceBook, events: &[EventRow], shown: &[Tip], rebuilds: &Rebuilds, offset: usize) -> f64 {
+fn avoidable(book: &PriceBook, events: &[EventRow], shown: &[Tip], rebuilds: &Rebuilds, offset: usize, light: &HashSet<String>) -> f64 {
     let has = |f: fn(&Tip) -> bool| shown.iter().any(f);
-    let (rebuild, long, fast, geo) = (
+    let (rebuild, long, fast, geo, smaller) = (
         has(|t| matches!(t, Tip::CacheRebuild { .. })),
         has(|t| matches!(t, Tip::LongContext { .. })),
         has(|t| matches!(t, Tip::FastMode { .. })),
         has(|t| matches!(t, Tip::Residency { .. })),
+        has(|t| matches!(t, Tip::SmallerModel { .. })),
     );
     let mut sum = 0.0;
     for (at, e) in events.iter().enumerate() {
         let i = input_of(e);
         let Some(actual) = cost(book, &i) else { continue };
         let warm: Tokens;
+        let alt = if smaller && !e.advisor && e.turn.as_ref().is_some_and(|t| light.contains(t)) { lower_model(book, &e.model) } else { None };
         let mut base = CostInput { speed: if fast { None } else { i.speed }, inference_geo: if geo { None } else { i.inference_geo }, ..i };
+        if let Some(alt) = &alt {
+            base = CostInput { model: alt, ..base };
+        }
         if rebuild
             && e.accuracy != Accuracy::Captured
             && let Some(&rw) = rebuilds.rewritten.get(&(offset + at))
@@ -291,6 +330,29 @@ pub fn tips(store: &Store, book: &PriceBook, range: Range, filter: &Filter) -> R
         }
     }
 
+    // a quick question on the largest model costs what the same tokens would on a smaller one
+    let light = {
+        let l = light_conversations(store, book, range, filter)?;
+        if l.conversations >= SHORT_MIN_CONVERSATIONS && material(l.cost_usd - l.alt_usd, total) {
+            let extra = l.cost_usd - l.alt_usd;
+            out.push(Tip::SmallerModel {
+                conversations: l.conversations,
+                of: l.of,
+                turns: l.turns,
+                cost_usd: l.cost_usd,
+                alt_usd: l.alt_usd,
+                extra_usd: extra,
+                cost_share_pct: pct(extra, total),
+                pairs: l.pairs,
+                max_requests: SHORT_TURN_REQUESTS,
+                max_calls: SHORT_TURN_CALLS,
+            });
+            l.turn_ids
+        } else {
+            HashSet::new()
+        }
+    };
+
     // each tool error usually costs another request
     let mut tool_calls = 0u64;
     {
@@ -326,6 +388,121 @@ pub fn tips(store: &Store, book: &PriceBook, range: Range, filter: &Filter) -> R
 
     // money first (largest amount first), then the facts without an amount, in rule order
     out.sort_by(|a, b| b.weight().total_cmp(&a.weight()));
-    let avoidable_usd = avoidable(book, &events, &out, &rebuilds, offset);
+    let avoidable_usd = avoidable(book, &events, &out, &rebuilds, offset, &light);
     Ok(Tips { tips: out, requests: events.len() as u64, cost_usd: total, tool_calls, avoidable_usd })
+}
+
+const FAMILIES: [&str; 5] = ["fable", "mythos", "opus", "sonnet", "haiku"];
+
+/// The model family and version an Anthropic id names: `claude-opus-5-5` is ("opus", [5, 5]),
+/// `claude-3-7-sonnet` is ("sonnet", [3, 7]). A dated id is left out.
+fn family_of(id: &str) -> Option<(&'static str, Vec<u32>)> {
+    let parts: Vec<&str> = id.strip_prefix("claude-")?.split('-').collect();
+    let family = FAMILIES.into_iter().find(|f| parts.contains(f))?;
+    let version: Option<Vec<u32>> = parts.iter().filter(|p| **p != family).map(|p| p.parse().ok().filter(|n| *n < 100)).collect();
+    Some((family, version.filter(|v| !v.is_empty())?))
+}
+
+/// The newest model of the family below `model` on the price list (Fable and Mythos have Opus
+/// below them, Opus has Sonnet); `None` for the smaller families and models the list does not know.
+pub fn lower_model(book: &PriceBook, model: &str) -> Option<String> {
+    let p = book.lookup(model).filter(|p| p.provider == "anthropic")?;
+    let below = match family_of(&p.id)?.0 {
+        "fable" | "mythos" => "opus",
+        "opus" => "sonnet",
+        _ => return None,
+    };
+    book.file()
+        .models
+        .iter()
+        .filter(|m| m.provider == "anthropic")
+        .filter_map(|m| family_of(&m.id).filter(|(f, _)| *f == below).map(|(_, v)| (v, &m.id)))
+        .max()
+        .map(|(_, id)| id.clone())
+}
+
+#[derive(Debug, Default)]
+struct Light {
+    conversations: u64,
+    of: u64,
+    turns: u64,
+    cost_usd: f64,
+    alt_usd: f64,
+    pairs: Vec<ModelPair>,
+    turn_ids: HashSet<String>,
+}
+
+/// Claude Code conversations that began in the range on a model with a smaller one below it and
+/// whose every turn was short. Turns are judged whole, on every request and call of theirs,
+/// subagents' and advisors' too; the filter only picks which requests are priced. An advisor keeps
+/// its own model.
+fn light_conversations(store: &Store, book: &PriceBook, range: Range, filter: &Filter) -> Result<Light> {
+    let turns: Vec<_> = store.turns_between(range.from_ms, range.to_ms)?.into_iter().filter(|t| t.tool == Tool::ClaudeCode).collect();
+    let mut events: HashMap<String, Vec<EventRow>> = HashMap::new();
+    for (e, _) in store.turn_events(range.from_ms, range.to_ms)? {
+        if let Some(t) = e.turn.clone() {
+            events.entry(t).or_default().push(e);
+        }
+    }
+    let mut calls: HashMap<String, u64> = HashMap::new();
+    for c in store.turn_calls(range.from_ms, range.to_ms)? {
+        *calls.entry(c.turn).or_default() += 1;
+    }
+    let short = |id: &str| {
+        let es = events.get(id).map_or(&[][..], Vec::as_slice);
+        !es.is_empty() && es.len() as u64 <= SHORT_TURN_REQUESTS && calls.get(id).copied().unwrap_or(0) <= SHORT_TURN_CALLS && es.iter().all(|e| e.agent.is_none())
+    };
+    let mut conversations: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut started = HashSet::new();
+    for t in &turns {
+        let Some(s) = t.session_id.as_deref() else { continue };
+        conversations.entry(s).or_default().push(&t.id);
+        if t.ordinal == 1 {
+            started.insert(s);
+        }
+    }
+    let mut lower: HashMap<&str, Option<String>> = HashMap::new();
+    for e in events.values().flatten() {
+        lower.entry(&e.model).or_insert_with(|| lower_model(book, &e.model));
+    }
+    let mut out = Light::default();
+    let mut pairs: BTreeMap<(String, String), (HashSet<&str>, f64, f64)> = BTreeMap::new();
+    for (session, ids) in conversations.iter().filter(|(s, _)| started.contains(*s)) {
+        let priced: Vec<&EventRow> = ids.iter().flat_map(|id| events.get(*id).into_iter().flatten()).filter(|e| filter.matches(e)).collect();
+        if !priced.iter().any(|e| !e.advisor && lower[e.model.as_str()].is_some()) {
+            continue;
+        }
+        out.of += 1;
+        if !ids.iter().all(|id| short(id)) {
+            continue;
+        }
+        let (mut now, mut alt) = (0.0, 0.0);
+        for e in priced.iter().filter(|e| !e.advisor) {
+            let Some(alt_model) = &lower[e.model.as_str()] else { continue };
+            let i = input_of(e);
+            let (Some(a), Some(b)) = (cost(book, &i), cost(book, &CostInput { model: alt_model, ..i })) else { continue };
+            now += a;
+            alt += b;
+            let p = pairs.entry((book.lookup(&e.model).map_or(e.model.clone(), |p| p.id.clone()), alt_model.clone())).or_default();
+            p.0.insert(session);
+            p.1 += a;
+            p.2 += b;
+        }
+        if now <= alt {
+            continue;
+        }
+        out.conversations += 1;
+        out.turns += ids.len() as u64;
+        out.cost_usd += now;
+        out.alt_usd += alt;
+        out.turn_ids.extend(ids.iter().map(|id| (*id).to_owned()));
+    }
+    let mut pairs: Vec<ModelPair> = pairs
+        .into_iter()
+        .filter(|(_, (_, now, alt))| now > alt)
+        .map(|((model, alt), (sessions, cost_usd, alt_usd))| ModelPair { model, alt, conversations: sessions.len() as u64, cost_usd, alt_usd })
+        .collect();
+    pairs.sort_by(|a, b| (b.cost_usd - b.alt_usd).total_cmp(&(a.cost_usd - a.alt_usd)));
+    out.pairs = pairs;
+    Ok(out)
 }

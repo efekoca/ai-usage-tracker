@@ -1,5 +1,6 @@
 import type { PlanAdvice, PlansFile, Tip, Tips } from './api'
 import { fmtCompact, fmtDuration, fmtInt, fmtMoney, fmtPct, has, i18n, t, toolLabel } from './i18n.svelte'
+import { shortModel } from './caches'
 import { fitsReason } from './plans'
 import { markTint, providerAccount } from './store.svelte'
 
@@ -18,6 +19,15 @@ export interface TipFact {
   value: string
 }
 
+export interface TipPair {
+  model: string
+  alt: string
+  conversations: string
+  now: string
+  altCost: string
+  diff: string
+}
+
 export interface TipItem {
   id: string
   tip: Tip
@@ -34,6 +44,7 @@ export interface TipItem {
   tint: string
   facts: TipFact[]
   link: { target: string; label: string } | null
+  pairs?: TipPair[]
 }
 
 export interface TipsSummary {
@@ -107,6 +118,14 @@ export function formatTip(tip: Tip): TipView {
         share: null,
       }
     }
+    case 'smaller_model':
+      return {
+        icon: 'smaller',
+        title: t(`${k}.title`),
+        body: t(`${k}.body`, { n: fmtInt(tip.conversations), of: fmtInt(tip.of), req: fmtInt(tip.max_requests), calls: fmtInt(tip.max_calls), usd: fmtMoney(tip.cost_usd), alt: fmtMoney(tip.alt_usd) }),
+        amount: fmtMoney(tip.extra_usd),
+        share: fmtPct(tip.cost_share_pct, 1),
+      }
   }
 }
 
@@ -233,6 +252,39 @@ export function buildTipItems(tips: Tip[]): TipItem[] {
             { label: t('tips.fact.known'), value: fmtInt(known) },
           ],
           link: { target: 'sessions:list', label: t('tips.openSessions') },
+        }
+      }
+      case 'smaller_model': {
+        // the advice names the model that would have saved the most
+        const top = tip.pairs[0]
+        return {
+          id: tipId(tip),
+          tip,
+          icon: base.icon,
+          title: base.title,
+          body: base.body,
+          what: top ? t(`tip.${tip.kind}.what`, { model: shortModel(top.alt), cmd: /^claude-([a-z]+)/.exec(top.alt)?.[1] ?? top.alt }) : '',
+          how: t(`tip.${tip.kind}.how`, { req: fmtInt(tip.max_requests), calls: fmtInt(tip.max_calls) }),
+          category: 'cost',
+          categoryLabel: t('tips.cat.cost'),
+          primaryMetric: `+${fmtMoney(tip.extra_usd)}`,
+          secondaryMetric: t('tips.share', { pct: fmtPct(tip.cost_share_pct, 1) }),
+          extraUsd: tip.extra_usd,
+          tint: 'var(--s7)',
+          facts: [
+            { label: t('tips.fact.quick'), value: `${fmtInt(tip.conversations)} / ${fmtInt(tip.of)}` },
+            { label: t('tips.fact.turns'), value: fmtInt(tip.turns) },
+            { label: t('tips.fact.costShare'), value: fmtPct(tip.cost_share_pct, 1) },
+          ],
+          link: { target: 'sessions:turns', label: t('tips.openTurns') },
+          pairs: tip.pairs.map((p) => ({
+            model: shortModel(p.model),
+            alt: shortModel(p.alt),
+            conversations: fmtInt(p.conversations),
+            now: fmtMoney(p.cost_usd),
+            altCost: fmtMoney(p.alt_usd),
+            diff: `+${fmtMoney(p.cost_usd - p.alt_usd)}`,
+          })),
         }
       }
     }
