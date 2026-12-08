@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import { app, back, goBack, init, navLabel, navigate, type Trip, type View } from './lib/store.svelte'
   import { refresh as consent } from './lib/refresh.svelte'
-  import { t } from './lib/i18n.svelte'
+  import { fmtInt, t } from './lib/i18n.svelte'
   import Icon from './components/Icon.svelte'
   import Toolbar from './components/Toolbar.svelte'
   import Onboarding from './views/Onboarding.svelte'
@@ -214,18 +214,20 @@
           </div>
         {/if}
         {#if app.justOnboarded}
+          {@const reading = !!app.scan?.running}
+          {@const total = app.scan?.total ?? 0}
           <div class="banner welcome" role="status">
-            <div class="welcome-body">
-              {#if app.scan?.running}
-                <div class="icon-text small"><b>{t('onb.reading')}</b></div>
-              {/if}
-              <ul class="welcome-tips small">
-                <li>{t('onb.tip.widget')}</li>
-                <li>{t(app.info?.platform === 'macos' ? 'onb.tip.icon.mac' : 'onb.tip.icon.bar')}</li>
-                <li>{t('onb.tip.limits')}</li>
-              </ul>
-            </div>
+            {#if reading}
+              <span class="spin" aria-hidden="true"><Icon name="refresh" size={15} /></span>
+              <p><b>{t('onb.reading')}</b>{#if total > 0}{' '}<span class="subtle num">{t('onb.reading.files', { done: fmtInt(app.scan?.done ?? 0), total: fmtInt(total) })}</span>{/if}</p>
+            {:else}
+              <span class="ready" aria-hidden="true"><Icon name="check" size={15} /></span>
+              <p><b>{t('onb.ready')}</b>{' '}{t(`onb.ready.${app.info?.platform === 'macos' ? 'mac' : 'bar'}${app.settings?.widget.visible ? '.widget' : ''}`)}</p>
+            {/if}
             <button class="btn ghost small" aria-label={t('common.close')} onclick={() => (app.justOnboarded = false)}><Icon name="close" size={14} /></button>
+            {#if reading && total > 0}
+              <span class="welcome-bar" aria-hidden="true"><i style:width="{Math.min(100, ((app.scan?.done ?? 0) / total) * 100)}%"></i></span>
+            {/if}
           </div>
         {/if}
         {#if app.view === 'overview'}<Overview />
@@ -600,21 +602,51 @@
     align-items: center;
   }
   .banner.welcome {
-    align-items: flex-start;
+    position: relative;
+    align-items: center;
+    overflow: hidden;
+    padding: 8px 8px 8px 16px;
+    background: var(--surface);
+    font-size: 13.5px;
   }
-  .welcome-body {
+  .banner.welcome p {
     flex: 1;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .welcome-tips {
-    list-style: disc;
-    padding-left: 18px;
+    min-width: 0;
     margin: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    color: var(--ink-2);
+  }
+  .banner.welcome b {
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .banner.welcome .num {
+    white-space: nowrap;
+  }
+  .banner.welcome .ready {
+    display: inline-flex;
+    color: var(--good-ink);
+  }
+  .banner.welcome .spin {
+    display: inline-flex;
+    color: var(--accent-text);
+    animation: welcome-spin 1s linear infinite;
+  }
+  @keyframes welcome-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  .welcome-bar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    background: var(--hairline);
+  }
+  .welcome-bar i {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    transition: width var(--dur) var(--ease);
   }
 </style>

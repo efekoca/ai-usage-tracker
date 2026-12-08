@@ -58,31 +58,57 @@ async function render(list: SourceInfo[]) {
 }
 
 describe('the Onboarding page', () => {
-  it('selects found tools, folds missing ones, leaves plans out and starts tracking from the pinned footer', async () => {
+  it('lists the tools found, folds the missing ones and starts tracking with the ones left on', async () => {
     const t = await render([
       src('claude_code'),
       src('codex'),
       src('opencode', { found: false }),
       src('chatgpt_desktop', { found: false, supported: false }),
     ])
-    expect(t.querySelector('h1')?.textContent).toBe('Choose the tools to track')
-    expect(t.querySelector('details.others')?.hasAttribute('open')).toBe(false)
-    expect(t.querySelector('details.others .fold-title')?.textContent).toBe('Other tools (2)')
+    expect(t.querySelector('h1')?.textContent).toBe('Which tools should we track?')
+    expect([...t.querySelectorAll('.list .name')].map((n) => n.textContent)).toEqual(['Claude Code', 'Codex'])
+    const more = t.querySelector<HTMLButtonElement>('button.more')!
+    expect(more.textContent?.trim()).toBe('Other tools (1)')
+    expect(more.getAttribute('aria-expanded')).toBe('false')
+    more.click()
+    flushSync()
+    expect([...t.querySelectorAll('.list.quiet .name')].map((n) => n.textContent)).toEqual(['OpenCode'])
 
-    const start = t.querySelector<HTMLButtonElement>('footer button.primary')!
-    expect(start.textContent?.trim()).toBe('Start tracking (2 tools)')
+    t.querySelectorAll<HTMLLIElement>('.list .row')[1].click()
+    flushSync()
+    const start = t.querySelector<HTMLButtonElement>('.start button.primary')!
+    expect(start.textContent?.trim()).toBe('Start tracking')
     start.click()
     await settle()
-    expect(mocks.saveSettings).toHaveBeenCalled()
+    expect(mocks.saveSettings.mock.calls[0][0]).toMatchObject({ enabled_sources: ['claude_code'], onboarded: true })
     expect(app.justOnboarded).toBe(true)
+  })
+
+  it('leaves out a tool with nothing local to read and keeps its setting as found', async () => {
+    const t = await render([src('claude_code'), src('cowork', { cloud_only: true })])
+    expect([...t.querySelectorAll('.list .name')].map((n) => n.textContent)).toEqual(['Claude Code'])
+    expect(t.querySelector('button.more')).toBeNull()
+    t.querySelector<HTMLButtonElement>('.start button.primary')!.click()
+    await settle()
+    expect(mocks.saveSettings.mock.calls[0][0]).toMatchObject({ enabled_sources: ['claude_code', 'cowork'] })
   })
 
   it('offers Scan again and Add folder when no tool is found', async () => {
     const t = await render([src('claude_code', { found: false })])
-    const buttons = [...t.querySelectorAll('.none-acts button')].map((b) => b.textContent?.trim())
+    const buttons = [...t.querySelectorAll('.empty-acts button')].map((b) => b.textContent?.trim())
     expect(buttons).toEqual(['Scan again', 'Add folder'])
-    t.querySelectorAll<HTMLButtonElement>('.none-acts button')[1].click()
+    t.querySelectorAll<HTMLButtonElement>('.empty-acts button')[1].click()
     await settle()
     expect(app.view).toBe('sources')
+  })
+
+  it('says what is read and stored on request', async () => {
+    const t = await render([src('claude_code')])
+    expect(t.querySelector('dl.facts')).toBeNull()
+    const link = t.querySelector<HTMLButtonElement>('.priv button')!
+    link.click()
+    flushSync()
+    expect([...t.querySelectorAll('dl.facts dt')].map((d) => d.textContent)).toEqual(['Read', 'Stored', 'Never stored'])
+    expect(link.textContent).toBe('Hide')
   })
 })
