@@ -75,6 +75,8 @@ struct Seen {
     /// The highest step already told in this window.
     step: Step,
     resets_at: Option<i64>,
+    /// The share in the last reading of this window.
+    used: f64,
 }
 
 struct BudgetSeen {
@@ -97,13 +99,13 @@ struct BudgetAlert {
 enum Alert {
     Close { limit: Limit, used: f64, fills_at_ms: Option<i64>, resets_at: Option<i64> },
     Full { limit: Limit, resets_at: Option<i64> },
-    Reset { limit: Limit },
+    Reset { limit: Limit, was_full: bool },
 }
 
 impl Alert {
     fn limit(&self) -> &Limit {
         match self {
-            Alert::Close { limit, .. } | Alert::Full { limit, .. } | Alert::Reset { limit } => limit,
+            Alert::Close { limit, .. } | Alert::Full { limit, .. } | Alert::Reset { limit, .. } => limit,
         }
     }
 }
@@ -631,6 +633,16 @@ fn step(used: f64, early_at: f64) -> Step {
     }
 }
 
+/// The whole week of a pool; a per-model week (Claude's Opus) ends with it and stays quiet unless full.
+fn weekly(limit: &Limit) -> bool {
+    limit.window == "seven_day"
+}
+
+/// A week tells its reset whenever it was used at all, any other window only after it was full.
+fn tells_reset(limit: &Limit, s: &Seen) -> bool {
+    s.step == Step::Full || (weekly(limit) && shown_value(s.used, false) >= 1)
+}
+
 /// A limit seen for the first time only records where it stands, so starting the app or a new
 /// account never notifies. Readings from before a reset are left out. A limit resets quietly when
 /// another account of its provider is known to be in use: the notification would read as if the
@@ -645,31 +657,32 @@ fn changes(seen: &mut HashMap<Limit, Seen>, readings: &[Reading], early_at: f64,
     let another = |l: &Limit| in_use.get(&l.provider).is_some_and(|a| !a.contains(&l.account.as_deref()));
     for (limit, s) in seen.iter_mut() {
         if s.resets_at.is_some_and(|at| at <= now) {
-            if s.step == Step::Full && !another(limit) {
-                out.push(Alert::Reset { limit: limit.clone() });
+            if tells_reset(limit, s) && !another(limit) {
+                out.push(Alert::Reset { limit: limit.clone(), was_full: s.step == Step::Full });
             }
-            *s = Seen { step: Step::Below, resets_at: None };
+            *s = Seen { step: Step::Below, resets_at: None, used: 0.0 };
         }
     }
     for r in readings.iter().filter(|r| r.active && r.resets_at.is_none_or(|at| at > now)) {
         let limit = Limit { provider: r.provider, pool: r.pool.clone(), window: r.window.clone(), account: r.account.clone() };
         let now_step = step(r.used, early_at);
         let Some(s) = seen.get_mut(&limit) else {
-            seen.insert(limit, Seen { step: now_step, resets_at: r.resets_at });
+            seen.insert(limit, Seen { step: now_step, resets_at: r.resets_at, used: r.used });
             continue;
         };
         // e.g. a Claude week that starts again early; a reset time that only moves while the
         // limit stays where it was is not a new window
         if let (Some(was), Some(at)) = (s.resets_at, r.resets_at)
             && (was - at).abs() > MOVED_SECS
-            && now_step < s.step
+            && (now_step < s.step || (weekly(&limit) && shown_value(r.used, false) < shown_value(s.used, false)))
         {
-            if s.step == Step::Full {
-                out.push(Alert::Reset { limit: limit.clone() });
+            if tells_reset(&limit, s) {
+                out.push(Alert::Reset { limit: limit.clone(), was_full: s.step == Step::Full });
             }
             s.step = Step::Below;
         }
         s.resets_at = r.resets_at.or(s.resets_at);
+        s.used = r.used;
         if now_step > s.step {
             s.step = now_step;
             out.push(match now_step {
@@ -714,9 +727,15 @@ fn text<Tz: TimeZone>(a: &Alert, f: &Format<'_, Tz>) -> (String, String) {
             let title = if tr { format!("{} limitiniz doldu", limit(l)) } else { format!("Your {} limit is full", limit(l)) };
             (title, resets(*resets_at).unwrap_or_default())
         }
-        Alert::Reset { limit: l } => {
+        Alert::Reset { limit: l, was_full } => {
             let title = if tr { format!("{} limitiniz sıfırlandı", limit(l)) } else { format!("Your {} limit has reset", limit(l)) };
-            (title, if tr { "Kullanmaya başlayabilirsiniz." } else { "You can start using it." }.to_owned())
+            let body = match (tr, was_full) {
+                (true, true) => "Kullanmaya başlayabilirsiniz.",
+                (true, false) => "Limitin tamamı yeniden kullanılabilir.",
+                (false, true) => "You can start using it.",
+                (false, false) => "The whole limit is available again.",
+            };
+            (title, body.to_owned())
         }
     }
 }
@@ -1156,6 +1175,31 @@ mod tests {
     }
 
     #[test]
+    fn a_week_tells_every_reset_it_was_used_in_and_five_hours_only_when_full() {
+        let mut seen = HashMap::new();
+        let week = |used, resets_in| [read(Provider::OpenAI, "seven_day", used, resets_in)];
+        changes(&mut seen, &week(14.0, 3600), 70.0, NOW);
+        assert_eq!(changes(&mut seen, &[], 70.0, NOW + 3601), [Alert::Reset { limit: Limit { provider: Provider::OpenAI, pool: "codex".into(), window: "seven_day".into(), account: None }, was_full: false }]);
+        changes(&mut seen, &week(0.4, 7 * 86_400), 70.0, NOW + 3700);
+        assert!(changes(&mut seen, &[], 70.0, NOW + 8 * 86_400).is_empty(), "a week nobody used resets quietly");
+
+        let mut early = HashMap::new();
+        changes(&mut early, &[read(Provider::Anthropic, "seven_day", 30.0, 3 * 86_400)], 70.0, NOW);
+        let restarted = [read(Provider::Anthropic, "seven_day", 1.0, 7 * 86_400)];
+        assert_eq!(kinds(&changes(&mut early, &restarted, 70.0, NOW)), ["reset"], "a week that starts again early");
+        let moved = [read(Provider::Anthropic, "seven_day", 1.0, 9 * 86_400)];
+        assert!(changes(&mut early, &moved, 70.0, NOW).is_empty(), "the reset time moving alone is no new week");
+
+        let mut five = HashMap::new();
+        changes(&mut five, &[read(Provider::Anthropic, "five_hour", 85.0, 3600)], 70.0, NOW);
+        assert!(changes(&mut five, &[], 70.0, NOW + 3601).is_empty(), "a 5-hour limit that was not full resets quietly");
+
+        let mut opus = HashMap::new();
+        changes(&mut opus, &[read(Provider::Anthropic, "seven_day_opus", 40.0, 3600)], 70.0, NOW);
+        assert!(changes(&mut opus, &[], 70.0, NOW + 3601).is_empty(), "a model's week ends with the whole week, which tells it");
+    }
+
+    #[test]
     fn switching_to_another_account_is_not_a_reset() {
         let mut seen = HashMap::new();
         let on = |account: &str, used, resets_in| Reading { account: Some(account.into()), ..read(Provider::Anthropic, "five_hour", used, resets_in) };
@@ -1195,8 +1239,8 @@ mod tests {
         let limit = |window: &str| Limit { provider: Provider::Anthropic, pool: String::new(), window: window.into(), account: None };
         assert!(wanted(&Alert::Close { limit: limit("five_hour"), used: 80.0, fills_at_ms: None, resets_at: None }, &n));
         assert!(!wanted(&Alert::Full { limit: limit("five_hour"), resets_at: None }, &n));
-        assert!(wanted(&Alert::Reset { limit: limit("five_hour") }, &n));
-        assert!(!wanted(&Alert::Reset { limit: limit("seven_day") }, &n));
+        assert!(wanted(&Alert::Reset { limit: limit("five_hour"), was_full: true }, &n));
+        assert!(!wanted(&Alert::Reset { limit: limit("seven_day"), was_full: false }, &n));
     }
 
     #[test]
@@ -1287,7 +1331,8 @@ mod tests {
         assert_eq!(text(&close, &f(false, true)), ("Claude 5-hour limit: 28% left".into(), format!("At this pace it will fill around {half}. Resets: {hour}.")));
         let week = Limit { provider: Provider::OpenAI, pool: "codex".into(), window: "seven_day".into(), account: None };
         assert_eq!(text(&Alert::Full { limit: week.clone(), resets_at: None }, &f(true, false)), ("Codex haftalık limitiniz doldu".into(), String::new()));
-        assert_eq!(text(&Alert::Reset { limit: week }, &f(false, false)).0, "Your Codex weekly limit has reset");
+        assert_eq!(text(&Alert::Reset { limit: week.clone(), was_full: true }, &f(false, false)).0, "Your Codex weekly limit has reset");
+        assert_eq!(text(&Alert::Reset { limit: week, was_full: false }, &f(true, false)), ("Codex haftalık limitiniz sıfırlandı".into(), "Limitin tamamı yeniden kullanılabilir.".into()));
         assert_eq!(escape(r#"<a & "b">"#), "&lt;a &amp; &quot;b&quot;&gt;");
 
         let b = BudgetAlert { over: false, used_pct: 82.4, spent_usd: 412.0, budget_usd: 500.0, projected_usd: Some(610.0) };
