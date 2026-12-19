@@ -3,7 +3,8 @@
   import { app, markTint, saveSettings } from '../lib/store.svelte'
   import { api, type CaptureKind, type CaptureStatus } from '../lib/api'
   import { backToSwitch } from '../lib/focus'
-  import { fmtDuration, fmtInt, listText, t } from '../lib/i18n.svelte'
+  import { fmtDuration, fmtInt, has, listText, t } from '../lib/i18n.svelte'
+  import { errorCode, formatCaptureError, splitErrorCode, type CaptureErrorView } from '../lib/captureError'
   import Toggle from './Toggle.svelte'
   import Select from './Select.svelte'
   import Icon from './Icon.svelte'
@@ -16,7 +17,8 @@
   let busy = $state<string | null>(null)
   let asking = $state<'statusline' | 'otel' | null>(null)
   let opener: HTMLElement | null = null
-  let note = $state<Record<string, { ok: boolean; text: string }>>({})
+  let note = $state<Record<string, { ok: true; text: string } | { ok: false; err: CaptureErrorView }>>({})
+  let detailOpen = $state<Record<string, boolean>>({})
   let now = $state(Date.now())
   let loadFailed = $state('')
 
@@ -46,21 +48,19 @@
     load()
   })
 
-  function explain(kind: string, raw: string, ok: boolean): string {
-    const [code, ...rest] = raw.split(':')
-    const key = `cap.msg.${code}`
-    const s = t(key, { detail: rest.join(':') })
-    return s === key ? (ok ? t('settings.data.done') : raw) : s
+  function explainOk(raw: string): string {
+    const [code, detail] = splitErrorCode(raw)
+    return has(`cap.msg.${code}`) ? t(`cap.msg.${code}`, { detail }) : t('settings.data.done')
   }
 
   async function applyToggle(kind: CaptureKind, on: boolean) {
     busy = kind
     try {
       const r = await api.setCapture(kind, on)
-      note[kind] = { ok: true, text: explain(kind, r, true) }
+      note[kind] = { ok: true, text: explainOk(r) }
       if (asking === kind) asking = null
     } catch (e) {
-      note[kind] = { ok: false, text: explain(kind, String(e), false) }
+      note[kind] = { ok: false, err: formatCaptureError(String(e)) }
     } finally {
       busy = null
       await load()
@@ -81,9 +81,9 @@
   async function install(kind: 'claude' | 'codex' | 'antigravity') {
     busy = kind
     try {
-      note[kind] = { ok: true, text: explain(kind, await api.installCli(kind), true) }
+      note[kind] = { ok: true, text: explainOk(await api.installCli(kind)) }
     } catch (e) {
-      note[kind] = { ok: false, text: explain(kind, String(e), false) }
+      note[kind] = { ok: false, err: formatCaptureError(String(e)) }
     } finally {
       busy = null
       await load()
@@ -108,7 +108,7 @@
       delete everyError[kind]
     } catch (e) {
       if (mine !== asked[kind]) return
-      everyError[kind] = explain(kind, String(e), false)
+      everyError[kind] = formatCaptureError(String(e)).summary
     }
   }
   const GUIDES = {
@@ -117,12 +117,23 @@
     antigravity: 'https://antigravity.google/docs/getting-started?tab=cli',
   }
   // a Codex with an API key has no limits until it signs in with ChatGPT
-  const SIGN_IN = { claude: ['claude_no_plan_limits'], codex: ['codex_not_signed_in', 'codex_no_plan_limits'], antigravity: ['agy_not_signed_in'] } as const
+  const SIGN_IN = { claude: ['claude_no_plan_limits'], codex: ['codex_not_signed_in', 'codex_no_plan_limits'], antigravity: ['agy_not_signed_in', 'agy_not_eligible'] } as const
   const signIn = (kind: string) =>
-    !!st && (kind === 'claude' || kind === 'codex' || kind === 'antigravity') && !missing(kind) && (SIGN_IN[kind] as readonly (string | null)[]).includes(st[kind].last_error)
+    !!st &&
+    (kind === 'claude' || kind === 'codex' || kind === 'antigravity') &&
+    !missing(kind) &&
+    !!st[kind].last_error &&
+    (SIGN_IN[kind] as readonly string[]).includes(errorCode(st[kind].last_error))
   const missing = (kind: string) =>
     !!st && ((kind === 'claude' && !st.claude_candidates_found) || (kind === 'codex' && !st.codex_candidates_found) || (kind === 'antigravity' && !st.antigravity_candidates_found))
   const ago = (ms: number | null | undefined) => (ms ? t('cap.ago', { t: fmtDuration(now - ms) }) : t('cap.never'))
+  function activeError(kind: CaptureKind, on: boolean): CaptureErrorView | null {
+    if (!st || busy === kind) return null
+    if (kind === 'claude' || kind === 'codex' || kind === 'antigravity') {
+      return on && !missing(kind) && st[kind].last_error ? formatCaptureError(st[kind].last_error) : null
+    }
+    return kind === 'otel' && st.otel_error ? formatCaptureError(st.otel_error) : null
+  }
 </script>
 
 {#snippet installRow(kind: 'claude' | 'codex' | 'antigravity')}
@@ -130,6 +141,30 @@
     <button class="btn small primary" disabled={busy !== null} onclick={() => install(kind)}><Icon name="download" size={13} />{t(`cap.${kind}.install`)}</button>
     <button class="btn small ghost" onclick={() => api.openUrl(GUIDES[kind])}><Icon name="external" size={13} />{t('cap.install.guide')}</button>
   </span>
+{/snippet}
+
+{#snippet errorCallout(id: string, err: CaptureErrorView)}
+  <div class="err-box small" role="alert">
+    <span class="err-icon" aria-hidden="true"><Icon name="warning" size={15} /></span>
+    <div class="err-body">
+      <p class="err-text">{err.summary}</p>
+      {#if err.link || err.detail}
+        <div class="err-actions">
+          {#if err.link}
+            <button class="btn small" onclick={() => api.openUrl(err.link!)}><Icon name="external" size={13} />{err.linkLabel ?? t('cap.err.openLink')}</button>
+          {/if}
+          {#if err.detail}
+            <button class="btn small ghost" aria-expanded={!!detailOpen[id]} onclick={() => (detailOpen[id] = !detailOpen[id])}>
+              {t(detailOpen[id] ? 'cap.err.hideDetails' : 'cap.err.details')}
+            </button>
+          {/if}
+        </div>
+        {#if err.detail && detailOpen[id]}
+          <pre class="err-detail">{err.detail}</pre>
+        {/if}
+      {/if}
+    </div>
+  </div>
 {/snippet}
 
 <section class="card cap-card">
@@ -141,6 +176,7 @@
   {#if st}
     <div class="methods">
       {#each [['claude', st.claude_poll], ['codex', st.codex_poll], ['antigravity', st.antigravity_poll], ['statusline', st.statusline], ['otel', st.otel]] as const as [kind, on] (kind)}
+        {@const err = activeError(kind, on)}
         <div class="method" class:dim={!on} id="sources-{kind}">
           <div class="top">
             <span class="tile" aria-hidden="true">
@@ -166,27 +202,18 @@
                 </span>
                 {#if busy === kind}
                   <span class="status-inline small"><span class="spin" aria-hidden="true"></span> {t(missing(kind) ? `cap.${kind}.installing` : 'cap.working')}</span>
-                {:else if kind === 'claude'}
-                  {#if !st.claude_candidates_found}<span class="badge off">{t('cap.claude.notInstalled')}</span>
-                  {:else if on && st.claude.last_error}<span class="badge warn"><Icon name="warning" size={12} /><span class="msg">{explain('claude', st.claude.last_error, false)}</span></span>
-                  {:else if on}<span class="badge ok">{t('cap.codex.ok', { t: ago(st.claude.last_ok_ms) })}</span>
-                  {:else}<span class="badge off">{t('common.off')}</span>{/if}
-                {:else if kind === 'codex'}
-                  {#if !st.codex_candidates_found}<span class="badge off">{t('cap.codex.notInstalled')}</span>
-                  {:else if on && st.codex.last_error}<span class="badge warn"><Icon name="warning" size={12} /><span class="msg">{explain('codex', st.codex.last_error, false)}</span></span>
-                  {:else if on}<span class="badge ok">{t('cap.codex.ok', { t: ago(st.codex.last_ok_ms) })}</span>
-                  {:else}<span class="badge off">{t('common.off')}</span>{/if}
-                {:else if kind === 'antigravity'}
-                  {#if !st.antigravity_candidates_found}<span class="badge off">{t('cap.antigravity.notInstalled')}</span>
-                  {:else if on && st.antigravity.last_error}<span class="badge warn"><Icon name="warning" size={12} /><span class="msg">{explain('antigravity', st.antigravity.last_error, false)}</span></span>
-                  {:else if on}<span class="badge ok">{t('cap.codex.ok', { t: ago(st.antigravity.last_ok_ms) })}</span>
+                {:else if kind === 'claude' || kind === 'codex' || kind === 'antigravity'}
+                  {#if missing(kind)}<span class="badge off">{t(`cap.${kind}.notInstalled`)}</span>
+                  {:else if err}<span class="badge warn"><Icon name="warning" size={12} /><span>{err.badge}</span></span>
+                  {:else if on}<span class="badge ok">{t('cap.codex.ok', { t: ago(st[kind].last_ok_ms) })}</span>
                   {:else}<span class="badge off">{t('common.off')}</span>{/if}
                 {:else if kind === 'statusline'}
                   {#if on}<span class="badge ok">{t('cap.statusline.ok', { t: ago(st.statusline_last_ms) })}{#if st.statusline_chained}{' '}{t('cap.statusline.chained')}{/if}</span>
                   {:else}<span class="badge off">{t('common.off')}</span>{/if}
                 {:else}
                   {#if on && st.otel_listening}<span class="badge ok">{t('cap.otel.ok', { port: st.otel_port, n: fmtInt(st.otel_events), t: ago(st.otel_last_ms) })}</span>
-                  {:else if on || st.otel_error}<span class="badge warn"><Icon name="warning" size={12} /><span class="msg">{st.otel_error ? explain('otel', st.otel_error, false) : t('cap.otel.notListening')}</span></span>
+                  {:else if err}<span class="badge warn"><Icon name="warning" size={12} /><span>{err.badge}</span></span>
+                  {:else if on}<span class="badge warn"><Icon name="warning" size={12} /><span>{t('cap.otel.notListening')}</span></span>
                   {:else}<span class="badge off">{t('common.off')}</span>{/if}
                 {/if}
               </div>
@@ -203,6 +230,10 @@
               <Toggle checked={on} label={t(`cap.${kind}.name`)} disabled={busy !== null} onchange={(v) => toggle(kind, v)} />
             </div>
           </div>
+
+          {#if err}
+            {@render errorCallout(kind, err)}
+          {/if}
 
           {#if on && kind === 'claude'}
             <p class="sub-hint subtle small">{t('cap.claude.idle')}{#if everyError[kind]}{' '}<span class="bad" role="alert">{everyError[kind]}</span>{/if}</p>
@@ -229,7 +260,7 @@
                 off={t(`cap.${kind}.ask.off`)}
                 okLabel={t('refresh.consent.ok')}
                 busy={busy !== null}
-                error={note[kind] && !note[kind].ok ? note[kind].text : ''}
+                error={note[kind] && !note[kind].ok ? note[kind].err.summary : ''}
                 oncancel={(e) => backToSwitch(e, () => ((asking = null), delete note[kind]), () => asking !== kind, opener)}
                 onconfirm={(e) => backToSwitch(e, () => applyToggle(kind, true), () => asking !== kind, opener)}
               />
@@ -239,7 +270,11 @@
             <div class="sub-indent"><SignInSteps {kind} binary={st[kind].binary} /></div>
           {/if}
           {#if note[kind] && asking !== kind}
-            <p class="note small" class:bad={!note[kind].ok} role={note[kind].ok ? 'status' : 'alert'}>{note[kind].text}</p>
+            {#if note[kind].ok}
+              <p class="note small" role="status">{note[kind].text}</p>
+            {:else if !err || note[kind].err.summary !== err.summary}
+              {@render errorCallout(`${kind}:note`, note[kind].err)}
+            {/if}
           {/if}
         </div>
       {/each}
@@ -343,9 +378,55 @@
   .badge.off {
     color: var(--ink-3);
   }
-  .msg {
+  .err-box {
+    margin: 10px 0 0 50px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--serious) 10%, transparent);
+    border: 0.5px solid color-mix(in srgb, var(--serious) 28%, transparent);
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+  }
+  .err-icon {
+    flex: none;
+    color: var(--warn-ink);
+    margin-top: 2px;
+    display: grid;
+  }
+  .err-body {
+    flex: 1;
     min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .err-text {
+    margin: 0;
+    line-height: 1.45;
+    color: var(--ink);
     overflow-wrap: anywhere;
+  }
+  .err-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .err-detail {
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--surface-2);
+    border: 0.5px solid var(--hairline);
+    color: var(--ink-2);
+    font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+    font-size: 11px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 150px;
+    overflow: auto;
   }
   .install {
     flex-basis: 100%;

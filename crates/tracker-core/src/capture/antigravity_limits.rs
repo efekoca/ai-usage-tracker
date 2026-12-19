@@ -97,9 +97,19 @@ fn json_document(stdout: &str) -> Option<Value> {
 
 /// Without a Google sign-in agy prints `authentication required` to stderr.
 pub const NOT_SIGNED_IN: &str = "agy_not_signed_in";
+/// The signed-in Google account needs verification or is not eligible for Antigravity.
+pub const NOT_ELIGIBLE: &str = "agy_not_eligible";
 /// It ended with no limits and no word on why: no network, an option it no longer takes, an empty
 /// answer. Nothing here says the sign-in is gone.
 pub const NO_USAGE: &str = "agy_no_usage";
+
+/// Extracts a Google account verification URL when agy includes one in its eligibility error.
+fn google_verify_url(text: &str) -> Option<&str> {
+    text.split_whitespace().find_map(|tok| {
+        let url = tok.trim_end_matches(['.', ',', ')', ']', ';']);
+        url.starts_with("https://accounts.google.com/").then_some(url)
+    })
+}
 
 fn read_output(stdout: &str, stderr: &str, now_ms: i64) -> Result<Vec<LimitSnapshot>, String> {
     let doc = json_document(stdout);
@@ -109,8 +119,18 @@ fn read_output(stdout: &str, stderr: &str, now_ms: i64) -> Result<Vec<LimitSnaps
         return Ok(snaps);
     }
     let told = doc.as_ref().and_then(|d| str_at(d, "error")).filter(|e| !e.is_empty());
-    if [Some(stderr), told].into_iter().flatten().any(|t| t.to_ascii_lowercase().contains("authentication required")) {
+    let texts = [Some(stderr), told];
+    if texts.into_iter().flatten().any(|t| t.to_ascii_lowercase().contains("authentication required")) {
         return Err(NOT_SIGNED_IN.into());
+    }
+    if texts.into_iter().flatten().any(|t| {
+        let low = t.to_ascii_lowercase();
+        low.contains("eligibility check failed") || low.contains("not eligible for antigravity")
+    }) {
+        return Err(match texts.into_iter().flatten().find_map(google_verify_url) {
+            Some(url) => format!("{NOT_ELIGIBLE}:{url}"),
+            None => NOT_ELIGIBLE.into(),
+        });
     }
     Err(failed.map_or(NO_USAGE.into(), |status| format!("agy reported {}", told.unwrap_or(status))))
 }
@@ -214,6 +234,23 @@ mod tests {
         assert_eq!(read_output(r#"{"status":"SUCCESS","command":{"data":{"groups":[]}}}"#, "", 1), Err(NO_USAGE.to_owned()), "signed in with no limits to show");
         assert_eq!(read_output(r#"{"status":"QUOTA"}"#, "", 1), Err("agy reported QUOTA".to_owned()));
         assert_eq!(read_output(&sample().to_string(), "Error: authentication required", 1).map(|s| s.len()), Ok(4), "limits win over a stray line");
+    }
+
+    #[test]
+    fn eligibility_errors_extract_only_google_verification_links() {
+        let verify = "https://accounts.google.com/v3/signin/continue?plt=tok123&authuser";
+        let out = json!({
+            "status": "ERROR",
+            "error": format!("Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.\n\nPlease verify your account in your browser to continue:\n{verify}")
+        })
+        .to_string();
+        assert_eq!(read_output(&out, "", 1), Err(format!("{NOT_ELIGIBLE}:{verify}")));
+
+        let no_link = json!({"status": "ERROR", "error": "Eligibility check failed: Your current account is not eligible for Antigravity."}).to_string();
+        assert_eq!(read_output(&no_link, "", 1), Err(NOT_ELIGIBLE.to_owned()));
+
+        let spoofed = json!({"status": "ERROR", "error": "Eligibility check failed: https://accounts.google.com.evil.example/signin"}).to_string();
+        assert_eq!(read_output(&spoofed, "", 1), Err(NOT_ELIGIBLE.to_owned()), "non-Google hosts are never passed through");
     }
 
     #[cfg(unix)]

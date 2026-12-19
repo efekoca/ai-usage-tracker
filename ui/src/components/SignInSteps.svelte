@@ -1,7 +1,8 @@
 <script lang="ts">
   import { api } from '../lib/api'
   import { refresh } from '../lib/store.svelte'
-  import { has, t } from '../lib/i18n.svelte'
+  import { t } from '../lib/i18n.svelte'
+  import { errorCode, formatCaptureError } from '../lib/captureError'
 
   let { kind, binary }: { kind: 'claude' | 'codex' | 'antigravity'; binary: string | null } = $props()
 
@@ -24,9 +25,9 @@
       await refresh()
     } catch (e) {
       // only a sign-in that is still missing is said as such; another reason is named
-      const [code, ...rest] = String(e).split(':')
-      const out = ['claude_no_plan_limits', 'codex_not_signed_in', 'codex_no_plan_limits', 'agy_not_signed_in'].includes(code)
-      result = { ok: false, text: out ? t('signin.stillOut') : has(`cap.msg.${code}`) ? t(`cap.msg.${code}`, { detail: rest.join(':') }) : t('common.error', { e: String(e) }) }
+      const raw = String(e)
+      const out = ['claude_no_plan_limits', 'codex_not_signed_in', 'codex_no_plan_limits', 'agy_not_signed_in'].includes(errorCode(raw))
+      result = { ok: false, text: out ? t('signin.stillOut') : formatCaptureError(raw).summary }
     } finally {
       busy = false
     }

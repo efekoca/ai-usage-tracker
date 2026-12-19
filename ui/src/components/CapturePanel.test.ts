@@ -97,3 +97,44 @@ describe('CapturePanel consent for file-editing methods', () => {
     expect(mocks.setCapture).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('CapturePanel error presentation', () => {
+  it('shows a short badge, clean callout, verify link and sign-in steps for ineligible Antigravity accounts', async () => {
+    const verify = 'https://accounts.google.com/v3/signin/continue?plt=tok123&authuser'
+    const target = await render(
+      status({
+        antigravity_poll: true,
+        antigravity: { last_ok_ms: null, last_error: `agy_not_eligible:${verify}`, binary: '/Users/you/.local/bin/agy' },
+      }),
+    )
+    const row = target.querySelector('#sources-antigravity')!
+    expect(row.querySelector('.title-line .badge.warn')?.textContent).toBe('Account not eligible')
+    expect(row.querySelector('.err-box .err-text')?.textContent).toContain('not eligible for Antigravity')
+    expect(row.querySelector('.err-box .err-text')?.textContent).not.toContain('https://')
+    expect(row.querySelector('.steps')).not.toBeNull()
+
+    const verifyBtn = row.querySelector<HTMLButtonElement>('.err-box .err-actions .btn')!
+    expect(verifyBtn.textContent).toContain('Verify account')
+    verifyBtn.click()
+    expect(mocks.openUrl).toHaveBeenCalledWith(verify)
+  })
+
+  it('keeps multi-line raw CLI errors compact with an expandable details block', async () => {
+    const raw = 'codex reported Upstream RPC failed with status 503\nLine 2 stack detail\nLine 3 more technical context'
+    const target = await render(
+      status({
+        codex_poll: true,
+        codex: { last_ok_ms: null, last_error: raw, binary: '/usr/local/bin/codex' },
+      }),
+    )
+    const row = target.querySelector('#sources-codex')!
+    expect(row.querySelector('.title-line .badge.warn')?.textContent).toBe('Read failed')
+    expect(row.querySelector('.err-box .err-text')?.textContent).not.toContain('codex reported')
+    expect(row.querySelector('.err-detail')).toBeNull()
+
+    const detailsBtn = row.querySelector<HTMLButtonElement>('.err-box .err-actions .btn')!
+    detailsBtn.click()
+    flushSync()
+    expect(row.querySelector('.err-detail')?.textContent).toBe(raw)
+  })
+})
