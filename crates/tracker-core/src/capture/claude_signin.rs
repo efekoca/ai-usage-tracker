@@ -19,13 +19,36 @@ struct OAuthAccount {
     organization_uuid: Option<String>,
 }
 
-/// Claude Code keeps this file in `CLAUDE_CONFIG_DIR` when that is set, in the home folder for its
-/// default folders.
-pub fn config_file(env: &Env, root: &Path) -> PathBuf {
-    match (&env.claude_config_dir, &env.home) {
-        (None, Some(home)) if root == home.join(".claude") || root == home.join(".config").join("claude") => home.join(".claude.json"),
-        _ => root.join(".claude.json"),
+fn env_config_dirs(env: &Env) -> Vec<PathBuf> {
+    let Some(list) = &env.claude_config_dir else { return Vec::new() };
+    if Path::new(list.trim()).is_dir() {
+        vec![PathBuf::from(list.trim())]
+    } else {
+        list.split([',', ';']).map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from).collect()
     }
+}
+
+/// Whether `root` uses Claude Code's home-level `~/.claude.json`: it is one of the default folders
+/// (`~/.claude` or `~/.config/claude`) and was not explicitly named in `CLAUDE_CONFIG_DIR`.
+pub(crate) fn is_default_home_config(env: &Env, root: &Path) -> bool {
+    let Some(home) = &env.home else { return false };
+    let is_default = root == home.join(".claude") || root == home.join(".config").join("claude");
+    if !is_default {
+        return false;
+    }
+    let root_canon = std::fs::canonicalize(root).ok();
+    !env_config_dirs(env).iter().any(|d| d == root || (root_canon.is_some() && std::fs::canonicalize(d).ok() == root_canon))
+}
+
+/// Claude Code keeps this file inside `CLAUDE_CONFIG_DIR` for entries named by it (and for any
+/// non-default folder), and in the home folder for its default folders.
+pub fn config_file(env: &Env, root: &Path) -> PathBuf {
+    if is_default_home_config(env, root)
+        && let Some(home) = &env.home
+    {
+        return home.join(".claude.json");
+    }
+    root.join(".claude.json")
 }
 
 /// Every Claude config folder there is, named as its logs' paths begin, with its settings file.
@@ -66,7 +89,13 @@ mod tests {
         let env = Env { home: Some(home.clone()), roaming: None, local: None, claude_config_dir: None, codex_home: None, antigravity_data_dir: None, t3code_home: None, xdg_data_home: None, opencode_db: None };
         assert_eq!(config_file(&env, &home.join(".claude")), home.join(".claude.json"));
         assert_eq!(config_file(&env, Path::new("/work/claude-b")), PathBuf::from("/work/claude-b/.claude.json"));
-        let set = Env { claude_config_dir: Some("/h/.claude".into()), ..env };
+        let set = Env { claude_config_dir: Some("/h/.claude".into()), ..env.clone() };
         assert_eq!(config_file(&set, &home.join(".claude")), home.join(".claude/.claude.json"));
+        let other = Env { claude_config_dir: Some("/work/b".into()), ..env.clone() };
+        assert_eq!(config_file(&other, &home.join(".claude")), home.join(".claude.json"), "default root in extra_paths still uses ~/.claude.json");
+        assert_eq!(config_file(&other, &home.join(".config").join("claude")), home.join(".claude.json"));
+        assert_eq!(config_file(&other, Path::new("/work/b")), PathBuf::from("/work/b/.claude.json"));
+        let both = Env { claude_config_dir: Some("/work/b,/h/.claude".into()), ..env };
+        assert_eq!(config_file(&both, &home.join(".claude")), home.join(".claude/.claude.json"));
     }
 }

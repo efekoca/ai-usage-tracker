@@ -85,18 +85,63 @@ pub fn follow_app(state: &AppState) {
         Err(e) => log::warn!("could not update the handoff hook: {e}"),
     }
     let command = crate::capture::codex_handoff_hook_command(&exe);
-    let Some(old) = st.codex_handoff.clone().filter(|c| c.command != command) else { return };
-    match ch::retarget(&old, &command, now_ms()) {
-        Ok(None) => {}
-        Ok(Some(c)) => {
-            st.codex_handoff = Some(c);
-            match cs::save_state(&state.data_dir, &st) {
-                Ok(()) => log::info!("codex handoff hook brought up to date"),
-                Err(e) => log::warn!("could not record the codex handoff hook: {e}"),
-            }
+    retarget_codex_state(&state.data_dir, &mut st, &command, now_ms());
+}
+
+fn retarget_codex_state(data_dir: &Path, st: &mut cs::CaptureState, command: &str, now: i64) {
+    let mut changed = false;
+    for slot in st.codex_handoff.iter_mut().chain(st.codex_handoff_extra.iter_mut()) {
+        if slot.command == command {
+            continue;
         }
-        Err(e) => log::warn!("could not update the codex handoff hook: {e}"),
+        match ch::retarget(slot, command, now) {
+            Ok(None) => {}
+            Ok(Some(c)) => {
+                *slot = c;
+                changed = true;
+            }
+            Err(e) => log::warn!("could not update the codex handoff hook: {e}"),
+        }
     }
+    if changed {
+        match cs::save_state(data_dir, st) {
+            Ok(()) => log::info!("codex handoff hook brought up to date"),
+            Err(e) => log::warn!("could not record the codex handoff hook: {e}"),
+        }
+    }
+}
+
+/// Canonical target of a `hooks.json` path, following symlinks even when the target file does not
+/// exist yet so a shadow home's symlink to `~/.codex/hooks.json` deduplicates with it.
+fn codex_hooks_target(file: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(file) {
+        return canon;
+    }
+    let resolved = match std::fs::read_link(file) {
+        Ok(link) if link.is_absolute() => link,
+        Ok(link) => file.parent().map_or(link.clone(), |p| p.join(link)),
+        Err(_) => file.to_owned(),
+    };
+    match (resolved.parent().and_then(|p| std::fs::canonicalize(p).ok()), resolved.file_name()) {
+        (Some(parent), Some(name)) => parent.join(name),
+        _ => resolved,
+    }
+}
+
+/// Distinct `hooks.json` files across `homes`: every existing home (or the first when none exist
+/// yet), deduplicated by canonical target so symlinked `hooks.json` files are touched once.
+fn codex_hooks_files(homes: &[PathBuf]) -> Vec<PathBuf> {
+    let existing: Vec<&PathBuf> = homes.iter().filter(|h| h.is_dir()).collect();
+    let chosen: Vec<&PathBuf> = if existing.is_empty() { homes.iter().take(1).collect() } else { existing };
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for home in chosen {
+        let file = ch::hooks_file(home);
+        if seen.insert(codex_hooks_target(&file)) {
+            out.push(file);
+        }
+    }
+    out
 }
 
 /// The Codex folder in use: the first that is there, else where Codex would make it.
@@ -110,25 +155,77 @@ fn codex_here(s: &Settings) -> bool {
     codex_home(s).is_some_and(|h| h.is_dir()) || crate::capture::codex_binary(s).is_some()
 }
 
-/// Adds our hook to Codex's `hooks.json`, or brings it up to date. Codex runs it only once the user
-/// trusted it there. Returns how many of the user's own hooks moved up in a file it left, as
-/// [`uninstall_codex`] does.
+fn store_codex_records(st: &mut cs::CaptureState, mut records: Vec<ch::CodexHookChange>) {
+    st.codex_handoff = (!records.is_empty()).then(|| records.remove(0));
+    st.codex_handoff_extra = records;
+}
+
+fn install_codex_files(data_dir: &Path, st: &mut cs::CaptureState, files: &[PathBuf], command: &str, now: i64) -> Result<usize, String> {
+    if files.is_empty() {
+        return Err("codex_not_found".into());
+    }
+    let targets: std::collections::HashSet<PathBuf> = files.iter().map(|f| codex_hooks_target(f)).collect();
+    let mut prev: Vec<ch::CodexHookChange> = st.codex_handoff.take().into_iter().chain(std::mem::take(&mut st.codex_handoff_extra)).collect();
+    let mut kept = Vec::new();
+    let mut stale = Vec::new();
+    for rec in prev.drain(..) {
+        if targets.contains(&codex_hooks_target(&rec.file)) {
+            kept.push(rec);
+        } else {
+            stale.push(rec);
+        }
+    }
+    // hooks in files no longer in use go first
+    let mut moved = 0usize;
+    let mut stale_iter = stale.into_iter();
+    while let Some(old) = stale_iter.next() {
+        match ch::uninstall(&old) {
+            Ok(n) => moved += n,
+            Err(e) => {
+                let mut rest = kept;
+                rest.push(old);
+                rest.extend(stale_iter);
+                store_codex_records(st, rest);
+                let _ = cs::save_state(data_dir, st);
+                return Err(codex_error(e));
+            }
+        }
+    }
+    let mut installed = Vec::with_capacity(files.len());
+    for file in files {
+        let target = codex_hooks_target(file);
+        let previous = kept.iter().position(|p| codex_hooks_target(&p.file) == target).map(|i| kept.remove(i));
+        match ch::install(file, command, previous.as_ref(), now) {
+            Ok(change) => installed.push(change),
+            Err(e) => {
+                let mut rest = installed;
+                if let Some(p) = previous {
+                    rest.push(p);
+                }
+                rest.extend(kept);
+                store_codex_records(st, rest);
+                let _ = cs::save_state(data_dir, st);
+                return Err(codex_error(e));
+            }
+        }
+    }
+    store_codex_records(st, installed);
+    cs::save_state(data_dir, st).map_err(|e| e.to_string())?;
+    Ok(moved)
+}
+
+/// Adds our hook to every distinct Codex home's `hooks.json`, or brings them up to date. Codex
+/// runs it only once the user trusted it there. Returns how many of the user's own hooks moved up
+/// in a file it left, as [`uninstall_codex`] does.
 pub fn install_codex(app: &AppHandle) -> Result<usize, String> {
     let _one_at_a_time = crate::capture::state_lock();
     let state = app.state::<AppState>();
     let s = state.settings.read().unwrap().clone();
-    let file = codex_home(&s).map(|h| ch::hooks_file(&h)).ok_or("codex_not_found")?;
+    let homes = tracker_core::discovery::codex_homes(&Env::from_system(), &s.extra_paths);
+    let files = codex_hooks_files(&homes);
     let command = crate::capture::codex_handoff_hook_command(&crate::app_path()?);
     let mut st = cs::read_state(&state.data_dir).map_err(crate::capture::code)?;
-    // a hook in another file goes first; one of another copy of the app is changed where it is
-    let moved = match st.codex_handoff.clone().filter(|c| c.file != file) {
-        Some(old) => ch::uninstall(&old).map_err(codex_error)?,
-        None => 0,
-    };
-    let previous = st.codex_handoff.clone().filter(|c| c.file == file);
-    st.codex_handoff = Some(ch::install(&file, &command, previous.as_ref(), now_ms()).map_err(codex_error)?);
-    cs::save_state(&state.data_dir, &st).map_err(|e| e.to_string())?;
-    Ok(moved)
+    install_codex_files(&state.data_dir, &mut st, &files, &command, now_ms())
 }
 
 fn codex_error(e: cs::SettingsError) -> String {
@@ -140,14 +237,33 @@ fn codex_error(e: cs::SettingsError) -> String {
     }
 }
 
-/// Takes our hook out of Codex's `hooks.json`; the record goes once it is out. Returns how many
-/// of the user's own hooks moved up, which Codex asks about again.
+/// Takes our hook out of every recorded Codex `hooks.json`; each record goes once it is out.
+/// Returns how many of the user's own hooks moved up, which Codex asks about again.
 pub(crate) fn uninstall_codex(data_dir: &Path, st: &mut cs::CaptureState) -> Result<usize, String> {
-    let Some(c) = st.codex_handoff.clone() else { return Ok(0) };
-    let moved = ch::uninstall(&c).map_err(codex_error)?;
-    st.codex_handoff = None;
+    let records: Vec<ch::CodexHookChange> = st.codex_handoff.take().into_iter().chain(std::mem::take(&mut st.codex_handoff_extra)).collect();
+    if records.is_empty() {
+        return Ok(0);
+    }
+    let mut moved = 0usize;
+    let mut remaining = Vec::new();
+    let mut first_err: Option<String> = None;
+    for rec in records {
+        match ch::uninstall(&rec) {
+            Ok(n) => moved += n,
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(codex_error(e));
+                }
+                remaining.push(rec);
+            }
+        }
+    }
+    store_codex_records(st, remaining);
     cs::save_state(data_dir, st).map_err(|e| e.to_string())?;
-    Ok(moved)
+    match first_err {
+        Some(e) => Err(e),
+        None => Ok(moved),
+    }
 }
 
 /// The app's reading of the tool's main limit, while one account of it is known: a conversation
@@ -289,7 +405,8 @@ pub struct HandoffInfo {
 fn info(state: &AppState) -> HandoffInfo {
     let s = state.settings.read().unwrap().clone();
     let notes = all_notes(state).into_iter().map(|(_, n)| NoteView { project: project_name(state, &s, &n.cwd), id: n.session, written_ms: n.written_ms, agent: n.agent }).collect();
-    let codex = cs::load_state(&state.data_dir).codex_handoff;
+    let cstate = cs::load_state(&state.data_dir);
+    let codex = cstate.all_codex_handoff();
     // a packaged Codex on Windows leaves it in its own copy of the folder
     let seen = dirs(state).iter().filter_map(|d| ho::codex_seen(d)).max();
     HandoffInfo {
@@ -301,9 +418,9 @@ fn info(state: &AppState) -> HandoffInfo {
         claude_found: crate::capture::claude_binary(&s).is_some(),
         antigravity_found: crate::capture::agy_binary(&s).is_some(),
         codex_here: codex_here(&s),
-        codex_installed: codex.as_ref().is_some_and(ch::in_place),
+        codex_installed: !codex.is_empty() && codex.iter().all(|c| ch::in_place(c)),
         codex_hooks_file: codex_home(&s).map(|h| ch::hooks_file(&h).to_string_lossy().into_owned()).unwrap_or_default(),
-        codex_seen: codex.as_ref().zip(seen).is_some_and(|(c, at)| at >= c.installed_at_ms),
+        codex_seen: codex.iter().map(|c| c.installed_at_ms).max().zip(seen).is_some_and(|(inst, at)| at >= inst),
         codex_moved: 0,
         codex_folder: ho::drop_dir().to_string_lossy().into_owned(),
         notes,
@@ -556,6 +673,45 @@ mod tests {
         assert!(super::project_for(vec![row(r"C:\Code\Proj", true)], r"c:\code\proj\sub").is_some_and(|p| p.hidden));
         assert!(super::project_for(vec![row(r"C:\Code\Proj", true)], r"c:\code\project").is_none(), "only a whole folder name counts");
         assert_eq!(super::project_for(vec![row("/w/a", false), row("/w/a/b", false)], "/w/a/b/c").map(|p| p.path), Some("/w/a/b".into()));
+    }
+
+    #[test]
+    fn codex_handoff_installs_retargets_and_uninstalls_across_distinct_homes() {
+        use tracker_core::capture::{claude_settings as cs, codex_hooks as ch};
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path().join("data");
+        let h1 = d.path().join("codex-a");
+        let h2 = d.path().join("codex-b");
+        let h_link = d.path().join("codex-shadow");
+        std::fs::create_dir_all(&h1).unwrap();
+        std::fs::create_dir_all(&h2).unwrap();
+        std::fs::create_dir_all(&h_link).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(ch::hooks_file(&h1), ch::hooks_file(&h_link)).unwrap();
+
+        let files = super::codex_hooks_files(&[h1.clone(), h_link.clone(), h2.clone()]);
+        #[cfg(unix)]
+        assert_eq!(files, vec![ch::hooks_file(&h1), ch::hooks_file(&h2)], "symlinked hooks.json is deduplicated even before target exists");
+        #[cfg(not(unix))]
+        assert_eq!(files, vec![ch::hooks_file(&h1), ch::hooks_file(&h_link), ch::hooks_file(&h2)]);
+
+        let mut st = cs::CaptureState::default();
+        assert_eq!(super::install_codex_files(&data, &mut st, &files, "aiut-v1 --codex-handoff-hook", 10).unwrap(), 0);
+        assert!(st.codex_handoff.is_some());
+        assert_eq!(st.all_codex_handoff().len(), files.len());
+        assert!(st.all_codex_handoff().iter().all(|c| ch::in_place(c)));
+
+        super::retarget_codex_state(&data, &mut st, "aiut-v2 --codex-handoff-hook", 20);
+        assert!(st.all_codex_handoff().iter().all(|c| c.command == "aiut-v2 --codex-handoff-hook" && ch::in_place(c)));
+
+        // removing h2 from active homes uninstalls its stale hook on reinstall
+        assert_eq!(super::install_codex_files(&data, &mut st, &files[..1], "aiut-v2 --codex-handoff-hook", 30).unwrap(), 0);
+        assert_eq!(st.all_codex_handoff().len(), 1);
+        assert!(!ch::hooks_file(&h2).exists(), "stale created hooks.json is removed");
+
+        assert_eq!(super::uninstall_codex(&data, &mut st).unwrap(), 0);
+        assert!(st.all_codex_handoff().is_empty());
+        assert!(!ch::hooks_file(&h1).exists());
     }
 
     #[cfg(unix)]

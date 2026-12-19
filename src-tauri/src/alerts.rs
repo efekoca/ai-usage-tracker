@@ -59,7 +59,13 @@ struct Limit {
 
 impl Limit {
     fn tag(&self) -> String {
-        format!("{}-{}-{}", self.provider.as_str(), self.pool, self.window)
+        match self.account.as_deref().filter(|a| !a.is_empty()) {
+            Some(account) => {
+                let short: String = account.chars().take(8).collect();
+                format!("{}-{}-{}-{}", self.provider.as_str(), self.pool, self.window, short)
+            }
+            None => format!("{}-{}-{}", self.provider.as_str(), self.pool, self.window),
+        }
     }
 }
 
@@ -123,6 +129,7 @@ pub(crate) fn forget(data_dir: &std::path::Path) {
     FORGOTTEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     SEEN.lock().unwrap().clear();
     *BUDGET.lock().unwrap() = None;
+    SIGNED_OUT.lock().unwrap().clear();
     *CACHE_TOLD.lock().unwrap() = Some(HashMap::new());
     *UNUSED_TOLD.lock().unwrap() = Some(HashMap::new());
     let _ = std::fs::remove_file(unused_file(data_dir));
@@ -183,7 +190,14 @@ pub(crate) fn check(app: &AppHandle, s: &Settings, readings: &[Reading], caches:
     };
     let budget = budget(app, s, now_ms, epoch);
     let live = |p| readings.iter().any(|r| r.active && r.provider == p && r.observed_ms.is_some_and(|t| now_ms - t < LIVE_READING_MS));
-    let signed_out = newly_out(&mut SIGNED_OUT.lock().unwrap(), &crate::capture::sign_ins(app, s), live);
+    let sign_ins = crate::capture::sign_ins(app, s);
+    let signed_out = {
+        let mut seen = SIGNED_OUT.lock().unwrap();
+        if epoch != self::epoch() {
+            return;
+        }
+        newly_out(&mut seen, &sign_ins, live)
+    };
     // a cache refreshed by itself, or on its way to it, is not told about
     let caches: Vec<Cache> = caches.iter().filter(|c| !(c.auto && !c.auto_capped && (c.refreshable || c.refreshing))).cloned().collect();
     let cache = {
@@ -938,9 +952,67 @@ fn send_with(_: &AppHandle, tag: &str, title: &str, body: &str, buttons: &[(&str
     UNUserNotificationCenter::currentNotificationCenter().requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &then);
 }
 
+/// Per-conversation notification prefixes that would grow without bound unless capped.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+const BOUNDED_PREFIXES: [&str; 3] = ["cache-", "handoff-", "resume-"];
+/// Maximum number of entries kept per bounded prefix before evicting the oldest (FIFO).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+const PREFIX_CAP: usize = 8;
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn bounded_prefix(tag: &str) -> Option<&'static str> {
+    BOUNDED_PREFIXES.into_iter().find(|p| tag.starts_with(p))
+}
+
+/// Maps notification tags to platform handles/ids while bounding per-conversation prefixes with
+/// per-prefix FIFO eviction so older entries drop one at a time instead of wiping a whole prefix
+/// at once or growing without bound.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+struct TagCache<V> {
+    entries: HashMap<String, V>,
+    order: HashMap<&'static str, std::collections::VecDeque<String>>,
+    cap: usize,
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+impl<V> TagCache<V> {
+    fn new(cap: usize) -> Self {
+        Self { entries: HashMap::new(), order: HashMap::new(), cap }
+    }
+
+    fn insert(&mut self, tag: String, value: V) {
+        if let Some(prefix) = bounded_prefix(&tag) {
+            let queue = self.order.entry(prefix).or_default();
+            if self.entries.contains_key(&tag) {
+                if let Some(pos) = queue.iter().position(|k| k == &tag) {
+                    queue.remove(pos);
+                }
+            } else {
+                while queue.len() >= self.cap {
+                    if let Some(oldest) = queue.pop_front() {
+                        self.entries.remove(&oldest);
+                    }
+                }
+            }
+            queue.push_back(tag.clone());
+        }
+        self.entries.insert(tag, value);
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn get(&self, tag: &str) -> Option<&V> {
+        self.entries.get(tag)
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn iter(&self) -> impl Iterator<Item = (&String, &V)> {
+        self.entries.iter()
+    }
+}
+
 /// Toasts kept so a click on one still reaches the app while it is on screen.
 #[cfg(windows)]
-static TOASTS: LazyLock<Mutex<HashMap<String, windows::UI::Notifications::ToastNotification>>> = LazyLock::new(Default::default);
+static TOASTS: LazyLock<Mutex<TagCache<windows::UI::Notifications::ToastNotification>>> = LazyLock::new(|| Mutex::new(TagCache::new(PREFIX_CAP)));
 
 /// Gives Windows the name and icon of the app id its toasts carry. The Start menu shortcut names
 /// that id, which the installer keeps up to date (see `installer-hooks.nsh`).
@@ -1001,12 +1073,7 @@ fn send_with(app: &AppHandle, tag: &str, title: &str, body: &str, buttons: &[(&s
             Ok(())
         }))?;
         notifier.Show(&toast)?;
-        let mut toasts = TOASTS.lock().unwrap();
-        // one per conversation adds up over a long run; the newest few stay clickable
-        if tag.starts_with("cache-") && toasts.keys().filter(|k| k.starts_with("cache-")).count() >= 8 {
-            toasts.retain(|k, _| !k.starts_with("cache-"));
-        }
-        toasts.insert(tag.to_owned(), toast);
+        TOASTS.lock().unwrap().insert(tag.to_owned(), toast);
         Ok(Sent::Shown)
     };
     match show() {
@@ -1030,7 +1097,7 @@ const BUS_PATH: &str = "/org/freedesktop/Notifications";
 
 /// The server's id for each limit's newest notification, which the next one replaces.
 #[cfg(target_os = "linux")]
-static IDS: LazyLock<Mutex<HashMap<String, u32>>> = LazyLock::new(Default::default);
+static IDS: LazyLock<Mutex<TagCache<u32>>> = LazyLock::new(|| Mutex::new(TagCache::new(PREFIX_CAP)));
 
 /// One connection for every notification and for the clicks: GNOME takes an app's
 /// notifications away as soon as the connection that sent them closes.
@@ -1423,8 +1490,11 @@ mod tests {
         assert_eq!(cache_text(&cache("x", 0, 0), 5, false).0, "Cache runs out in 5 minutes");
     }
 
+    static GLOBAL_STATE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn a_late_failed_answer_takes_back_only_its_own_cache_notice() {
+        let _guard = GLOBAL_STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let id = "late-answer-session";
         let epoch = epoch();
@@ -1449,6 +1519,60 @@ mod tests {
         assert_eq!(text(&full, &f(true)), ("Claude Fable haftalık limitiniz doldu".into(), format!("Sıfırlanma: {hour}.")));
         assert_eq!(text(&full, &f(false)).0, "Your Claude Fable weekly limit is full");
         assert!(wanted(&full, &NotifySettings::default()));
+    }
+
+    #[test]
+    fn limit_tag_distinguishes_accounts_with_short_suffix() {
+        let bare = Limit { provider: Provider::Anthropic, pool: String::new(), window: "five_hour".into(), account: None };
+        assert_eq!(bare.tag(), "anthropic--five_hour");
+        let a = Limit { account: Some("0123456789abcdef".into()), ..bare.clone() };
+        let b = Limit { account: Some("fedcba9876543210".into()), ..bare };
+        assert_eq!(a.tag(), "anthropic--five_hour-01234567");
+        assert_eq!(b.tag(), "anthropic--five_hour-fedcba98");
+        assert_ne!(a.tag(), b.tag());
+        assert_eq!(target(&a.tag()), "limits");
+    }
+
+    #[test]
+    fn forget_clears_signed_out_and_bumps_epoch() {
+        let _guard = GLOBAL_STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let before = epoch();
+        SIGNED_OUT.lock().unwrap().insert(Provider::OpenAI);
+        forget(dir.path());
+        assert_ne!(epoch(), before);
+        assert!(SIGNED_OUT.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn tag_cache_uses_bounded_per_prefix_fifo_eviction() {
+        let mut cache = TagCache::new(PREFIX_CAP);
+        cache.insert("budget".into(), 100);
+        cache.insert("anthropic--five_hour".into(), 101);
+        for i in 1..=10 {
+            cache.insert(format!("cache-s{i}"), i);
+            cache.insert(format!("handoff-h{i}"), 1000 + i);
+            cache.insert(format!("resume-r{i}"), 2000 + i);
+        }
+        // oldest two of each prefix evicted; newest 8 stay intact (not wiped all at once)
+        for prefix in ["cache-s", "handoff-h", "resume-r"] {
+            assert!(cache.get(&format!("{prefix}1")).is_none(), "{prefix}1 should be evicted");
+            assert!(cache.get(&format!("{prefix}2")).is_none(), "{prefix}2 should be evicted");
+            for i in 3..=10 {
+                assert!(cache.get(&format!("{prefix}{i}")).is_some(), "{prefix}{i} should remain");
+            }
+        }
+        // non-prefixed tags stay untouched
+        assert_eq!(cache.get("budget"), Some(&100));
+        assert_eq!(cache.get("anthropic--five_hour"), Some(&101));
+
+        // refreshing an existing tag moves it to the back of the FIFO queue
+        cache.insert("cache-s3".into(), 33);
+        cache.insert("cache-s11".into(), 11);
+        assert_eq!(cache.get("cache-s3"), Some(&33), "refreshed tag stays");
+        assert!(cache.get("cache-s4").is_none(), "next oldest unrefreshed tag is evicted");
+        assert_eq!(cache.get("cache-s11"), Some(&11));
+        assert!(cache.iter().any(|(k, v)| k == "cache-s11" && *v == 11));
     }
 
     #[test]

@@ -146,11 +146,13 @@ type Owned<'a> = &'a (LimitSnapshot, Option<String>);
 
 fn open_until(limits: &[(LimitSnapshot, Option<String>)], target: Option<&str>, now: i64) -> Option<i64> {
     // each tool's newest reading of an owner: an older one of another source may name a window
-    // that started again early
+    // that started again early, while a newer reading without a reset time does not shadow an
+    // older live reading that carries a valid future reset time
     let mut newest: std::collections::HashMap<(tracker_core::model::Tool, Option<&str>), Owned> = std::collections::HashMap::new();
+    let rank = |l: &LimitSnapshot| (l.resets_at_ms().is_some(), l.ts_ms);
     for r in limits.iter().filter(|(l, _)| l.provider == Provider::Anthropic && l.window == "five_hour") {
         let e = newest.entry((r.0.tool, r.1.as_deref())).or_insert(r);
-        if r.0.ts_ms > e.0.ts_ms {
+        if rank(&r.0) > rank(&e.0) {
             *e = r;
         }
     }
@@ -279,6 +281,7 @@ fn run_and_keep(app: &AppHandle, day: Option<String>) -> Option<Run> {
         b.runs.clone()
     };
     let done = run(app, day, &earlier, wipes);
+    let _writing = state.writers.read().unwrap_or_else(|e| e.into_inner());
     let mut b = BOOK.lock().unwrap();
     b.running = false;
     let Some(done) = done else {
@@ -287,13 +290,17 @@ fn run_and_keep(app: &AppHandle, day: Option<String>) -> Option<Run> {
     };
     log::info!("window opener: {}", done.outcome);
     // "Delete all data" came while it ran: its record goes with the rest
-    if state.capture.wipes.load(std::sync::atomic::Ordering::SeqCst) == wipes {
+    let keep = state.capture.wipes.load(std::sync::atomic::Ordering::SeqCst) == wipes && state.settings.read().unwrap().onboarded;
+    if keep {
         b.runs.push(done.clone());
         save(&state, &mut b);
     }
     drop(b);
-    crate::capture::wake_claude(app);
-    let _ = app.emit("data-changed", ());
+    drop(_writing);
+    if keep {
+        crate::capture::wake_claude(app);
+        let _ = app.emit("data-changed", ());
+    }
     Some(done)
 }
 
@@ -613,5 +620,15 @@ mod tests {
         let unowned = (limit(Provider::Anthropic, "five_hour", Some(now / 1000 + 600)), None);
         assert_eq!(open_until(std::slice::from_ref(&unowned), Some("me"), now), None, "a reading no account is tied to is not mine for sure");
         assert_eq!(open_until(&[unowned], None, now), Some(now + 600_000));
+
+        // a newer reading with resets_at: None must not shadow an older live reading with a future reset
+        let live = mine(LimitSnapshot { ts_ms: 1_000, ..limit(Provider::Anthropic, "five_hour", Some(now / 1000 + 1_200)) });
+        let newer_no_reset = mine(LimitSnapshot { ts_ms: 2_000, source: "claude_plan_history".into(), ..limit(Provider::Anthropic, "five_hour", None) });
+        assert_eq!(open_until(&[live.clone(), newer_no_reset.clone()], Some("me"), now), Some(now + 1_200_000));
+        assert_eq!(open_until(&[newer_no_reset, live.clone()], Some("me"), now), Some(now + 1_200_000));
+
+        // a newer reading that DOES carry a reset time still takes precedence
+        let newer_reset = mine(LimitSnapshot { ts_ms: 3_000, ..limit(Provider::Anthropic, "five_hour", Some(now / 1000 + 1_800)) });
+        assert_eq!(open_until(&[live, newer_reset], Some("me"), now), Some(now + 1_800_000));
     }
 }

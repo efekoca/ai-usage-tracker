@@ -171,21 +171,44 @@ pub const EXIT_GRACE: Duration = Duration::from_secs(2);
 pub fn stop_tree(child: &mut std::process::Child, stdin: Option<std::process::ChildStdin>, grace: Duration) -> bool {
     drop(stdin);
     let until = Instant::now() + grace;
-    let exited = loop {
+    loop {
         match child.try_wait() {
-            Ok(Some(_)) => break true,
+            Ok(Some(_)) => return true,
             Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(25)),
-            _ => break false,
+            _ => {
+                kill_tree(child);
+                return false;
+            }
         }
-    };
-    kill_tree(child);
-    exited
+    }
+}
+
+/// Whether `pid` is still an unreaped child of this process (running or zombie), so its process
+/// group id cannot have been reused yet.
+#[cfg(unix)]
+fn is_unreaped_child(pid: u32) -> bool {
+    let id = libc::id_t::from(pid);
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    loop {
+        // SAFETY: `WNOHANG | WNOWAIT` only inspects whether `id` is an unreaped child without
+        // blocking or reaping it.
+        let rc = unsafe { libc::waitid(libc::P_PID, id, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+        if rc == 0 {
+            return true;
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return false;
+        }
+    }
 }
 
 pub fn kill_tree(child: &mut std::process::Child) {
-    // a direct call: procps-ng 4.0.2's `kill -KILL -<group>` (Debian 12) exits 0 and signals nothing
+    // a direct call: procps-ng 4.0.2's `kill -KILL -<group>` (Debian 12) exits 0 and signals nothing.
+    // Signal `-group` only while `child` has not been reaped yet, so a reused pid is never hit.
     #[cfg(unix)]
-    if let Ok(group) = libc::pid_t::try_from(child.id()) {
+    if is_unreaped_child(child.id())
+        && let Ok(group) = libc::pid_t::try_from(child.id())
+    {
         // SAFETY: plain syscall; the group is the child's own, created by `process_group(0)`
         unsafe { libc::kill(-group, libc::SIGKILL) };
     }
@@ -216,8 +239,13 @@ pub(crate) fn unix_bin_dirs(env: &crate::discovery::Env) -> Vec<PathBuf> {
     v.extend(path_dirs());
     v.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
     v.extend(node_manager_bins(env));
-    v.dedup();
-    v
+    dedup_paths(v)
+}
+
+#[cfg(not(windows))]
+fn dedup_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::with_capacity(paths.len());
+    paths.into_iter().filter(|p| seen.insert(p.clone())).collect()
 }
 
 /// Where Node version managers put `node` and globally installed CLIs, newest Node first.
@@ -333,6 +361,46 @@ mod tests {
         }
         #[cfg(not(windows))]
         assert!(script(Cli::Codex).contains("| sh") && script(Cli::Claude).contains("| bash"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_tree_signals_unreaped_zombie_group_and_skips_reaped_child() {
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mark = dir.path().join("orphan-mark");
+        // child spawns a grandchild in its own process group and exits immediately (becomes zombie)
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", &format!("(sleep 1; touch '{}') &", mark.display())])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let mut child = c.spawn().unwrap();
+        // give the shell a moment to fork the grandchild and exit as a zombie
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(is_unreaped_child(child.id()), "zombie child still owns its pid until reaped");
+        kill_tree(&mut child);
+        assert!(!is_unreaped_child(child.id()), "reaped child no longer owns its pid");
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(!mark.exists(), "grandchild of unreaped zombie must be terminated");
+
+        // calling kill_tree again on an already-reaped child is a safe no-op
+        kill_tree(&mut child);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn unix_bin_dirs_deduplicates_preserving_order() {
+        let p = |s: &str| PathBuf::from(s);
+        assert_eq!(
+            dedup_paths(vec![p("/a"), p("/b"), p("/a"), p("/c"), p("/b"), p("/d")]),
+            vec![p("/a"), p("/b"), p("/c"), p("/d")]
+        );
+        let env = crate::discovery::Env { home: Some(p("/tmp/aiut-home")), ..Default::default() };
+        let dirs = unix_bin_dirs(&env);
+        let unique: std::collections::HashSet<&PathBuf> = dirs.iter().collect();
+        assert_eq!(dirs.len(), unique.len(), "unix_bin_dirs must contain no duplicates: {dirs:?}");
     }
 
     #[test]
