@@ -222,44 +222,48 @@ pub struct Badge {
 /// How much of a badge shows while its reading is behind.
 pub const BEHIND_ALPHA: f64 = 0.5;
 
+fn limits_views(app: &AppHandle, now_ms: i64) -> Option<Vec<analytics::LimitView>> {
+    let state = app.state::<AppState>();
+    let store = state.db();
+    let book = state.book.read().unwrap();
+    analytics::limits_view(&store, &book, now_ms, &[]).ok()
+}
+
+fn readings_from(views: &[analytics::LimitView], s: &Settings) -> Vec<Reading> {
+    let providers = crate::commands::enabled_providers(s);
+    views
+        .iter()
+        .filter(|v| (v.active || v.account.is_some()) && providers.contains(&v.provider) && matches!(v.window.as_str(), "five_hour" | "seven_day" | "seven_day_fable"))
+        .filter(|v| matches!(v.state, LimitState::Fresh | LimitState::Behind))
+        .filter_map(|v| {
+            let (fills_at_ms, at_reset) = match &v.forecast {
+                Some(f) if f.kind == ForecastKind::Fills => (f.fills_at_ms, None),
+                Some(f) if matches!(f.kind, ForecastKind::Safe | ForecastKind::Idle) => (None, f.at_reset_pct),
+                _ => (None, None),
+            };
+            Some(Reading {
+                provider: v.provider,
+                pool: v.limit_id.clone(),
+                window: v.window.clone(),
+                used: v.used_pct?,
+                behind: v.state == LimitState::Behind,
+                resets_at: v.resets_at,
+                fills_at_ms,
+                at_reset,
+                account: v.account.clone(),
+                observed_ms: v.observed_ms,
+                blocked: v.blocked,
+                active: v.active,
+            })
+        })
+        .collect()
+}
+
 /// Every pool's current window, of each known Codex and Claude account too; `None` when limits cannot be read
 /// right now, so the tray keeps what it shows.
 pub(crate) fn readings(app: &AppHandle, s: &Settings) -> Option<Vec<Reading>> {
-    let state = app.state::<AppState>();
-    let providers = crate::commands::enabled_providers(s);
-    let views = {
-        let store = state.db();
-        let book = state.book.read().unwrap();
-        analytics::limits_view(&store, &book, chrono::Utc::now().timestamp_millis(), &[]).ok()?
-    };
-    Some(
-        views
-            .into_iter()
-            .filter(|v| (v.active || v.account.is_some()) && providers.contains(&v.provider) && matches!(v.window.as_str(), "five_hour" | "seven_day" | "seven_day_fable"))
-            .filter(|v| matches!(v.state, LimitState::Fresh | LimitState::Behind))
-            .filter_map(|v| {
-                let (fills_at_ms, at_reset) = match &v.forecast {
-                    Some(f) if f.kind == ForecastKind::Fills => (f.fills_at_ms, None),
-                    Some(f) if matches!(f.kind, ForecastKind::Safe | ForecastKind::Idle) => (None, f.at_reset_pct),
-                    _ => (None, None),
-                };
-                Some(Reading {
-                    provider: v.provider,
-                    pool: v.limit_id,
-                    window: v.window,
-                    used: v.used_pct?,
-                    behind: v.state == LimitState::Behind,
-                    resets_at: v.resets_at,
-                    fills_at_ms,
-                    at_reset,
-                    account: v.account,
-                    observed_ms: v.observed_ms,
-                    blocked: v.blocked,
-                    active: v.active,
-                })
-            })
-            .collect(),
-    )
+    let views = limits_views(app, chrono::Utc::now().timestamp_millis())?;
+    Some(readings_from(&views, s))
 }
 
 /// The fullest pool of each provider's window in use, for the icon and the tooltip. A model's own
@@ -524,14 +528,15 @@ fn update(app: &AppHandle) {
     // as a writer: "Delete all data" waits for a tick that read the settings before it
     let writing = state.writers.read().unwrap_or_else(|e| e.into_inner());
     let s = state.settings.read().unwrap().clone();
-    let Some(readings) = readings(app, &s) else { return };
     let now = chrono::Utc::now().timestamp_millis();
+    let Some(views) = limits_views(app, now) else { return };
+    let readings = readings_from(&views, &s);
     let caches = crate::caches::followed(&state, &s, now);
     // before the first setup nothing is refreshed, continued, asked for or opened
     if s.onboarded {
         guarded("refresh", || crate::refresh::tick(app, &s, &caches, now));
         guarded("resume", || crate::resume::tick(app, &s, now));
-        guarded("handoff", || crate::handoff::tick(app, &s, now));
+        guarded("handoff", || crate::handoff::tick(app, &s, now, &views));
         guarded("opener", || crate::opener::tick(app, &s, now));
     }
     guarded("alerts", || crate::alerts::check(app, &s, &readings, &caches, epoch));

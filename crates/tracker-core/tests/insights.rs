@@ -658,6 +658,31 @@ fn long_context_premium_is_zero_at_the_threshold() {
 }
 
 #[test]
+fn context_stats_reports_effective_later_long_context_threshold() {
+    let mut file = tracker_core::pricing::bundled();
+    file.models.iter_mut().find(|m| m.id == "gpt-5.4").unwrap().later = serde_json::from_value(serde_json::json!([
+        { "from": "2026-06-01", "input": 4, "output": 20, "long_context": { "threshold": 400000, "input": 8, "output": 30 } }
+    ]))
+    .unwrap();
+    let book = PriceBook::from_file(file).unwrap();
+    let tz = FixedOffset::east_opt(0).unwrap();
+    let before = ms(2026, 5, 15, 10, 0);
+    let after = ms(2026, 6, 15, 10, 0);
+    let s = store_with(&[
+        ev("b1", before, Tool::Codex, "gpt-5.4", Some("s1"), "/w", 300_000, 0, 100),
+        ev("a1", after, Tool::Codex, "gpt-5.4", Some("s2"), "/w", 300_000, 0, 100),
+    ]);
+
+    let c_before = context_stats(&s, &book, Range { from_ms: before - HOUR, to_ms: before + HOUR }, &Filter::default(), &tz).unwrap();
+    assert_eq!(c_before.by_model[0].threshold, Some(272_000));
+    assert_eq!(c_before.by_model[0].over_threshold, 1);
+
+    let c_after = context_stats(&s, &book, Range { from_ms: after - HOUR, to_ms: after + HOUR }, &Filter::default(), &tz).unwrap();
+    assert_eq!(c_after.by_model[0].threshold, Some(400_000));
+    assert_eq!(c_after.by_model[0].over_threshold, 0);
+}
+
+#[test]
 fn plan_value_runs_a_daily_total_per_provider() {
     let tz = FixedOffset::east_opt(3 * 3600).unwrap();
     let d1 = tz.with_ymd_and_hms(2026, 9, 10, 10, 0, 0).unwrap().timestamp_millis();

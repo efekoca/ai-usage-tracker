@@ -30,6 +30,7 @@
 use super::{str_at, u64_at, i64_at, JsonlReader, ParseOutput};
 use crate::model::{parse_ts_ms, Accuracy, LimitSnapshot, LimitStop, Provider, Tokens, Tool, ToolCall, Turn, UsageEvent, MAX_EPOCH_SECS};
 use serde_json::{json, Value};
+use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 
 pub struct ClaudeCtx<'a> {
@@ -42,6 +43,122 @@ pub struct ClaudeCtx<'a> {
 
 /// How many of a file's latest prompt lines are remembered between reads.
 const PROMPTS_KEPT: usize = 5_000;
+
+/// 64-bit digest of a prompt's UUID, keeping checkpoint state compact while avoiding collisions.
+fn prompt_digest(uuid: &str) -> u64 {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(uuid.as_bytes());
+    u64::from_le_bytes(hash[..8].try_into().expect("sha256 is 32 bytes"))
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn encode_digests(digests: &VecDeque<u64>) -> String {
+    let mut raw = Vec::with_capacity(digests.len() * 8);
+    for &d in digests {
+        raw.extend_from_slice(&d.to_le_bytes());
+    }
+    let mut out = String::with_capacity((raw.len() * 4).div_ceil(3));
+    for chunk in raw.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(B64[((n >> 18) & 63) as usize] as char);
+        out.push(B64[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(B64[((n >> 6) & 63) as usize] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(B64[(n & 63) as usize] as char);
+        }
+    }
+    out
+}
+
+fn b64_val(b: u8) -> Option<u32> {
+    match b {
+        b'A'..=b'Z' => Some(u32::from(b - b'A')),
+        b'a'..=b'z' => Some(u32::from(b - b'a' + 26)),
+        b'0'..=b'9' => Some(u32::from(b - b'0' + 52)),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+fn decode_digests(s: &str) -> VecDeque<u64> {
+    let bytes = s.as_bytes();
+    let mut raw = Vec::with_capacity(bytes.len() * 3 / 4);
+    for chunk in bytes.chunks(4) {
+        if chunk.len() < 2 {
+            break;
+        }
+        let (Some(a), Some(b)) = (b64_val(chunk[0]), b64_val(chunk[1])) else { return VecDeque::new() };
+        raw.push(((a << 2) | (b >> 4)) as u8);
+        if let Some(&c) = chunk.get(2).filter(|&&c| c != b'=') {
+            let Some(c) = b64_val(c) else { return VecDeque::new() };
+            raw.push((((b & 0xf) << 4) | (c >> 2)) as u8);
+            if let Some(&d) = chunk.get(3).filter(|&&d| d != b'=') {
+                let Some(d) = b64_val(d) else { return VecDeque::new() };
+                raw.push((((c & 0x3) << 6) | d) as u8);
+            }
+        }
+    }
+    raw.as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect()
+}
+
+/// Bounded O(1) ring/set of seen prompt digests, serialized as one compact base64 string.
+struct PromptRing {
+    order: VecDeque<u64>,
+    seen: HashSet<u64>,
+}
+
+impl PromptRing {
+    fn from_state(v: Option<&Value>) -> PromptRing {
+        let mut ring = PromptRing { order: VecDeque::new(), seen: HashSet::new() };
+        match v {
+            Some(Value::String(s)) => {
+                for d in decode_digests(s) {
+                    ring.insert_digest(d);
+                }
+            }
+            // checkpoints saved by an earlier version held raw UUID strings
+            Some(Value::Array(arr)) => {
+                for u in arr.iter().filter_map(Value::as_str) {
+                    ring.insert(u);
+                }
+            }
+            _ => {}
+        }
+        ring
+    }
+
+    fn contains(&self, uuid: &str) -> bool {
+        self.seen.contains(&prompt_digest(uuid))
+    }
+
+    fn insert(&mut self, uuid: &str) -> bool {
+        self.insert_digest(prompt_digest(uuid))
+    }
+
+    fn insert_digest(&mut self, d: u64) -> bool {
+        if !self.seen.insert(d) {
+            return false;
+        }
+        self.order.push_back(d);
+        while self.order.len() > PROMPTS_KEPT {
+            if let Some(old) = self.order.pop_front() {
+                self.seen.remove(&old);
+            }
+        }
+        true
+    }
+
+    fn to_value(&self) -> Value {
+        if self.order.is_empty() { Value::Null } else { Value::String(encode_digests(&self.order)) }
+    }
+}
 
 /// The conversation a main transcript is named after; `None` for a subagent's file.
 fn own_session(path: &Path) -> Option<String> {
@@ -139,8 +256,9 @@ pub fn parse_file(path: &Path, offset: u64, state: &Value, ctx: &ClaudeCtx) -> s
     // sub-directories the agent cd'd into, which would split one project into many.
     let mut root_cwd = str_at(state, "root_cwd").map(str::to_owned);
     let mut turn = str_at(state, "turn").map(str::to_owned);
-    // the prompt lines read so far, by their own ids
-    let mut prompts: Vec<String> = state.get("prompts").and_then(Value::as_array).map(|a| a.iter().filter_map(|u| u.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+    // the prompt lines read so far, decoded lazily only if this read sees a prompt line
+    let mut prompts: Option<PromptRing> = None;
+    let mut prompts_dirty = false;
     let own = own_session(path);
     // the turn this log's copied lines were last in: it began in another conversation's log
     let mut copied_turn = str_at(state, "copied_turn").map(str::to_owned);
@@ -170,9 +288,20 @@ pub fn parse_file(path: &Path, offset: u64, state: &Value, ctx: &ClaudeCtx) -> s
                 }
                 if let Some(mut start) = start {
                     start.own = copied_turn.as_deref() != Some(id.as_str());
-                    let again = str_at(v, "uuid").is_some_and(|u| prompts.iter().any(|p| p == u));
+                    let again = match str_at(v, "uuid") {
+                        Some(u) => {
+                            let ring = prompts.get_or_insert_with(|| PromptRing::from_state(state.get("prompts")));
+                            if ring.contains(u) {
+                                true
+                            } else {
+                                ring.insert(u);
+                                prompts_dirty = true;
+                                false
+                            }
+                        }
+                        None => false,
+                    };
                     if !again {
-                        prompts.extend(str_at(v, "uuid").map(str::to_owned));
                         out.turns.push(start);
                     }
                 }
@@ -221,8 +350,23 @@ pub fn parse_file(path: &Path, offset: u64, state: &Value, ctx: &ClaudeCtx) -> s
         out.warn("unrecognised_no_type");
     }
     out.warn_undated(undated);
-    let from = prompts.len().saturating_sub(PROMPTS_KEPT);
-    out.state = json!({ "root_cwd": root_cwd, "turn": turn, "copied_turn": copied_turn, "prompts": &prompts[from..] });
+    let prompts_value = if prompts_dirty {
+        prompts.as_ref().map(PromptRing::to_value).unwrap_or(Value::Null)
+    } else {
+        match state.get("prompts") {
+            Some(Value::String(s)) if !s.is_empty() => Value::String(s.clone()),
+            Some(Value::Array(a)) if !a.is_empty() => PromptRing::from_state(Some(&Value::Array(a.clone()))).to_value(),
+            _ => Value::Null,
+        }
+    };
+    let mut next_state = serde_json::Map::new();
+    next_state.insert("root_cwd".into(), json!(root_cwd));
+    next_state.insert("turn".into(), json!(turn));
+    next_state.insert("copied_turn".into(), json!(copied_turn));
+    if !prompts_value.is_null() {
+        next_state.insert("prompts".into(), prompts_value);
+    }
+    out.state = Value::Object(next_state);
     out.next_offset = lines.finish()?;
     Ok(out)
 }
@@ -810,5 +954,39 @@ mod tests {
             make(".claude/projects/-p/s.jsonl", &[None, Some("sdk-ts"), Some("t3-code"), Some("K2 Code")]),
             [None, Some("sdk-ts".into()), Some("t3-code".into()), Some("k2-code".into())]
         );
+    }
+
+    #[test]
+    fn prompt_ring_round_trips_migrates_legacy_arrays_and_evicts_oldest() {
+        for n in [0usize, 1, 2, 3, 7, 16] {
+            let mut ring = PromptRing::from_state(None);
+            for i in 0..n {
+                assert!(ring.insert(&format!("00000000-0000-4000-8000-{i:012}")));
+            }
+            let encoded = ring.to_value();
+            let decoded = PromptRing::from_state(Some(&encoded));
+            assert_eq!(decoded.order.len(), n);
+            for i in 0..n {
+                assert!(decoded.contains(&format!("00000000-0000-4000-8000-{i:012}")));
+            }
+            assert!(!decoded.contains("unseen-uuid"));
+        }
+        // legacy raw UUID string array is decoded and deduplicated identically
+        let legacy = json!(["u-1", "u-2", "u-1"]);
+        let migrated = PromptRing::from_state(Some(&legacy));
+        assert_eq!(migrated.order.len(), 2);
+        assert!(migrated.contains("u-1") && migrated.contains("u-2") && !migrated.contains("u-3"));
+        assert!(migrated.to_value().is_string(), "migrates to one compact string");
+
+        // bounded FIFO eviction at PROMPTS_KEPT
+        let mut ring = PromptRing::from_state(None);
+        for i in 0..PROMPTS_KEPT + 5 {
+            ring.insert(&format!("p-{i}"));
+        }
+        assert_eq!(ring.order.len(), PROMPTS_KEPT);
+        assert!(!ring.contains("p-0") && !ring.contains("p-4"));
+        assert!(ring.contains("p-5") && ring.contains(&format!("p-{}", PROMPTS_KEPT + 4)));
+        let serialized = serde_json::to_string(&ring.to_value()).unwrap();
+        assert!(serialized.len() < 60_000, "compact digest string instead of ~200 KB of raw UUIDs: {} bytes", serialized.len());
     }
 }

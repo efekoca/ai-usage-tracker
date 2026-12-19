@@ -195,19 +195,24 @@ fn a_record_dated_ahead_of_the_clock_is_read_again_until_the_clock_reaches_it() 
     let rep = run(&mut store, &m.env);
     assert_eq!(rep.new_events(), 0);
     assert!(rep.warnings.iter().any(|(_, w)| w == "future_records"), "{:?}", rep.warnings);
-    assert_eq!(run(&mut store, &m.env).files_read, 1, "the held line is read again");
+    assert_eq!(run(&mut store, &m.env).files_read, 0, "an unchanged held file waits for the clock instead of re-reading every scan");
+
+    // appending a current record to the held file still ingests it immediately while keeping the hold
+    writeln!(f, "{}", line("msg_now", at(0))).unwrap();
+    let rep = run(&mut store, &m.env);
+    assert_eq!((rep.files_read, rep.new_events()), (1, 1));
+    assert_eq!(run(&mut store, &m.env).files_read, 0, "still held after ingesting the current line");
 
     // a date far beyond any clock error is damage: dropped, and the file is not held for it
     let other = m.home.join(".claude/projects/C--Projects-demo-app/session-a.jsonl");
     writeln!(fs::OpenOptions::new().append(true).open(&other).unwrap(), "{}", line("msg_far", at(4000))).unwrap();
     run(&mut store, &m.env);
-    let rep = run(&mut store, &m.env);
-    assert_eq!(rep.files_read, 1, "only the held file is read again");
+    assert_eq!(run(&mut store, &m.env).files_read, 0);
 
-    // once the clock reaches it, it is stored, and the file is no longer held
+    // once the clock reaches it, only the held file is read, the future record is stored, and the hold clears
     tracker_core::store::shift_clock_for_tests(3 * 86_400_000);
     let rep = run(&mut store, &m.env);
-    assert_eq!(rep.new_events(), 1);
+    assert_eq!((rep.files_read, rep.new_events()), (1, 1), "only the held file is read once the clock reaches it");
     assert!(rep.warnings.iter().all(|(_, w)| w != "future_records"), "{:?}", rep.warnings);
     assert_eq!(run(&mut store, &m.env).files_read, 0);
     tracker_core::store::shift_clock_for_tests(0);
@@ -224,11 +229,13 @@ fn a_claude_desktop_reading_dated_ahead_of_the_clock_is_read_once_the_clock_reac
     let rep = run(&mut store, &m.env);
     assert_eq!(rep.limits_after, rep.limits_before);
     assert!(rep.warnings.iter().any(|(_, w)| w == "future_records"), "{:?}", rep.warnings);
-    assert_eq!(run(&mut store, &m.env).files_read, 1, "the file is read again");
+    assert_eq!(run(&mut store, &m.env).files_read, 0, "the unchanged held file waits for the clock");
     tracker_core::store::shift_clock_for_tests(3 * 86_400_000);
     let rep = run(&mut store, &m.env);
-    tracker_core::store::shift_clock_for_tests(0);
+    assert_eq!(rep.files_read, 1, "the held file is read once the clock reaches it");
     assert_eq!(rep.limits_after, rep.limits_before + 1);
+    assert_eq!(run(&mut store, &m.env).files_read, 0);
+    tracker_core::store::shift_clock_for_tests(0);
 }
 
 #[test]
@@ -357,6 +364,9 @@ fn appended_lines_are_read_incrementally_and_partial_lines_wait() {
     f.flush().unwrap();
     let rep = run(&mut store, &m.env);
     assert_eq!(rep.new_events(), 0);
+    // unchanged partial line must not trigger repeated reads or checkpoint writes
+    let again = run(&mut store, &m.env);
+    assert_eq!(again.files_read, 0);
 
     f.write_all(tail.as_bytes()).unwrap();
     f.write_all(b"\n").unwrap();

@@ -189,17 +189,17 @@ async fn install_claimed(app: &AppHandle) -> Result<(), String> {
         )
         .await
         .map_err(|e| e.to_string());
-    // pkexec waits for the password and the package tool: off the async workers
-    #[cfg(target_os = "linux")]
+    // installing runs disk I/O and platform installers (AppleScript, MSI/NSIS, pkexec): off the async workers
     let result = match result {
         Ok(bytes) => {
             let update = update.clone();
-            tauri::async_runtime::spawn_blocking(move || install_package(&update, &bytes, &data_dir)).await.map_err(|e| e.to_string()).and_then(|r| r)
+            tauri::async_runtime::spawn_blocking(move || install_package(&update, &bytes, &data_dir))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r)
         }
         Err(e) => Err(e),
     };
-    #[cfg(not(target_os = "linux"))]
-    let result = result.and_then(|bytes| install_package(&update, &bytes, &data_dir));
     // on Windows a successful install exits the process before this point
     if let Err(msg) = result {
         log::warn!("update install failed: {msg}");

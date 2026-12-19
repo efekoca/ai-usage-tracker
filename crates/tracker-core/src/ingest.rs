@@ -46,9 +46,10 @@ pub fn ingest(store: &mut Store, files: &[DiscoveredFile], mut on_progress: impl
         ..Default::default()
     };
     let (mut codex_read, mut claude_read) = (false, false);
+    let mut summaries = antigravity::SummaryCache::default();
     for (i, f) in files.iter().enumerate() {
         // one damaged file must not stop the scan; its open transaction rolls back on unwind
-        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ingest_file(store, f)))
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ingest_file_with(store, f, Some(&mut summaries))))
             .unwrap_or_else(|_| Err("the parser stopped on unexpected data".into()));
         match read {
             Ok(Some(read)) => {
@@ -106,6 +107,10 @@ pub struct FileRead {
 /// `CHUNK_RECORDS`, each committed with the checkpoint after it, so memory stays bounded and an
 /// interrupted scan resumes after the last stored round.
 pub fn ingest_file(store: &mut Store, f: &DiscoveredFile) -> Result<Option<FileRead>, String> {
+    ingest_file_with(store, f, None)
+}
+
+fn ingest_file_with(store: &mut Store, f: &DiscoveredFile, mut summaries: Option<&mut antigravity::SummaryCache>) -> Result<Option<FileRead>, String> {
     let (mut size, mut mtime_ms) = size_and_mtime(&f.path).map_err(|e| e.to_string())?;
     if f.parser.has_wal() {
         // new rows land in the WAL until SQLite checkpoints them into the database file
@@ -121,26 +126,48 @@ pub fn ingest_file(store: &mut Store, f: &DiscoveredFile) -> Result<Option<FileR
     // offsets count decompressed bytes, which the file size cannot be compared with; a changed
     // compressed file is read again from its start, and its keys merge with what was stored
     let packed = is_compressed(&f.path);
+    let latest_now = crate::store::latest_accepted_ms();
+    // a held file is skipped while unchanged until the clock can accept its earliest future record
+    let held_ready = |c: &crate::store::Checkpoint| {
+        c.state.get(HOLD_UNTIL_KEY).and_then(serde_json::Value::as_i64).is_some_and(|until| latest_now >= until)
+    };
 
     let (mut offset, mut state) = match &cp {
-        Some(c) if c.file_id == f.file_id && c.size == size && c.mtime_ms == mtime_ms => return Ok(None),
+        Some(c) if c.file_id == f.file_id && c.size == size && c.mtime_ms == mtime_ms && !held_ready(c) => return Ok(None),
         Some(c) if f.parser.is_incremental() && !packed && c.file_id == f.file_id && size >= c.offset && same_tail(&f.path, c) => (c.offset, c.state.clone()),
         Some(c) if f.parser.keeps_state() && c.file_id == f.file_id => (0, c.state.clone()),
         _ => (0, serde_json::Value::Null), // new, replaced, truncated or whole-document file
     };
 
     let mut read = FileRead::default();
-    // where the first record dated too far ahead was read: the file is read from there again
-    // until the clock reaches it, instead of skipping it for good
-    let mut hold: Option<(u64, serde_json::Value)> = None;
+    // where the first record dated too far ahead was read, and the earliest such record's time:
+    // the file waits until the clock reaches it (or the file changes), instead of re-reading on
+    // every scan or skipping it for good
+    let mut hold: Option<(u64, serde_json::Value, i64)> = None;
     loop {
-        let mut out = parse(f, offset, &state).map_err(|e| e.to_string())?;
+        let mut out = parse(f, offset, &state, summaries.as_deref_mut()).map_err(|e| e.to_string())?;
         let more = f.parser.is_incremental() && out.round_full() && out.next_offset > offset && (packed || out.next_offset < size);
         let latest = crate::store::latest_accepted_ms();
         let ahead = |ts: i64| ts > latest && ts - latest <= HOLD_AHEAD_MS;
-        if hold.is_none() && (out.events.iter().any(|e| ahead(e.ts_ms)) || out.limits.iter().any(|l| ahead(l.ts_ms)) || out.tool_calls.iter().any(|c| ahead(c.ts_ms)) || out.turns.iter().any(|t| ahead(t.ts_ms)) || out.stops.iter().any(|s| ahead(s.ts_ms)) || out.cache_misses.iter().any(|r| ahead(r.ts_ms))) {
-            hold = Some((offset, state.clone()));
-            out.warn("future_records");
+        let min_ahead = out
+            .events
+            .iter()
+            .map(|e| e.ts_ms)
+            .chain(out.limits.iter().map(|l| l.ts_ms))
+            .chain(out.tool_calls.iter().map(|c| c.ts_ms))
+            .chain(out.turns.iter().map(|t| t.ts_ms))
+            .chain(out.stops.iter().map(|s| s.ts_ms))
+            .chain(out.cache_misses.iter().map(|r| r.ts_ms))
+            .filter(|&ts| ahead(ts))
+            .min();
+        if let Some(earliest) = min_ahead {
+            match &mut hold {
+                Some((_, _, until)) => *until = (*until).min(earliest),
+                None => {
+                    hold = Some((offset, state.clone(), earliest));
+                    out.warn("future_records");
+                }
+            }
         }
 
         let mut tx = store.transaction().map_err(|e| e.to_string())?;
@@ -175,19 +202,20 @@ pub fn ingest_file(store: &mut Store, f: &DiscoveredFile) -> Result<Option<FileR
             }
             read.warnings.push(w);
         }
-        // store the consumed size so a pending partial line or the next round is read next time
+        // store the consumed size while more rounds remain, so an interrupted scan resumes; at
+        // EOF store the full size (even when a trailing partial line without '\n' waits at
+        // `next_offset`) so unchanged files are not re-read and re-checkpointed on every scan
         let stored = match (packed, more) {
             (true, true) => 0,
-            (true, false) => size,
-            _ if out.next_offset < size && f.parser.is_incremental() => out.next_offset,
+            (_, true) if f.parser.is_incremental() => out.next_offset,
             _ => size,
         };
-        let (stored, next, kept) = match &hold {
-            // size 0 never matches, so the next scan reads from the held point
-            Some((at, st)) => (0, *at, st),
-            None => (stored, out.next_offset, &out.state),
+        let (stored, next, kept, hold_until) = match &hold {
+            Some((at, st, until)) => (if more { stored } else { size }, *at, st, Some(*until)),
+            None => (stored, out.next_offset, &out.state, None),
         };
-        let kept = if f.parser.is_incremental() && !packed { with_tail(kept, &f.path, next) } else { kept.clone() };
+        let mut kept = if f.parser.is_incremental() && !packed { with_tail(kept, &f.path, next) } else { kept.clone() };
+        set_hold_until(&mut kept, hold_until);
         tx.set_checkpoint(
             &key,
             &f.file_id,
@@ -213,6 +241,26 @@ pub fn ingest_file(store: &mut Store, f: &DiscoveredFile) -> Result<Option<FileR
 
 /// Where a checkpoint keeps a digest of the bytes before its offset (never the bytes themselves).
 const TAIL_KEY: &str = "_tail";
+/// Earliest future-dated record timestamp (ms) held back in this file: unchanged files are not
+/// re-read until `latest_accepted_ms()` reaches it.
+const HOLD_UNTIL_KEY: &str = "_hold_until";
+
+fn set_hold_until(state: &mut serde_json::Value, until: Option<i64>) {
+    match until {
+        Some(ts) => match state {
+            serde_json::Value::Object(m) => {
+                m.insert(HOLD_UNTIL_KEY.into(), ts.into());
+            }
+            serde_json::Value::Null => *state = serde_json::json!({ HOLD_UNTIL_KEY: ts }),
+            _ => {}
+        },
+        None => {
+            if let serde_json::Value::Object(m) = state {
+                m.remove(HOLD_UNTIL_KEY);
+            }
+        }
+    }
+}
 
 fn tail_digest(path: &std::path::Path, offset: u64) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
@@ -237,9 +285,13 @@ fn same_tail(path: &std::path::Path, c: &crate::store::Checkpoint) -> bool {
 
 fn with_tail(state: &serde_json::Value, path: &std::path::Path, offset: u64) -> serde_json::Value {
     let mut state = state.clone();
-    if offset > 0
-        && let Some(t) = tail_digest(path, offset)
-    {
+    if offset == 0 {
+        if let serde_json::Value::Object(m) = &mut state {
+            m.remove(TAIL_KEY);
+        }
+        return state;
+    }
+    if let Some(t) = tail_digest(path, offset) {
         match &mut state {
             serde_json::Value::Object(m) => {
                 m.insert(TAIL_KEY.into(), t.into());
@@ -251,7 +303,7 @@ fn with_tail(state: &serde_json::Value, path: &std::path::Path, offset: u64) -> 
     state
 }
 
-fn parse(f: &DiscoveredFile, offset: u64, state: &serde_json::Value) -> std::io::Result<ParseOutput> {
+fn parse(f: &DiscoveredFile, offset: u64, state: &serde_json::Value, summaries: Option<&mut antigravity::SummaryCache>) -> std::io::Result<ParseOutput> {
     match f.parser {
         ParserKind::ClaudeCodeJsonl => claude_code::parse_file(
             &f.path,
@@ -274,8 +326,14 @@ fn parse(f: &DiscoveredFile, offset: u64, state: &serde_json::Value) -> std::io:
         ParserKind::ClaudeDesktopSession => claude_sessions::parse_file(&f.path),
         ParserKind::CodexRollout => codex::parse_file(&f.path, offset, state),
         ParserKind::StatuslineCapture => statusline::parse_file(&f.path, offset),
-        ParserKind::AntigravityDb => antigravity::parse_file(&f.path),
-        ParserKind::AntigravitySummary => antigravity::parse_summary(&f.path),
+        ParserKind::AntigravityDb => match summaries {
+            Some(c) => antigravity::parse_file_with_cache(&f.path, c),
+            None => antigravity::parse_file(&f.path),
+        },
+        ParserKind::AntigravitySummary => match summaries {
+            Some(c) => antigravity::parse_summary_with_cache(&f.path, c),
+            None => antigravity::parse_summary(&f.path),
+        },
         ParserKind::OpenCodeDb => opencode::parse_file(&f.path, state),
     }
 }

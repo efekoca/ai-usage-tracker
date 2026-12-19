@@ -716,7 +716,7 @@ pub fn context_stats<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Range
         .into_iter()
         .map(|(model, (mut v, over, extra))| {
             v.sort_unstable();
-            let threshold = book.lookup(&model).and_then(|p| p.long_context.as_ref()).map(|lc| lc.threshold);
+            let threshold = book.lookup(&model).and_then(|p| p.in_force(range.to_ms.saturating_sub(1)).long_context).map(|lc| lc.threshold);
             ContextByModel {
                 requests: v.len() as u64,
                 avg: v.iter().sum::<u64>() as f64 / v.len().max(1) as f64,
