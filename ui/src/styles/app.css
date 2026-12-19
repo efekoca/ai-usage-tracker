@@ -389,6 +389,12 @@ h3:has(> .explain) {
   border: 0.5px solid var(--hairline);
   font-size: 13px;
   color: var(--ink-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.banner > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .banner.center {
   align-items: center;
@@ -417,6 +423,11 @@ h3:has(> .explain) {
   align-items: flex-start;
   gap: 10px;
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+.icon-text > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 /* in a banner the text takes the room before its buttons */
 .banner .icon-text {

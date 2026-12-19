@@ -4,10 +4,12 @@
   import { saveAs } from '../../lib/dialogs'
   import { app, refresh, saveSettings } from '../../lib/store.svelte'
   import { api } from '../../lib/api'
-  import { fmtInt, has, localDate, t } from '../../lib/i18n.svelte'
+  import { fmtInt, hookError, localDate, t } from '../../lib/i18n.svelte'
+  import { formatError } from '../../lib/errorFormat'
   import Toggle from '../../components/Toggle.svelte'
   import CliScripts from '../../components/CliScripts.svelte'
   import Icon from '../../components/Icon.svelte'
+  import ErrorDetails from '../../components/ErrorDetails.svelte'
 
   let { flash, guard }: { flash: (msg: string, error?: boolean) => void; guard: (fn: () => Promise<void>) => Promise<unknown> } = $props()
 
@@ -78,7 +80,13 @@
     <div class="cli">
       <span>{t('settings.cli')}</span>
       <div class="subtle small">{t('settings.cli.help')}</div>
-      {#if cli.command}<CliScripts command={cli.command} platform={app.info?.platform ?? ''} />{:else if cli.error}<div class="subtle small">{has(`cap.msg.${cli.error}`) ? t(`cap.msg.${cli.error}`) : cli.error}</div>{/if}
+      {#if cli.command}<CliScripts command={cli.command} platform={app.info?.platform ?? ''} />{:else if cli.error}
+        {@const translated = hookError(cli.error)}
+        {@const cliErr = translated === cli.error ? formatError(cli.error) : { summary: translated, detail: null }}
+        <div class="cli-err">
+          <ErrorDetails summary={cliErr.summary} detail={cliErr.detail} tone="subtle" />
+        </div>
+      {/if}
     </div>
   </div>
   <div class="item">
@@ -95,6 +103,11 @@
   .cli {
     flex: 1 1 auto;
     min-width: 0;
+  }
+  .cli-err {
+    margin-top: 2px;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .danger-text {
     color: var(--bad-ink);

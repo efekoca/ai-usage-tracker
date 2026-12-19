@@ -1,4 +1,7 @@
 import { has, t } from './i18n.svelte'
+import { classifyRawError, shortenText, splitErrorCode, stripUrlsAndPaths } from './errorFormat'
+
+export { splitErrorCode }
 
 export interface CaptureErrorView {
   /** Short 1-3 word status badge for the row header. */
@@ -26,12 +29,6 @@ const TRUSTED_HOSTS = new Set([
   'platform.openai.com',
 ])
 const SUMMARY_MAX = 160
-
-/** Splits `code:detail` on the first colon so URLs in `detail` stay intact. */
-export function splitErrorCode(raw: string): [string, string] {
-  const at = raw.indexOf(':')
-  return at < 0 ? [raw, ''] : [raw.slice(0, at), raw.slice(at + 1)]
-}
 
 /** True only for real account eligibility/verification failures, not transient network errors. */
 function isEligibilityText(raw: string): boolean {
@@ -72,17 +69,6 @@ function firstTrustedUrl(text: string, allowedHosts: ReadonlySet<string> = TRUST
   return null
 }
 
-function shorten(text: string, max: number): string {
-  if (text.length <= max) return text
-  // Prefer ending at a complete sentence when one fits comfortably.
-  const slice = text.slice(0, max)
-  const sent = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('! '), slice.lastIndexOf('? '))
-  if (sent >= Math.floor(max * 0.45)) return slice.slice(0, sent + 1).trimEnd()
-  const space = slice.lastIndexOf(' ')
-  const cut = space >= Math.floor(max * 0.6) ? slice.slice(0, space) : slice
-  return `${cut.replace(/[,:;-]+$/, '').trimEnd()}…`
-}
-
 /** Turns a known code or noisy multi-line CLI error into a calm badge + readable summary. */
 export function formatCaptureError(rawInput: string): CaptureErrorView {
   const raw = rawInput.trim()
@@ -101,10 +87,12 @@ export function formatCaptureError(rawInput: string): CaptureErrorView {
 
   if (has(`cap.msg.${code}`)) {
     const badge = SIGN_IN_CODES.has(code) ? t('cap.err.signIn') : NO_LIMITS_CODES.has(code) ? t('cap.err.noLimits') : t('cap.err.failed')
+    const cleanRest = stripUrlsAndPaths(rest)
+    const needsClip = rest.length > 120 || rest.includes('\n') || cleanRest !== rest.trim()
     return {
       badge,
-      summary: t(`cap.msg.${code}`, { detail: rest }),
-      detail: null,
+      summary: t(`cap.msg.${code}`, { detail: needsClip ? shortenText(cleanRest || t('err.generic'), 100) : rest }),
+      detail: needsClip ? raw : null,
       link: null,
       linkLabel: null,
     }
@@ -135,17 +123,25 @@ export function formatCaptureError(rawInput: string): CaptureErrorView {
   }
 
   const link = firstTrustedUrl(raw)
+  const classified = classifyRawError(raw)
+  if (classified) {
+    return {
+      badge: t('cap.err.failed'),
+      summary: classified,
+      detail: raw,
+      link,
+      linkLabel: link ? t('cap.err.openLink') : null,
+    }
+  }
+
   const hadUrl = /https?:\/\//i.test(raw)
   const stripped = raw.replace(/^(?:agy|codex|claude)\s+reported\s+/i, '').trim()
   // Drop raw URLs and any trailing "open in your browser to continue:" lead-in before them.
-  const withoutUrls = stripped
-    .replace(/(?:please\s+)?[^.\n]*?\b(?:browser|link|url)\b[^.\n]*?:\s*https?:\/\/\S+/gi, '')
-    .replace(/https?:\/\/\S+/gi, '')
-    .replace(/\s+/g, ' ')
-    .replace(/\s*:\s*$/, '')
-    .trim()
-  const summary = withoutUrls ? shorten(withoutUrls, SUMMARY_MAX) : t('cap.err.readFailed')
-  const clipped = summary !== raw && (hadUrl || raw.includes('\n') || summary.endsWith('…') || stripped !== raw || summary !== withoutUrls)
+  const withoutUrls = stripUrlsAndPaths(
+    stripped.replace(/(?:please\s+)?[^.\n]*?\b(?:browser|link|url)\b[^.\n]*?:\s*https?:\/\/\S+/gi, ''),
+  )
+  const summary = withoutUrls ? shortenText(withoutUrls, SUMMARY_MAX) : t('cap.err.readFailed')
+  const clipped = summary !== raw && (hadUrl || raw.includes('\n') || summary.endsWith('…') || stripped !== raw || summary !== withoutUrls || withoutUrls !== stripped)
 
   return {
     badge: t('cap.err.failed'),

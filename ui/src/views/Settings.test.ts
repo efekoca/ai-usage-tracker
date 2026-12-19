@@ -255,4 +255,63 @@ describe('the Settings page', () => {
     const text = t.querySelector('#settings-data')?.textContent ?? ''
     expect(text).toContain('independent of period and filters')
   })
+
+  it('formats updater last_error in AboutSection without raw URLs and toggles technical details', async () => {
+    const raw = 'error sending request for url (https://github.com/efekoca/ai-usage-tracker/releases/latest/download/latest.json)'
+    app.update = {
+      current: '1.9.0',
+      configured: true,
+      checking: false,
+      last_check_ms: Date.now() - 5000,
+      last_error: raw,
+      available: null,
+      installing: false,
+      downloaded: 0,
+      total: null,
+    }
+    navigate('settings:about')
+    const t = await render()
+    const updates = t.querySelector('#settings-updates')!
+    expect(updates.textContent).toContain('No connection to the server')
+    expect(updates.textContent).not.toContain('https://')
+    expect(updates.querySelector('.err-detail')).toBeNull()
+
+    const detailsBtn = updates.querySelector<HTMLButtonElement>('.err-toggle')!
+    expect(detailsBtn.getAttribute('aria-expanded')).toBe('false')
+    detailsBtn.click()
+    flushSync()
+    expect(detailsBtn.getAttribute('aria-expanded')).toBe('true')
+    expect(updates.querySelector('.err-detail')?.textContent).toBe(raw)
+  })
+
+  it('keeps Settings header error notices formatted, collapsible, and dismissible', async () => {
+    const rawSave = 'failed to write /Users/alice/Library/Application Support/ai-usage-tracker/settings.json: Permission denied (os error 13)'
+    mocks.saveSettings.mockRejectedValueOnce(rawSave)
+    navigate('settings:data')
+    const t = await render()
+    const hideSwitch = t.querySelector<HTMLButtonElement>('#settings-privacy button[role=switch]')!
+    hideSwitch.click()
+    await settle()
+
+    const headerNotice = t.querySelector('header.bar .notice.error')!
+    expect(headerNotice.textContent).toContain('Permission was denied while accessing the file.')
+    expect(headerNotice.textContent).not.toContain('/Users/alice/')
+    expect(headerNotice.querySelector('.err-detail')).toBeNull()
+    headerNotice.querySelector<HTMLButtonElement>('.err-toggle')!.click()
+    flushSync()
+    expect(headerNotice.querySelector('.err-detail')?.textContent).toBe(rawSave)
+
+    headerNotice.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click()
+    flushSync()
+    expect(t.querySelector('header.bar .notice')).toBeNull()
+  })
+
+  it('translates code:detail CLI errors via hookError in DataSection', async () => {
+    mocks.cliCommand.mockRejectedValueOnce('settings_unparseable:unexpected token at line 2')
+    navigate('settings:data')
+    const t = await render()
+    const data = t.querySelector('#settings-data')!
+    expect(data.textContent).toContain('settings.json is not valid JSON (unexpected token at line 2)')
+    expect(data.textContent).not.toContain('settings_unparseable:')
+  })
 })

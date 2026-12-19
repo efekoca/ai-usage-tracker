@@ -5,6 +5,7 @@
   import { backToSwitch } from '../lib/focus'
   import { fmtDuration, fmtInt, has, listText, t } from '../lib/i18n.svelte'
   import { errorCode, formatCaptureError, splitErrorCode, type CaptureErrorView } from '../lib/captureError'
+  import { formatError, type FormattedError } from '../lib/errorFormat'
   import Toggle from './Toggle.svelte'
   import Select from './Select.svelte'
   import Icon from './Icon.svelte'
@@ -12,6 +13,7 @@
   import Explain from './Explain.svelte'
   import SignInSteps from './SignInSteps.svelte'
   import ConsentPanel from './ConsentPanel.svelte'
+  import ErrorDetails from './ErrorDetails.svelte'
 
   let st = $state<CaptureStatus | null>(null)
   let busy = $state<string | null>(null)
@@ -96,7 +98,7 @@
     const list = STEPS[kind].includes(every(kind)) ? STEPS[kind] : [...STEPS[kind], every(kind)].sort((a, b) => a - b)
     return list.map((n) => ({ value: String(n), label: t('cap.every', { n }) }))
   }
-  let everyError = $state<Record<string, string>>({})
+  let everyError = $state<Record<string, FormattedError>>({})
   const asked: Record<string, number> = {}
   async function setEvery(kind: 'claude' | 'codex' | 'antigravity', minutes: number) {
     const mine = (asked[kind] = (asked[kind] ?? 0) + 1)
@@ -108,9 +110,11 @@
       delete everyError[kind]
     } catch (e) {
       if (mine !== asked[kind]) return
-      everyError[kind] = formatCaptureError(String(e)).summary
+      const f = formatCaptureError(String(e))
+      everyError[kind] = { summary: f.summary, detail: f.detail }
     }
   }
+  const loadErr = $derived(loadFailed ? formatCaptureError(loadFailed) : null)
   const GUIDES = {
     claude: 'https://code.claude.com/docs/en/setup',
     codex: 'https://learn.chatgpt.com/docs/codex/cli',
@@ -236,15 +240,31 @@
           {/if}
 
           {#if on && kind === 'claude'}
-            <p class="sub-hint subtle small">{t('cap.claude.idle')}{#if everyError[kind]}{' '}<span class="bad" role="alert">{everyError[kind]}</span>{/if}</p>
-          {:else if everyError[kind]}
-            <p class="sub-hint small bad" role="alert">{everyError[kind]}</p>
+            <p class="sub-hint subtle small">{t('cap.claude.idle')}</p>
+          {/if}
+          {#if everyError[kind]}
+            <div class="sub-hint">
+              <ErrorDetails summary={everyError[kind].summary} detail={everyError[kind].detail} role="alert" />
+            </div>
           {/if}
 
           {#if kind === 'statusline' && on && app.settings}
             <div class="sub-box small">
               <span class="subtle">{t('cap.statusline.cost.help')}</span>
-              <Toggle small checked={app.settings.statusline_cost} label={t('cap.statusline.cost')} onchange={(v) => saveSettings({ statusline_cost: v }).then(() => delete everyError.statusline, (e) => (everyError.statusline = t('common.error', { e: String(e) })))} />
+              <Toggle
+                small
+                checked={app.settings.statusline_cost}
+                label={t('cap.statusline.cost')}
+                onchange={(v) =>
+                  saveSettings({ statusline_cost: v }).then(
+                    () => {
+                      delete everyError.statusline
+                    },
+                    (e) => {
+                      everyError.statusline = formatError(e)
+                    },
+                  )}
+              />
             </div>
           {/if}
 
@@ -261,6 +281,9 @@
                 okLabel={t('refresh.consent.ok')}
                 busy={busy !== null}
                 error={note[kind] && !note[kind].ok ? note[kind].err.summary : ''}
+                errorDetail={note[kind] && !note[kind].ok ? note[kind].err.detail : null}
+                errorLink={note[kind] && !note[kind].ok ? note[kind].err.link : null}
+                errorLinkLabel={note[kind] && !note[kind].ok ? note[kind].err.linkLabel : null}
                 oncancel={(e) => backToSwitch(e, () => ((asking = null), delete note[kind]), () => asking !== kind, opener)}
                 onconfirm={(e) => backToSwitch(e, () => applyToggle(kind, true), () => asking !== kind, opener)}
               />
@@ -279,8 +302,10 @@
         </div>
       {/each}
     </div>
-  {:else if loadFailed}
-    <p class="bad small" role="alert">{t('common.error', { e: loadFailed })}</p>
+  {:else if loadErr}
+    <div class="load-err">
+      <ErrorDetails summary={loadErr.summary} detail={loadErr.detail} link={loadErr.link} linkLabel={loadErr.linkLabel} variant="callout" role="alert" />
+    </div>
   {:else}
     <p class="muted small">{t('common.loading')}</p>
   {/if}
@@ -437,6 +462,12 @@
   }
   .sub-hint {
     margin: 6px 0 0 50px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .load-err {
+    margin: 4px 0 12px;
+    min-width: 0;
   }
   .sub-box {
     margin: 10px 0 0 50px;
@@ -458,9 +489,6 @@
   .note {
     margin: 8px 0 0 50px;
     color: var(--good-ink);
-  }
-  .bad {
-    color: var(--bad-ink);
   }
   .pop-meta {
     margin-top: 6px;

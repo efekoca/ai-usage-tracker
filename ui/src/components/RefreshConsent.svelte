@@ -103,6 +103,8 @@
   .error {
     color: var(--bad-ink);
     font-size: 12.5px;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .actions {
     display: grid;

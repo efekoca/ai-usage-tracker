@@ -2,18 +2,24 @@
   import { app, navigate, saveSettings } from '../lib/store.svelte'
   import type { Settings } from '../lib/api'
   import { t } from '../lib/i18n.svelte'
+  import { formatError, type FormattedError } from '../lib/errorFormat'
   import AutoCard from './AutoCard.svelte'
+  import ErrorDetails from './ErrorDetails.svelte'
   import Icon from './Icon.svelte'
   import Toggle from './Toggle.svelte'
 
   const s = $derived(app.settings)
   const notifyOn = $derived(!!(s?.notify.enabled && s?.notify.route))
   // the switches follow the saved settings, so a save that fails says so here
-  let error = $state('')
+  let error = $state<FormattedError | null>(null)
   function save(patch: Partial<Settings>) {
     saveSettings(patch).then(
-      () => (error = ''),
-      (e) => (error = String(e)),
+      () => {
+        error = null
+      },
+      (e) => {
+        error = formatError(e)
+      },
     )
   }
 </script>
@@ -33,7 +39,11 @@
     {icon}
     attention={!!error}
   >
-    {#if error}<p class="error small" role="alert">{t('common.error', { e: error })}</p>{/if}
+    {#if error}
+      <div class="error">
+        <ErrorDetails summary={t('common.error', { e: error.summary })} detail={error.detail} role="alert" />
+      </div>
+    {/if}
     {#if s.account_router}
       <div class="router-grid">
         <div class="router-item">
@@ -64,6 +74,8 @@
   .error {
     margin: 0 0 10px;
     color: var(--bad-ink);
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .router-grid {
     display: grid;

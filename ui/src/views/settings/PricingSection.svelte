@@ -27,12 +27,14 @@
   import { app, refresh, restartCount, saveSettings } from '../../lib/store.svelte'
   import { api, type ModelPrice } from '../../lib/api'
   import { fmtDate, fmtDuration, fmtInput, fmtInt, searchKey, t } from '../../lib/i18n.svelte'
+  import { formatError } from '../../lib/errorFormat'
   import { editedModels, modelKeys, ownPrice, priceRate } from '../../lib/pricing'
   import Select from '../../components/Select.svelte'
   import Segmented from '../../components/Segmented.svelte'
   import Toggle from '../../components/Toggle.svelte'
   import Icon from '../../components/Icon.svelte'
   import Explain from '../../components/Explain.svelte'
+  import ErrorDetails from '../../components/ErrorDetails.svelte'
 
   let { guard }: { guard: (fn: () => Promise<void>) => Promise<string> } = $props()
 
@@ -265,13 +267,13 @@
   const firstBad = $derived(hasBad ? cellError(badKeys[0]) : '')
 
   /** What the last save or reset did, by its buttons, since the page top may be out of view. */
-  let result = $state<{ text: string; error: boolean } | null>(null)
+  let result = $state<{ text: string; error: boolean; detail?: string | null } | null>(null)
   let resultTimer: ReturnType<typeof setTimeout> | undefined
   $effect(() => () => clearTimeout(resultTimer))
-  function show(text: string, error: boolean) {
+  function show(text: string, error: boolean, detail: string | null = null) {
     clearTimeout(resultTimer)
-    result = { text, error }
-    resultTimer = setTimeout(() => (result = null), error ? 8000 : 4000)
+    result = { text, error, detail }
+    if (!error) resultTimer = setTimeout(() => (result = null), 4000)
   }
   /** While a save or a reset runs the list takes no edits, so the file read back after it cannot drop one. */
   const saving = $derived(draft.saving)
@@ -283,29 +285,41 @@
     // a cell left with text that is not a price is fixed first; its line says so
     if (!pricing || draft.saving || hasBad) return
     draft.saving = true
+    let rawErr: unknown = null
     const failed = await guard(async () => {
-      const file = $state.snapshot(pricing) as PricingFile
-      await api.savePricing({ ...file, models: editedModels(file.models, $state.snapshot(priceBase)) })
-      await loadPricing()
-      await refresh()
+      try {
+        const file = $state.snapshot(pricing) as PricingFile
+        await api.savePricing({ ...file, models: editedModels(file.models, $state.snapshot(priceBase)) })
+        await loadPricing()
+        await refresh()
+      } catch (e) {
+        rawErr = e
+        throw e
+      }
     })
     draft.saving = false
-    show(failed || t('settings.data.done'), !!failed)
+    show(failed || t('settings.data.done'), !!failed, rawErr ? formatError(rawErr).detail : null)
   }
   // own prices, changed prices and matches all go, so it asks first; the lock is on before the question, so a second click asks nothing
   async function resetPricing() {
     if (draft.saving) return
     draft.saving = true
     let asked = false
+    let rawErr: unknown = null
     const failed = await guard(async () => {
-      if (!(await ask(t('settings.pricing.resetConfirm'), { title: t('settings.pricing.reset'), kind: 'warning' }))) return
-      asked = true
-      await api.resetPricing()
-      await loadPricing()
-      await refresh()
+      try {
+        if (!(await ask(t('settings.pricing.resetConfirm'), { title: t('settings.pricing.reset'), kind: 'warning' }))) return
+        asked = true
+        await api.resetPricing()
+        await loadPricing()
+        await refresh()
+      } catch (e) {
+        rawErr = e
+        throw e
+      }
     })
     draft.saving = false
-    if (asked || failed) show(failed || t('settings.data.done'), !!failed)
+    if (asked || failed) show(failed || t('settings.data.done'), !!failed, rawErr ? formatError(rawErr).detail : null)
   }
   async function checkPrices() {
     draft.checking = true
@@ -324,6 +338,8 @@
     }
   }
   const checkFailed = $derived(priceStatus?.last_error || checkError)
+  const checkErr = $derived(checkFailed ? formatError(checkFailed) : null)
+  const loadErr = $derived(loadFailed ? formatError(loadFailed) : null)
   /** The row to type a price in: Enter adds it, Escape closes it. */
   function ownKey(e: KeyboardEvent) {
     if (e.isComposing) return
@@ -339,8 +355,14 @@
   const dirty = $derived(pricingDirty || typed !== null)
 </script>
 
-{#if loadFailed}
-  <div class="banner failed error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: loadFailed })}</div>
+{#if loadErr}
+  <div class="banner failed error" role="alert">
+    <Icon name="warning" size={16} />
+    <div class="banner-body">
+      <span>{t('common.error', { e: loadErr.summary })}</span>
+      {#if loadErr.detail}<ErrorDetails detail={loadErr.detail} />{/if}
+    </div>
+  </div>
 {:else if pricing}
   <section class="card group" id="settings-pricing" aria-busy={saving}>
     <div class="head">
@@ -365,12 +387,15 @@
       <div class="sync">
         <div class="sync-copy">
           <span class="with-help"><span class="sync-title">{t('settings.pricing.follow')}</span><Explain wide text={t('settings.pricing.follow.help')} /></span>
-          <span class="sync-meta" aria-live="polite">
+          <div class="sync-meta" aria-live="polite">
             {t('settings.pricing.listDate', { d: fmtDate(pricing.updated_at) })}
-            <span class:ok={!!priceCheck} class:bad={!!checkFailed && !priceCheck}>
-              {#if priceCheck}{priceCheck}{:else if checkFailed}{t('settings.pricing.checkFailed', { e: checkFailed })}{:else if priceStatus?.last_check_ms}{t('settings.pricing.lastCheck', { t: fmtDuration(Date.now() - priceStatus.last_check_ms) })}{:else}{t('settings.pricing.notChecked')}{/if}
+            <span class:ok={!!priceCheck} class:bad={!!checkErr && !priceCheck}>
+              {#if priceCheck}{priceCheck}{:else if checkErr}{t('settings.pricing.checkFailed', { e: checkErr.summary })}{:else if priceStatus?.last_check_ms}{t('settings.pricing.lastCheck', { t: fmtDuration(Date.now() - priceStatus.last_check_ms) })}{:else}{t('settings.pricing.notChecked')}{/if}
             </span>
-          </span>
+          </div>
+          {#if checkErr?.detail && !priceCheck}
+            <ErrorDetails detail={checkErr.detail} />
+          {/if}
         </div>
         <span class="sync-acts">
           <button type="button" class="txt" onclick={checkPrices} disabled={checkingPrices}>{checkingPrices ? t('settings.pricing.checking') : t('settings.pricing.checkNow')}</button>
@@ -541,7 +566,11 @@
     <!-- with edits to save the bar stays in view at the window's bottom, so Save and a cell's error are never out of sight -->
     <div class="bar" class:float={dirty || hasBad}>
       {#if hasBad}<span class="bar-note bad" id="price-cell-error" role="alert">{firstBad}</span>
-      {:else if result}<span class="bar-note" class:bad={result.error} role={result.error ? undefined : 'status'}>{result.text}</span>
+      {:else if result}
+        <div class="bar-note" class:bad={result.error} role={result.error ? undefined : 'status'}>
+          <span>{result.text}</span>
+          {#if result.detail}<ErrorDetails detail={result.detail} />{/if}
+        </div>
       {:else if dirty}<span class="bar-note">{t('settings.pricing.unsaved')}</span>{/if}
       <span class="spacer"></span>
       <button type="button" class="txt" onclick={resetPricing} disabled={saving || (pricingOrigin !== 'user' && !dirty && !hasBad)}>{t('settings.pricing.reset')}</button>
@@ -610,6 +639,16 @@
   .sync-meta {
     font-size: 12px;
     color: var(--ink-3);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .banner-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    overflow-wrap: anywhere;
   }
   .sync-meta .ok {
     color: var(--good-ink);
@@ -843,6 +882,8 @@
   }
   .note.bad {
     color: var(--bad-ink);
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .dismissed {
     display: flex;
@@ -972,6 +1013,11 @@
     margin-right: auto;
     font-size: 12.5px;
     color: var(--ink-2);
+    min-width: 0;
+    overflow-wrap: anywhere;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
   }
   .bar-note.bad {
     color: var(--bad-ink);

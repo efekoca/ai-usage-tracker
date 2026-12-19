@@ -1,7 +1,9 @@
 <script lang="ts">
   import { app, type SettingsTab } from '../lib/store.svelte'
-  import { t } from '../lib/i18n.svelte'
+  import { has, t } from '../lib/i18n.svelte'
+  import { formatError } from '../lib/errorFormat'
   import Icon from '../components/Icon.svelte'
+  import ErrorDetails from '../components/ErrorDetails.svelte'
   import GeneralSection from './settings/GeneralSection.svelte'
   import AppearanceSection from './settings/AppearanceSection.svelte'
   import NotifySection from './settings/NotifySection.svelte'
@@ -18,14 +20,14 @@
     { id: 'about', label: 'settings.about', icon: 'info' },
   ]
 
-  let notice = $state<{ text: string; error: boolean } | null>(null)
+  let notice = $state<{ text: string; error: boolean; detail: string | null } | null>(null)
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
   $effect(() => () => clearTimeout(noticeTimer))
-  // an error stays longer and looks like one
-  function flash(msg: string, error = false) {
+  // success notices clear on their own; errors stay readable until dismissed or replaced
+  function flash(msg: string, error = false, detail: string | null = null) {
     clearTimeout(noticeTimer)
-    notice = { text: msg, error }
-    noticeTimer = setTimeout(() => (notice = null), error ? 8000 : 4000)
+    notice = { text: msg, error, detail }
+    if (!error) noticeTimer = setTimeout(() => (notice = null), 4000)
   }
   /** Runs a section's action; what went wrong is shown at the top and handed back, '' when nothing did. */
   async function guard(fn: () => Promise<void>): Promise<string> {
@@ -33,9 +35,16 @@
       await fn()
       return ''
     } catch (e) {
-      const key = `settings.data.err.${String(e)}`
-      const msg = t(key) === key ? t('common.error', { e: String(e) }) : t(key)
-      flash(msg, true)
+      const raw = String(e)
+      const key = `settings.data.err.${raw}`
+      if (has(key)) {
+        const msg = t(key)
+        flash(msg, true)
+        return msg
+      }
+      const formatted = formatError(e)
+      const msg = formatted.detail === null && formatted.summary !== raw ? formatted.summary : t('common.error', { e: formatted.summary })
+      flash(msg, true, formatted.detail)
       return msg
     }
   }
@@ -53,7 +62,18 @@
 
 <header class="bar">
   <h1>{t('settings.title')}</h1>
-  {#if notice}<span class="notice" class:error={notice.error} role={notice.error ? 'alert' : 'status'}><Icon name={notice.error ? 'warning' : 'check'} size={14} />{notice.text}</span>{/if}
+  {#if notice}
+    <div class="notice" class:error={notice.error} role={notice.error ? 'alert' : 'status'}>
+      <Icon name={notice.error ? 'warning' : 'check'} size={14} />
+      <div class="notice-body">
+        <span class="notice-text">{notice.text}</span>
+        {#if notice.detail}<ErrorDetails detail={notice.detail} />{/if}
+      </div>
+      {#if notice.error}
+        <button type="button" class="btn ghost small notice-close" aria-label={t('common.close')} onclick={() => (notice = null)}><Icon name="close" size={13} /></button>
+      {/if}
+    </div>
+  {/if}
 </header>
 
 <div class="layout">
@@ -97,19 +117,47 @@
   .bar {
     display: flex;
     align-items: center;
-    gap: 14px;
+    flex-wrap: wrap;
+    gap: 8px 14px;
     padding: 16px 0 14px;
+  }
+  .bar h1 {
+    flex: 0 0 auto;
   }
   .notice {
     display: inline-flex;
     gap: 6px;
-    align-items: center;
+    align-items: flex-start;
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
     font-size: 13px;
     color: var(--ink-2);
     background: var(--surface);
     border: 0.5px solid var(--hairline);
     padding: 4px 10px;
     border-radius: 8px;
+  }
+  .notice > :global(svg) {
+    height: 1lh;
+  }
+  .notice-body {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    overflow-wrap: anywhere;
+  }
+  .notice-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .notice-close {
+    flex: none;
+    height: 22px;
+    padding: 0 4px;
+    margin: -1px -4px -1px 2px;
   }
   .notice.error {
     color: var(--bad-ink);
@@ -192,6 +240,9 @@
     gap: 16px;
     padding: 12px 0;
     border-bottom: 0.5px solid var(--hairline);
+  }
+  .pane :global(.item > :first-child) {
+    min-width: 0;
   }
   .pane :global(.item:last-child) {
     border-bottom: 0;
