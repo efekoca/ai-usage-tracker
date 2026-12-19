@@ -60,6 +60,18 @@ describe('the Share page', () => {
     expect(scope).toContain('7 days')
     expect(scope).toContain('Codex')
 
+    app.filter = { tools: ['opencode'], clients: ['openrouter'] }
+    const target2 = document.body.appendChild(document.createElement('div'))
+    const c2 = mount(Share, { target: target2 })
+    done.push(() => {
+      unmount(c2)
+      target2.remove()
+    })
+    await settle()
+    const scope2 = target2.querySelector('#share-export .scope')?.textContent ?? ''
+    expect(scope2).toContain('OpenCode')
+    expect(scope2).toContain('OpenRouter')
+
     tabs[1].click()
     await settle()
     expect(app.shareTab).toBe('pdf')

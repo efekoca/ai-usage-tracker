@@ -29,7 +29,7 @@
   })
 
   const name = (l: StartingLoad) => (l.hidden ? `${t('projects.hidden')}${l.project_id === null ? '' : ` #${l.project_id}`}` : l.project || t('context.start.noProject'))
-  const where = (l: StartingLoad) => named(toolLabel(l.tool), cacheClient(l.client))
+  const where = (l: StartingLoad) => named(toolLabel(l.tool), cacheClient(l.client, l.tool))
   const delta = (l: StartingLoad) => (l.change ? l.change.after - l.change.before : 0)
   const signed = (n: number) => `${n > 0 ? '+' : '−'}${fmtCompact(Math.abs(n))}`
 

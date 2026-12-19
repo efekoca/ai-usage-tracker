@@ -62,9 +62,10 @@ export function setCacheShown(place: Place, on: boolean) {
 }
 
 /** Where a conversation runs: "Terminal", "Claude desktop" and so on. */
-export function cacheClient(client: string | null): string {
+export function cacheClient(client: string | null, tool?: string): string {
   if (!client) return ''
-  return has(`cache.client.${client}`) ? t(`cache.client.${client}`) : clientLabel(client, client)
+  const key = tool ? `${tool}:${client}` : client
+  return tool !== 'opencode' && has(`cache.client.${client}`) ? t(`cache.client.${client}`) : clientLabel(key, client)
 }
 
 /** "Opus 5.5" for claude-opus-5-5; any other model as it is logged. */

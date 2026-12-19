@@ -18,6 +18,7 @@
   let failed = $state('')
   let loading = $state(true)
   $effect(() => {
+    if (app.sessionsTab !== 'list') return
     void app.tick
     loading = true
     return latest(

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
   import { accountKey, app, latest, navLabel, providerAccount, setFilter, setPeriod } from '../lib/store.svelte'
-  import { localDate, t, toolLabel } from '../lib/i18n.svelte'
+  import { clientLabel, localDate, t, toolLabel } from '../lib/i18n.svelte'
   import { api, type Period, type Tool } from '../lib/api'
   import { lastMonthRange, lastWeekRange, MORE_CHOICES, QUICK_CHOICES, type MoreChoice, type PeriodChoice } from '../lib/periods'
   import Select from './Select.svelte'
@@ -196,7 +196,13 @@
   }
   const customKey = (e: KeyboardEvent) => e.key === 'Enter' && !e.isComposing && applyCustom()
 
-  const activeFilters = $derived((app.filter.tools?.length ?? 0) + (app.filter.models?.length ?? 0) + (app.filter.projects?.length ?? 0) + (app.filter.accounts?.length ?? 0))
+  const activeFilters = $derived(
+    (app.filter.tools?.length ?? 0) +
+      (app.filter.clients?.length ?? 0) +
+      (app.filter.models?.length ?? 0) +
+      (app.filter.projects?.length ?? 0) +
+      (app.filter.accounts?.length ?? 0),
+  )
   const pickedAccount = $derived(app.filter.accounts?.[0] ?? '')
   const tools: Tool[] = ['claude_code', 'codex', 'antigravity', 'opencode']
 
@@ -205,6 +211,10 @@
     const out: Chip[] = []
     for (const tl of app.filter.tools ?? []) {
       out.push({ id: `t:${tl}`, kind: t('common.tool'), label: toolLabel(tl), remove: () => setFilter({ ...app.filter, tools: (app.filter.tools ?? []).filter((x) => x !== tl) }) })
+    }
+    for (const c of app.filter.clients ?? []) {
+      const key = app.filter.tools?.length === 1 ? `${app.filter.tools[0]}:${c}` : c
+      out.push({ id: `c:${c}`, kind: t('common.client'), label: clientLabel(key, c), remove: () => setFilter({ ...app.filter, clients: (app.filter.clients ?? []).filter((x) => x !== c) }) })
     }
     for (const m of app.filter.models ?? []) {
       out.push({ id: `m:${m}`, kind: t('common.model'), label: m, remove: () => setFilter({ ...app.filter, models: (app.filter.models ?? []).filter((x) => x !== m) }) })

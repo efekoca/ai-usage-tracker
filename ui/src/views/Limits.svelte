@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onDestroy, onMount } from 'svelte'
   import { accountName, accountOf, app, latest, navigate, saveSettings, markTint, type SettingsPatch } from '../lib/store.svelte'
   import { api, providersOf, type CaptureStatus, type LimitHistoryView, type LimitView, type PlanDef, type PlansFile, type Provider, type Route, type Threshold } from '../lib/api'
   import { accountPlan, autoPlan, choosePlan, onSubscription, priceKey } from '../lib/plans'
@@ -21,13 +21,13 @@
   let plansFailed = $state('')
   let covered = $state<Provider[]>([])
   let capture = $state<CaptureStatus | null>(null)
-  onMount(async () => {
-    try {
-      plans = await api.plans()
-    } catch (e) {
-      plansFailed = String(e)
-    }
-  })
+  onMount(() =>
+    latest(
+      () => api.plans(),
+      (p) => (plans = p),
+      (e) => (plansFailed = String(e)),
+    ),
+  )
 
   const providers = $derived(providersOf(app.settings?.enabled_sources ?? []))
 
@@ -66,10 +66,22 @@
   const allLast = $derived(current.length > 0 && unknown === 0 && current.every((l) => l.forecast?.kind === 'safe' || l.forecast?.kind === 'idle'))
   const rowName = (l: LimitView) => limitWindow(limitName(l.provider, l.limit_id, accountOf(l)), l.window)
 
-  function refresh() {
-    api.limits().then((l) => (app.limits = l)).catch(() => {})
-    api.captureStatus().then((s) => (capture = s)).catch(() => {})
+  let stopLimits: (() => void) | null = null
+  let stopCapture: (() => void) | null = null
+  function reloadLimits(saved: boolean) {
+    if (!saved) return
+    stopLimits?.()
+    stopLimits = latest(() => api.limits(), (l) => (app.limits = l), () => {})
   }
+  function refresh() {
+    reloadLimits(true)
+    stopCapture?.()
+    stopCapture = latest(() => api.captureStatus(), (s) => (capture = s), () => {})
+  }
+  onDestroy(() => {
+    stopLimits?.()
+    stopCapture?.()
+  })
 
   // "Claude Max 5x", "ChatGPT Plus", "Google AI Pro": Google's plan names already carry the brand. A provider with several accounts has each one's plan.
   const BRAND: Partial<Record<Provider, string>> = { anthropic: 'Claude', openai: 'ChatGPT' }
@@ -163,9 +175,6 @@
   let draftValue = $state('')
   const draftProvider = $derived<Provider | undefined>(providers.includes(draft.provider) ? draft.provider : providers[0])
 
-  function reloadLimits(saved: boolean) {
-    if (saved) api.limits().then((l) => (app.limits = l)).catch(() => {})
-  }
   function addThreshold() {
     const v = parseNumber(draftValue) ?? 0
     if (!(v > 0) || !draftProvider) return

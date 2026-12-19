@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from '../lib/store.svelte'
   import { onSubscription } from '../lib/plans'
+  import { loadRefreshInfo, refresh } from '../lib/refresh.svelte'
   import { t } from '../lib/i18n.svelte'
   import LimitResume from '../components/LimitResume.svelte'
   import LimitHandoff from '../components/LimitHandoff.svelte'
@@ -13,6 +14,11 @@
   // a plan on any of Claude's accounts counts, not only the plan picked for Claude as a whole
   const claudePlan = $derived(claude && onSubscription(s ?? null, app.accounts, 'anthropic'))
   const codex = $derived(!!s?.enabled_sources.includes('codex'))
+  const showCache = $derived(claude || !!refresh.info?.installed)
+  $effect(() => {
+    void app.tick
+    if (!showCache) loadRefreshInfo()
+  })
 </script>
 
 <header class="bar">
@@ -30,7 +36,7 @@
 {#if claudePlan || s?.window_opener?.enabled}
   <WindowOpener />
 {/if}
-{#if claude}
+{#if showCache}
   <CacheRefreshCard />
 {/if}
 <AccountRouterCard />

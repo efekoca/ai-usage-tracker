@@ -73,4 +73,26 @@ describe('LimitNotices', () => {
     expect(mocks.openUrl).toHaveBeenCalledWith(verify)
     unmount(c)
   })
+
+  it('drops a stale captureStatus reply that arrives after a newer tick', async () => {
+    let resolveFirst: (s: CaptureStatus) => void = () => {}
+    mocks.captureStatus.mockImplementationOnce(() => new Promise<CaptureStatus>((r) => (resolveFirst = r)))
+    const c = mount(LimitNotices, { target: document.body })
+    await settle()
+
+    // second tick resolves cleanly with no error
+    mocks.captureStatus.mockResolvedValueOnce(status)
+    app.tick++
+    await settle()
+
+    // first tick finally resolves with a signed-out error, which must be ignored
+    resolveFirst({
+      ...status,
+      antigravity_candidates_found: true,
+      antigravity: { binary: '/u/agy', last_ok_ms: null, last_error: 'agy_not_signed_in' },
+    })
+    await settle()
+    expect(document.body.querySelector('.banner.warn')).toBeNull()
+    unmount(c)
+  })
 })

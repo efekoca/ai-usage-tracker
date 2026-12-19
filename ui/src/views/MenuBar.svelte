@@ -51,17 +51,13 @@
     const marks = [...pending]
     const trayPatch = Object.fromEntries(marks.filter(([k]) => k !== PANEL).map(([k]) => [k, $state.snapshot(tray[k as Key])])) as Partial<TraySettings>
     const panel = pending.has(PANEL) ? { modules: $state.snapshot(modules) as PanelModule[], value: panelValue } : null
-    let failed = false
     saveSettings((c) => ({ tray: { ...c.tray, ...trayPatch }, ...(panel ? { panel } : {}) }))
       .then(() => (saveError = ''))
-      .catch((e) => {
-        failed = true
-        saveError = t('common.saveFailed', { e: String(e) })
-      })
+      .catch((e) => (saveError = t('common.saveFailed', { e: String(e) })))
       .finally(() => {
         for (const [k, n] of marks) if (pending.get(k) === n) pending.delete(k)
-        // a refused save puts back what is saved, so the preview never shows a layout that is not
-        if (failed) sync()
+        // brings back what the backend kept (normalised on success, previous on failure)
+        sync()
       })
   }
   function later(k: Key | typeof PANEL) {

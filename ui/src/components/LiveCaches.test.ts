@@ -180,4 +180,57 @@ describe('the Live caches list', () => {
     empty.target.querySelector<HTMLButtonElement>('button.strip')!.click()
     expect([app.view, app.efficiencyTab]).toEqual(['efficiency', 'cache'])
   })
+
+  it('uses action-neutral errors for auto-refresh and untrack failures', async () => {
+    mocks.setCacheAuto.mockRejectedValueOnce('busy')
+    mocks.dropCache.mockRejectedValueOnce('locked')
+    const { row } = await render([cache({ project: 'notes' })])
+
+    row('notes').querySelector<HTMLButtonElement>('.menu-wrap > button')!.click()
+    flushSync()
+    row('notes').querySelector<HTMLElement>('[role="menuitemcheckbox"]')!.click()
+    await settle()
+    expect(row('notes').querySelector('.status.bad')?.textContent).toBe('Something went wrong: busy')
+
+    row('notes').querySelector<HTMLButtonElement>('.menu-wrap > button')!.click()
+    flushSync()
+    ;[...row('notes').querySelectorAll<HTMLElement>('[role="menuitem"]')].at(-1)!.click()
+    await settle()
+    expect(row('notes').querySelector('.status.bad')?.textContent).toBe('Something went wrong: locked')
+  })
+
+  it('resets the 6s error timeout on overwrite and clears timers on unmount', async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.setCacheAuto.mockRejectedValueOnce('first')
+      mocks.setCacheAuto.mockRejectedValueOnce('second')
+      mocks.liveCaches.mockResolvedValue([cache({ project: 'notes' })])
+      const target = document.body.appendChild(document.createElement('div'))
+      const c = mount(LiveCaches, { target })
+      await vi.advanceTimersByTimeAsync(10)
+      flushSync()
+      const row = () => target.querySelector('li')!
+
+      row().querySelector<HTMLButtonElement>('.menu-wrap > button')!.click()
+      flushSync()
+      row().querySelector<HTMLElement>('[role="menuitemcheckbox"]')!.click()
+      await vi.advanceTimersByTimeAsync(4000)
+      flushSync()
+      expect(row().querySelector('.status.bad')?.textContent).toBe('Something went wrong: first')
+
+      row().querySelector<HTMLButtonElement>('.menu-wrap > button')!.click()
+      flushSync()
+      row().querySelector<HTMLElement>('[role="menuitemcheckbox"]')!.click()
+      await vi.advanceTimersByTimeAsync(3000)
+      flushSync()
+      // 7s since first error, 3s since second: second error must still be visible
+      expect(row().querySelector('.status.bad')?.textContent).toBe('Something went wrong: second')
+
+      unmount(c)
+      target.remove()
+      await vi.advanceTimersByTimeAsync(10_000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

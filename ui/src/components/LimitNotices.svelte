@@ -22,7 +22,7 @@
 </script>
 
 <script lang="ts">
-  import { app, navigate } from '../lib/store.svelte'
+  import { app, latest, navigate } from '../lib/store.svelte'
   import { type CaptureStatus, type Provider } from '../lib/api'
   import { errorCode, formatCaptureError } from '../lib/captureError'
   import { onSubscription } from '../lib/plans'
@@ -37,7 +37,11 @@
 
   $effect(() => {
     void app.tick
-    api.captureStatus().then((s) => (st = s)).catch(() => {})
+    return latest(
+      () => api.captureStatus(),
+      (s) => (st = s),
+      () => {},
+    )
   })
 
   const sources = $derived(app.settings?.enabled_sources ?? [])

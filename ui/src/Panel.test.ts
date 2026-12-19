@@ -62,4 +62,17 @@ describe('the panel rescan button', () => {
     expect(await scan(0)).toBe(true)
     expect(await scan(2)).toBe(false)
   })
+
+  it('shows an error fallback when loading settings fails instead of leaving the panel blank', async () => {
+    mocks.api.appInfo.mockResolvedValue({ platform: 'macos' })
+    mocks.api.getSettings.mockRejectedValue('settings unreadable')
+    const target = document.body.appendChild(document.createElement('div'))
+    const c = mount(Panel, { target })
+    done.push(() => {
+      unmount(c)
+      target.remove()
+    })
+    await settle()
+    expect(target.querySelector('[role="alert"]')?.textContent).toContain('settings unreadable')
+  })
 })

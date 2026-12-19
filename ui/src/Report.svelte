@@ -111,7 +111,8 @@
   }
   const providers = $derived(providersOf((r?.by_tool ?? []).map((g) => g.key)))
   const valued = $derived(providers.filter((p) => (worth?.providers.find((x) => x.provider === p)?.events ?? 0) > 0))
-  const currentLimits = $derived((limits ?? []).filter((l) => l.active && (l.window === 'five_hour' || l.window === 'seven_day')))
+  const REPORT_WINDOWS = new Set(['five_hour', 'seven_day', 'seven_day_fable', 'one_day', 'thirty_day'])
+  const currentLimits = $derived((limits ?? []).filter((l) => l.active && REPORT_WINDOWS.has(l.window)))
   // several accounts of a provider are told apart, as in the app
   const accountOf = (l: LimitView) =>
     (accounts ?? []).some((a) => a.provider === l.provider) ? (l.account === null ? t('accounts.unknown') : nameAccount(l.account, l.provider, accounts ?? [], s?.account_names, true)) : ''

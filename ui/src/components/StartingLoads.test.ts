@@ -128,4 +128,14 @@ describe('the starting load of each project', () => {
     flushSync()
     expect(rows(target)).toHaveLength(10)
   })
+
+  it('formats OpenCode provider slugs as friendly names', async () => {
+    const target = await render([
+      load({ project_id: 1, project: 'api', tool: 'opencode', client: 'openrouter' }, [24_000]),
+      load({ project_id: 2, project: 'web', tool: 'opencode', client: 'github-copilot' }, [18_000]),
+    ])
+    const [a, b] = rows(target)
+    expect(a).toContain('OpenCode (OpenRouter)')
+    expect(b).toContain('OpenCode (GitHub Copilot)')
+  })
 })

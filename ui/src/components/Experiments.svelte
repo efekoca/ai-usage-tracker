@@ -42,7 +42,12 @@
   })
   $effect(() => {
     void app.tick
-    api.projects().then((p) => (projects = p)).catch(() => {})
+    void app.settings?.hide_project_names
+    return latest(
+      () => api.projects(),
+      (p) => (projects = p),
+      () => {},
+    )
   })
 
   // a marker's before and after cover the whole archive, so every tool can be picked, used this period or not

@@ -84,4 +84,50 @@ describe('a provider tile', () => {
     expect(target.querySelector('.mod.limit .lbl')?.textContent).toBe('Fable')
     expect(target.querySelector('.mod.limit .unit')?.textContent).toBe('Week')
   })
+
+  it('tints the brand icon only when tint_icons is enabled', () => {
+    const mod = { ...tile, kind: 'limit', provider: 'anthropic', window: 'five_hour', size: 'w', style: 'ring' } as PanelModule
+    const renderTint = (tint_icons: boolean) => {
+      const target = document.body.appendChild(document.createElement('div'))
+      const s = { ...settings, tint_icons, provider_colors: { anthropic: '#d97757' }, widget: { warn_at: 80, high_at: 95 }, panel: { value: 'app', modules: [mod] }, account_names: {} } as unknown as Settings
+      const c = mount(PanelGrid, { target, props: { modules: [mod], data: data(limit('anthropic', 'five_hour')), settings: s, now } })
+      flushSync()
+      done.push(() => {
+        unmount(c)
+        target.remove()
+      })
+      return target.querySelector<SVGElement>('.logo svg.brand')?.style.color ?? ''
+    }
+    expect(renderTint(true)).toBe('#d97757')
+    expect(renderTint(false)).toBe('')
+  })
+
+  it('resets the 6s refresh error timeout on overwrite and cleans up on unmount', async () => {
+    vi.useFakeTimers()
+    try {
+      const target = document.body.appendChild(document.createElement('div'))
+      const d = { caches: [cache(0)], cache_refresh: true } as unknown as PanelData
+      const c = mount(PanelGrid, { target, props: { modules: [tile], data: d, settings: { ...settings, cache_timer: true }, now } })
+      flushSync()
+      const btn = () => target.querySelector<HTMLButtonElement>('.crow .rf')!
+
+      refreshCache.mockRejectedValueOnce('first')
+      btn().click()
+      await vi.advanceTimersByTimeAsync(4000)
+      flushSync()
+      expect(target.querySelector('.crow .sub.bad')?.textContent).toContain('first')
+
+      refreshCache.mockRejectedValueOnce('second')
+      btn().click()
+      await vi.advanceTimersByTimeAsync(3000)
+      flushSync()
+      expect(target.querySelector('.crow .sub.bad')?.textContent).toContain('second')
+
+      unmount(c)
+      target.remove()
+      await vi.advanceTimersByTimeAsync(10_000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
