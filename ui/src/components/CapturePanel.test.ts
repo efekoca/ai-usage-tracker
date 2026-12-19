@@ -99,7 +99,7 @@ describe('CapturePanel consent for file-editing methods', () => {
 })
 
 describe('CapturePanel error presentation', () => {
-  it('shows a short badge, clean callout, verify link and sign-in steps for ineligible Antigravity accounts', async () => {
+  it('shows a short badge, clean callout and verify link without contradictory sign-in steps for ineligible Antigravity accounts', async () => {
     const verify = 'https://accounts.google.com/v3/signin/continue?plt=tok123&authuser'
     const target = await render(
       status({
@@ -111,7 +111,7 @@ describe('CapturePanel error presentation', () => {
     expect(row.querySelector('.title-line .badge.warn')?.textContent).toBe('Account not eligible')
     expect(row.querySelector('.err-box .err-text')?.textContent).toContain('not eligible for Antigravity')
     expect(row.querySelector('.err-box .err-text')?.textContent).not.toContain('https://')
-    expect(row.querySelector('.steps')).not.toBeNull()
+    expect(row.querySelector('.steps')).toBeNull()
 
     const verifyBtn = row.querySelector<HTMLButtonElement>('.err-box .err-actions .btn')!
     expect(verifyBtn.textContent).toContain('Verify account')

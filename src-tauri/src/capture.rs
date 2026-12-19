@@ -1091,11 +1091,11 @@ pub(crate) enum SignIn {
 pub(crate) fn sign_ins(app: &AppHandle, s: &Settings) -> [(Provider, SignIn); 3] {
     let rt = &app.state::<AppState>().capture;
     let providers = crate::commands::enabled_providers(s);
-    let of = |p: Provider, reads: bool, poll: &Mutex<PollStatus>, out: &str| {
+    let of = |p: Provider, reads: bool, poll: &Mutex<PollStatus>, outs: &[&str]| {
         let poll = poll.lock().unwrap();
         let state = match (reads && providers.contains(&p), poll.last_error.as_deref(), poll.last_ok_ms) {
             (false, ..) => SignIn::Clear,
-            (true, Some(e), _) if e == out => SignIn::Out,
+            (true, Some(e), _) if outs.contains(&log_poll_error(e)) => SignIn::Out,
             (true, None, Some(_)) => SignIn::Clear,
             _ => SignIn::Unknown,
         };
@@ -1103,9 +1103,14 @@ pub(crate) fn sign_ins(app: &AppHandle, s: &Settings) -> [(Provider, SignIn); 3]
     };
     [
         // an API plan has no limits to read
-        of(Provider::Anthropic, s.capture.claude_poll && s.plans.get("anthropic").map(String::as_str) != Some("api"), &rt.claude, claude_usage::NOT_SIGNED_IN),
-        of(Provider::OpenAI, s.capture.codex_poll && s.plans.get("openai").map(String::as_str) != Some("api"), &rt.codex, codex_limits::NOT_SIGNED_IN),
-        of(Provider::Google, s.capture.antigravity_poll && s.plans.get("google").map(String::as_str) != Some("api"), &rt.antigravity, antigravity_limits::NOT_SIGNED_IN),
+        of(Provider::Anthropic, s.capture.claude_poll && s.plans.get("anthropic").map(String::as_str) != Some("api"), &rt.claude, &[claude_usage::NOT_SIGNED_IN]),
+        of(Provider::OpenAI, s.capture.codex_poll && s.plans.get("openai").map(String::as_str) != Some("api"), &rt.codex, &[codex_limits::NOT_SIGNED_IN]),
+        of(
+            Provider::Google,
+            s.capture.antigravity_poll && s.plans.get("google").map(String::as_str) != Some("api"),
+            &rt.antigravity,
+            &[antigravity_limits::NOT_SIGNED_IN, antigravity_limits::NOT_ELIGIBLE],
+        ),
     ]
 }
 

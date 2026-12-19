@@ -67,4 +67,14 @@ describe('formatCaptureError', () => {
     expect(untrusted.summary).not.toContain('https://')
     expect(untrusted.detail).toContain('evil.example')
   })
+
+  it('does not misclassify transient network errors prefixed with Eligibility check failed', () => {
+    const dns = 'agy reported Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": dial tcp: lookup daily-cloudcode-pa.googleapis.com: no such host'
+    expect(errorCode(dns)).not.toBe('agy_not_eligible')
+    const view = formatCaptureError(dns)
+    expect(view.badge).toBe('Read failed')
+    expect(view.summary).not.toContain('not eligible for Antigravity')
+    expect(view.link).toBeNull()
+    expect(view.detail).toBe(dns)
+  })
 })

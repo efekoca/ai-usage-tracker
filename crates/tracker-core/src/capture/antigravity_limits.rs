@@ -106,9 +106,18 @@ pub const NO_USAGE: &str = "agy_no_usage";
 /// Extracts a Google account verification URL when agy includes one in its eligibility error.
 fn google_verify_url(text: &str) -> Option<&str> {
     text.split_whitespace().find_map(|tok| {
-        let url = tok.trim_end_matches(['.', ',', ')', ']', ';']);
+        let url = tok.trim_start_matches(['(', '[', '<', '"', '\'']).trim_end_matches(['.', ',', ')', ']', '>', ';', '"', '\'']);
         url.starts_with("https://accounts.google.com/").then_some(url)
     })
+}
+
+/// Only actual account eligibility / verification failures — not transient DNS/TLS errors that
+/// agy also prefixes with `Eligibility check failed:`.
+fn is_not_eligible(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    low.contains("not eligible for antigravity")
+        || low.contains("verify your account")
+        || (low.contains("eligibility check failed") && google_verify_url(text).is_some())
 }
 
 fn read_output(stdout: &str, stderr: &str, now_ms: i64) -> Result<Vec<LimitSnapshot>, String> {
@@ -123,10 +132,7 @@ fn read_output(stdout: &str, stderr: &str, now_ms: i64) -> Result<Vec<LimitSnaps
     if texts.into_iter().flatten().any(|t| t.to_ascii_lowercase().contains("authentication required")) {
         return Err(NOT_SIGNED_IN.into());
     }
-    if texts.into_iter().flatten().any(|t| {
-        let low = t.to_ascii_lowercase();
-        low.contains("eligibility check failed") || low.contains("not eligible for antigravity")
-    }) {
+    if texts.into_iter().flatten().any(is_not_eligible) {
         return Err(match texts.into_iter().flatten().find_map(google_verify_url) {
             Some(url) => format!("{NOT_ELIGIBLE}:{url}"),
             None => NOT_ELIGIBLE.into(),
@@ -249,8 +255,17 @@ mod tests {
         let no_link = json!({"status": "ERROR", "error": "Eligibility check failed: Your current account is not eligible for Antigravity."}).to_string();
         assert_eq!(read_output(&no_link, "", 1), Err(NOT_ELIGIBLE.to_owned()));
 
-        let spoofed = json!({"status": "ERROR", "error": "Eligibility check failed: https://accounts.google.com.evil.example/signin"}).to_string();
+        let spoofed = json!({"status": "ERROR", "error": "Eligibility check failed: Your current account is not eligible for Antigravity. https://accounts.google.com.evil.example/signin"}).to_string();
         assert_eq!(read_output(&spoofed, "", 1), Err(NOT_ELIGIBLE.to_owned()), "non-Google hosts are never passed through");
+
+        let quoted = json!({"status": "ERROR", "error": format!("Eligibility check failed: Verify your account at <{verify}>.")}).to_string();
+        assert_eq!(read_output(&quoted, "", 1), Err(format!("{NOT_ELIGIBLE}:{verify}")), "wrapped URLs trim symmetric brackets");
+
+        let dns = json!({"status": "ERROR", "error": "Eligibility check failed: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist\": dial tcp: lookup daily-cloudcode-pa.googleapis.com: no such host"}).to_string();
+        assert!(read_output(&dns, "", 1).unwrap_err().starts_with("agy reported "), "transient network errors are not misclassified as account ineligibility");
+
+        let tls = json!({"status": "ERROR", "error": "Eligibility check failed: failed to get profile picture: Get \"https://lh3.googleusercontent.com/a/xyz\": net/http: TLS handshake timeout"}).to_string();
+        assert!(read_output(&tls, "", 1).unwrap_err().starts_with("agy reported "), "TLS timeouts are not misclassified as account ineligibility");
     }
 
     #[cfg(unix)]

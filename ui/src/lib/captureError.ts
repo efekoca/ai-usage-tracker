@@ -33,12 +33,21 @@ export function splitErrorCode(raw: string): [string, string] {
   return at < 0 ? [raw, ''] : [raw.slice(0, at), raw.slice(at + 1)]
 }
 
+/** True only for real account eligibility/verification failures, not transient network errors. */
+function isEligibilityText(raw: string): boolean {
+  const low = raw.toLowerCase()
+  return (
+    low.includes('not eligible for antigravity') ||
+    low.includes('verify your account') ||
+    (low.includes('eligibility check failed') && firstTrustedUrl(raw, new Set(['accounts.google.com'])) !== null)
+  )
+}
+
 /** Recognizes both coded and legacy raw eligibility errors. */
 export function errorCode(raw: string): string {
   const [code] = splitErrorCode(raw.trim())
   if (has(`cap.msg.${code}`)) return code
-  const low = raw.toLowerCase()
-  if (low.includes('eligibility check failed') || low.includes('not eligible for antigravity')) return 'agy_not_eligible'
+  if (isEligibilityText(raw)) return 'agy_not_eligible'
   return code
 }
 
@@ -101,8 +110,7 @@ export function formatCaptureError(rawInput: string): CaptureErrorView {
     }
   }
 
-  const low = raw.toLowerCase()
-  if (low.includes('eligibility check failed') || low.includes('not eligible for antigravity')) {
+  if (isEligibilityText(raw)) {
     const link = firstTrustedUrl(raw, new Set(['accounts.google.com']))
     return {
       badge: t('cap.err.notEligible'),

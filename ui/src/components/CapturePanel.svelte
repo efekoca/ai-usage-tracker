@@ -117,7 +117,7 @@
     antigravity: 'https://antigravity.google/docs/getting-started?tab=cli',
   }
   // a Codex with an API key has no limits until it signs in with ChatGPT
-  const SIGN_IN = { claude: ['claude_no_plan_limits'], codex: ['codex_not_signed_in', 'codex_no_plan_limits'], antigravity: ['agy_not_signed_in', 'agy_not_eligible'] } as const
+  const SIGN_IN = { claude: ['claude_no_plan_limits'], codex: ['codex_not_signed_in', 'codex_no_plan_limits'], antigravity: ['agy_not_signed_in'] } as const
   const signIn = (kind: string) =>
     !!st &&
     (kind === 'claude' || kind === 'codex' || kind === 'antigravity') &&
