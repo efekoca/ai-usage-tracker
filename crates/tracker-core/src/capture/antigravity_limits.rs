@@ -7,9 +7,10 @@
 //! share one pool (`gemini-5h`, `gemini-weekly`), Claude and GPT-OSS another (`3p-…`).
 
 use crate::discovery::Env;
-use crate::model::{parse_ts_ms, Accuracy, LimitSnapshot, Provider, Tool};
+use crate::model::{account_digest, parse_ts_ms, Accuracy, LimitSnapshot, Provider, Tool};
 use crate::sources::{f64_at, str_at};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -43,6 +44,124 @@ pub fn candidates(env: &Env, configured: Option<&Path>) -> Vec<PathBuf> {
 
 pub fn find_agy(env: &Env, configured: Option<&Path>) -> Option<PathBuf> {
     candidates(env, configured).into_iter().find(|p| p.is_file())
+}
+
+/// An Antigravity profile home to poll. `gemini_home: None` uses the CLI's default home
+/// (`~/.gemini` / inherited `GEMINI_HOME`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    pub gemini_home: Option<PathBuf>,
+    /// Hashed profile digest when polling multiple or non-default profiles; `None` when only the
+    /// default `~/.gemini` profile exists so single-profile behavior stays unchanged.
+    pub account: Option<String>,
+}
+
+fn t3code_homes(env: &Env) -> Vec<PathBuf> {
+    if let Some(h) = &env.t3code_home {
+        vec![PathBuf::from(h)]
+    } else if let Some(h) = &env.home {
+        vec![h.join(".k2"), h.join(".t3")]
+    } else {
+        Vec::new()
+    }
+}
+
+fn has_profile_data(home: &Path) -> bool {
+    let acp = home.join("antigravity-acp");
+    let cli = home.join("antigravity-cli");
+    acp.join("antigravity-oauth-token").is_file()
+        || cli.join("antigravity-oauth-token").is_file()
+        || acp.join("conversations").is_dir()
+        || cli.join("conversations").is_dir()
+}
+
+fn installation_ids(home: &Path) -> Vec<String> {
+    let mut ids = Vec::new();
+    for surface in ["antigravity-acp", "antigravity-cli", "antigravity"] {
+        let Ok(raw) = std::fs::read_to_string(home.join(surface).join("installation_id")) else { continue };
+        let id = raw.trim();
+        if !id.is_empty() && id.len() <= 128 && !ids.iter().any(|x| x == id) {
+            ids.push(id.to_owned());
+        }
+    }
+    ids
+}
+
+fn profile_digest(id: Option<&str>, canon: Option<&Path>) -> String {
+    if let Some(id) = id {
+        account_digest(&format!("antigravity:{id}"))
+    } else if let Some(p) = canon {
+        account_digest(&format!("antigravity-home:{}", p.to_string_lossy()))
+    } else {
+        account_digest("antigravity:default")
+    }
+}
+
+/// Discovers distinct Antigravity profile homes to poll: the default `~/.gemini` plus K2/T3 Code
+/// managed instances under `<home>/{userdata,dev}/providers/antigravity/<instance>` that hold
+/// auth or conversation data, deduplicated by canonical path and installation id.
+pub fn profiles(env: &Env) -> Vec<Profile> {
+    let default_dir = env.home.as_ref().map(|h| h.join(".gemini"));
+    let default_exists = default_dir.as_deref().is_some_and(Path::is_dir);
+    let mut seen_paths: HashSet<PathBuf> = HashSet::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut default_canon = None;
+    let mut default_id = None;
+    if let Some(dir) = default_dir.as_deref().filter(|d| d.is_dir()) {
+        let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        seen_paths.insert(canon.clone());
+        default_canon = Some(canon);
+        let ids = installation_ids(dir);
+        default_id = ids.first().cloned();
+        seen_ids.extend(ids);
+    }
+
+    let mut candidates = Vec::new();
+    for base in t3code_homes(env) {
+        for state in ["userdata", "dev"] {
+            let Ok(rd) = std::fs::read_dir(base.join(state).join("providers").join("antigravity")) else { continue };
+            let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+            entries.sort();
+            candidates.extend(entries);
+        }
+    }
+
+    let mut managed: Vec<(PathBuf, PathBuf, Option<String>)> = Vec::new();
+    for dir in candidates {
+        if !has_profile_data(&dir) {
+            continue;
+        }
+        let canon = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        if !seen_paths.insert(canon.clone()) {
+            continue;
+        }
+        let ids = installation_ids(&dir);
+        if ids.iter().any(|id| seen_ids.contains(id)) {
+            continue;
+        }
+        let primary_id = ids.first().cloned();
+        seen_ids.extend(ids);
+        managed.push((dir, canon, primary_id));
+    }
+
+    if managed.is_empty() {
+        return vec![Profile { gemini_home: None, account: None }];
+    }
+
+    let mut out = Vec::with_capacity(managed.len() + usize::from(default_exists));
+    if default_exists {
+        out.push(Profile {
+            gemini_home: None,
+            account: Some(profile_digest(default_id.as_deref(), default_canon.as_deref())),
+        });
+    }
+    for (dir, canon, id) in managed {
+        out.push(Profile {
+            gemini_home: Some(dir),
+            account: Some(profile_digest(id.as_deref(), Some(&canon))),
+        });
+    }
+    out
 }
 
 fn window_of(w: &str) -> Option<&'static str> {
@@ -141,7 +260,7 @@ fn read_output(stdout: &str, stderr: &str, now_ms: i64) -> Result<Vec<LimitSnaps
     Err(failed.map_or(NO_USAGE.into(), |status| format!("agy reported {}", told.unwrap_or(status))))
 }
 
-pub fn query(bin: &Path, work_dir: &Path, timeout: Duration, now_ms: i64) -> Result<Vec<LimitSnapshot>, String> {
+pub fn query(bin: &Path, work_dir: &Path, gemini_home: Option<&Path>, timeout: Duration, now_ms: i64) -> Result<Vec<LimitSnapshot>, String> {
     let mut cmd = Command::new(bin);
     cmd.args(["-p", "/usage", "--output-format", "json", "--print-timeout"])
         .arg(format!("{}s", timeout.as_secs().max(1)))
@@ -151,6 +270,9 @@ pub fn query(bin: &Path, work_dir: &Path, timeout: Duration, now_ms: i64) -> Res
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(home) = gemini_home {
+        cmd.env("GEMINI_HOME", home);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -177,9 +299,16 @@ pub fn query(bin: &Path, work_dir: &Path, timeout: Duration, now_ms: i64) -> Res
         let _ = (&mut stderr).take(1 << 16).read_to_end(&mut buf);
         let _ = err_tx.send(buf);
     });
-    let out = rx.recv_timeout(timeout + Duration::from_secs(5));
-    super::stop_tree(&mut child, None, super::EXIT_GRACE);
-    let out = out.map_err(|_| "agy did not answer in time".to_string())?;
+    let out = match rx.recv_timeout(timeout + Duration::from_secs(5)) {
+        Ok(out) => {
+            super::stop_tree(&mut child, None, super::EXIT_GRACE);
+            out
+        }
+        Err(_) => {
+            super::kill_tree(&mut child);
+            return Err("agy did not answer in time".to_string());
+        }
+    };
     let errors = err_rx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
     read_output(&String::from_utf8_lossy(&out), &String::from_utf8_lossy(&errors), now_ms)
 }
@@ -276,7 +405,7 @@ mod tests {
         let bin = dir.path().join("agy");
         std::fs::write(&bin, "#!/bin/sh\necho 'Error: authentication required.' >&2\necho '{\"status\":\"ERROR\"}'\n").unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(query(&bin, dir.path(), Duration::from_secs(5), 0), Err(NOT_SIGNED_IN.to_owned()));
+        assert_eq!(query(&bin, dir.path(), None, Duration::from_secs(5), 0), Err(NOT_SIGNED_IN.to_owned()));
     }
 
     #[test]
@@ -300,8 +429,95 @@ mod tests {
     }
 
     #[test]
+    fn profiles_discover_and_deduplicate_default_and_managed_homes() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_owned();
+        let env = Env { home: Some(home.clone()), ..Default::default() };
+        // single profile: default only, no account digest added
+        assert_eq!(profiles(&env), vec![Profile { gemini_home: None, account: None }]);
+
+        // create default ~/.gemini + two K2 userdata profiles + duplicate dev profile + empty profile
+        std::fs::create_dir_all(home.join(".gemini/antigravity-cli")).unwrap();
+        std::fs::write(home.join(".gemini/antigravity-cli/installation_id"), "id-default\n").unwrap();
+
+        let p1 = home.join(".k2/userdata/providers/antigravity/inst1");
+        std::fs::create_dir_all(p1.join("antigravity-acp")).unwrap();
+        std::fs::write(p1.join("antigravity-acp/antigravity-oauth-token"), "tok1").unwrap();
+        std::fs::write(p1.join("antigravity-acp/installation_id"), "id-one\n").unwrap();
+
+        // duplicate installation_id in dev must be deduplicated
+        let p1_dup = home.join(".k2/dev/providers/antigravity/inst1-dup");
+        std::fs::create_dir_all(p1_dup.join("antigravity-acp")).unwrap();
+        std::fs::write(p1_dup.join("antigravity-acp/antigravity-oauth-token"), "tok1").unwrap();
+        std::fs::write(p1_dup.join("antigravity-acp/installation_id"), "id-one").unwrap();
+
+        // second distinct profile identified by conversations dir without installation_id
+        let p2 = home.join(".t3/userdata/providers/antigravity/inst2");
+        std::fs::create_dir_all(p2.join("antigravity-acp/conversations")).unwrap();
+
+        // empty profile without token or conversations is skipped
+        let empty = home.join(".k2/userdata/providers/antigravity/inst-empty");
+        std::fs::create_dir_all(empty.join("antigravity-acp")).unwrap();
+
+        let got = profiles(&env);
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert_eq!(got[0].gemini_home, None);
+        assert_eq!(got[1].gemini_home.as_deref(), Some(p1.as_path()));
+        assert_eq!(got[2].gemini_home.as_deref(), Some(p2.as_path()));
+        // every account is a 16-char hex digest, distinct, never leaking raw path or token
+        let accounts: HashSet<&str> = got.iter().filter_map(|p| p.account.as_deref()).collect();
+        assert_eq!(accounts.len(), 3);
+        for acc in &accounts {
+            assert!(crate::model::is_account_digest(acc), "{acc}");
+            assert!(!acc.contains("inst") && !acc.contains("tok"));
+        }
+
+        // T3CODE_HOME overrides ~/.k2 and ~/.t3
+        let custom = dir.path().join("custom-k2");
+        let p_custom = custom.join("userdata/providers/antigravity/only");
+        std::fs::create_dir_all(p_custom.join("antigravity-acp")).unwrap();
+        std::fs::write(p_custom.join("antigravity-acp/antigravity-oauth-token"), "tokc").unwrap();
+        let custom_env = Env { home: None, t3code_home: Some(custom.to_string_lossy().into_owned()), ..Default::default() };
+        let custom_profiles = profiles(&custom_env);
+        assert_eq!(custom_profiles.len(), 1);
+        assert_eq!(custom_profiles[0].gemini_home.as_deref(), Some(p_custom.as_path()));
+        assert!(custom_profiles[0].account.as_deref().is_some_and(crate::model::is_account_digest));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn query_passes_gemini_home_and_kills_on_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let home_a = dir.path().join("home-a");
+        std::fs::create_dir_all(&home_a).unwrap();
+        let bin = dir.path().join("agy");
+        let body = sample().to_string();
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\nif [ \"$GEMINI_HOME\" = \"{}\" ]; then printf '%s\\n' '{}'; else echo 'Error: authentication required.' >&2; fi\n",
+                home_a.display(),
+                body
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(query(&bin, dir.path(), Some(&home_a), Duration::from_secs(5), 9).map(|s| s.len()), Ok(4));
+        assert_eq!(query(&bin, dir.path(), None, Duration::from_secs(5), 9), Err(NOT_SIGNED_IN.to_owned()));
+
+        // timeout kills the child directly without waiting an extra EXIT_GRACE
+        let hang = dir.path().join("agy-hang");
+        std::fs::write(&hang, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&hang, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(query(&hang, dir.path(), None, Duration::from_secs(0), 9), Err("agy did not answer in time".to_owned()));
+        assert!(started.elapsed() < Duration::from_secs(7), "should kill directly on timeout without extra grace: {:?}", started.elapsed());
+    }
+
+    #[test]
     fn a_missing_binary_is_an_error_not_a_panic() {
         let missing = std::env::temp_dir().join("aiut-nope").join(super::super::exe("agy"));
-        assert!(query(&missing, &std::env::temp_dir(), Duration::from_secs(1), 0).is_err());
+        assert!(query(&missing, &std::env::temp_dir(), None, Duration::from_secs(1), 0).is_err());
     }
 }

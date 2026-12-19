@@ -10,6 +10,7 @@ use crate::discovery::{codex_homes, Env, ExtraPaths};
 use crate::model::{account_digest, window_name, Accuracy, LimitSnapshot, Provider, Tool};
 use crate::sources::{f64_at, i64_at, str_at};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -112,6 +113,10 @@ fn parse_version(out: &str) -> Option<Version> {
 }
 
 fn run_cli(bin: &Path, arg: &str) -> Option<String> {
+    run_cli_with_timeout(bin, arg, Duration::from_secs(10))
+}
+
+fn run_cli_with_timeout(bin: &Path, arg: &str, timeout: Duration) -> Option<String> {
     let mut cmd = Command::new(bin);
     cmd.arg(arg).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -133,18 +138,14 @@ fn run_cli(bin: &Path, arg: &str) -> Option<String> {
         let _ = std::io::Read::read_to_end(&mut std::io::Read::take(&mut stdout, 64 << 10), &mut buf);
         let _ = tx.send(buf);
     });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            _ => {
-                super::kill_tree(&mut child);
-                return None;
-            }
+    let out = match rx.recv_timeout(timeout) {
+        Ok(out) => out,
+        Err(_) => {
+            super::kill_tree(&mut child);
+            return None;
         }
-    }
-    let out = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()).max(Duration::from_secs(1))).ok()?;
+    };
+    super::stop_tree(&mut child, None, super::EXIT_GRACE);
     Some(String::from_utf8_lossy(&out).into_owned())
 }
 
@@ -186,10 +187,68 @@ pub const NOT_SIGNED_IN: &str = "codex_not_signed_in";
 /// An answer without limits: only a ChatGPT sign-in has them, so an API key gets none.
 pub const NO_PLAN_LIMITS: &str = "codex_no_plan_limits";
 
-pub fn query(bin: &Path, timeout: Duration, now_ms: i64) -> Result<Vec<LimitSnapshot>, String> {
+/// Distinct Codex homes to poll for limits: `discovery::codex_homes` plus K2/T3 Code Codex shadow
+/// homes that hold their own `auth.json`, deduplicated by canonical directory and `auth.json`
+/// target so homes sharing a symlinked `auth.json` are never polled twice. `None` denotes the
+/// default `~/.codex` home (leaving `CODEX_HOME` unset).
+pub fn poll_homes(env: &Env, extra: &ExtraPaths) -> Vec<Option<PathBuf>> {
+    let mut candidates = codex_homes(env, extra);
+    let t3_bases: Vec<PathBuf> = if let Some(h) = &env.t3code_home {
+        vec![PathBuf::from(h)]
+    } else if let Some(h) = &env.home {
+        vec![h.join(".k2"), h.join(".t3")]
+    } else {
+        Vec::new()
+    };
+    for base in t3_bases {
+        for state in ["userdata", "dev"] {
+            let Ok(rd) = std::fs::read_dir(base.join(state).join("providers").join("codex")) else { continue };
+            let mut entries: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path().join("shadow"))
+                .filter(|shadow| shadow.join("auth.json").is_file())
+                .collect();
+            entries.sort();
+            candidates.extend(entries);
+        }
+    }
+
+    let default_home = env.codex_home.is_none().then(|| env.home.as_ref().map(|h| h.join(".codex"))).flatten();
+    let mut seen_homes: HashSet<PathBuf> = HashSet::new();
+    let mut seen_auth: HashSet<PathBuf> = HashSet::new();
+    let mut out = Vec::new();
+    for (idx, home) in candidates.into_iter().enumerate() {
+        if idx > 0 && !home.is_dir() {
+            continue;
+        }
+        let canon_home = std::fs::canonicalize(&home).unwrap_or_else(|_| home.clone());
+        if !seen_homes.insert(canon_home) {
+            continue;
+        }
+        if let Ok(canon_auth) = std::fs::canonicalize(home.join("auth.json"))
+            && !seen_auth.insert(canon_auth)
+        {
+            continue;
+        }
+        if default_home.as_deref() == Some(home.as_path()) {
+            out.push(None);
+        } else {
+            out.push(Some(home));
+        }
+    }
+    if out.is_empty() {
+        out.push(None);
+    }
+    out
+}
+
+pub fn query(bin: &Path, codex_home: Option<&Path>, timeout: Duration, now_ms: i64) -> Result<Vec<LimitSnapshot>, String> {
     let mut cmd = Command::new(bin);
     // even when the user's config.toml turns analytics on
     cmd.args(["-c", "analytics.enabled=false", "app-server"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    if let Some(home) = codex_home {
+        cmd.env("CODEX_HOME", home);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -315,17 +374,17 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(query(&bin, Duration::from_secs(5), 0), Err(NOT_SIGNED_IN.to_owned()));
+        assert_eq!(query(&bin, None, Duration::from_secs(5), 0), Err(NOT_SIGNED_IN.to_owned()));
 
         std::fs::write(
             &bin,
             "#!/bin/sh\nread l; echo '{\"id\":0,\"result\":{}}'\nread l; read l\necho '{\"error\":{\"code\":-32603,\"message\":\"failed to fetch codex rate limits: GET https://chatgpt.com/backend-api/wham/usage failed: 401 Unauthorized\"},\"id\":1}'\nsleep 1\n",
         )
         .unwrap();
-        assert_eq!(query(&bin, Duration::from_secs(5), 0), Err(NOT_SIGNED_IN.to_owned()), "an expired sign-in");
+        assert_eq!(query(&bin, None, Duration::from_secs(5), 0), Err(NOT_SIGNED_IN.to_owned()), "an expired sign-in");
 
         std::fs::write(&bin, "#!/bin/sh\nread l; echo '{\"id\":0,\"result\":{}}'\nread l; read l\necho '{\"id\":1,\"result\":{}}'\nsleep 1\n").unwrap();
-        assert_eq!(query(&bin, Duration::from_secs(5), 0), Err(NO_PLAN_LIMITS.to_owned()), "an answer without limits is no sign-out");
+        assert_eq!(query(&bin, None, Duration::from_secs(5), 0), Err(NO_PLAN_LIMITS.to_owned()), "an answer without limits is no sign-out");
     }
 
     #[test]
@@ -372,10 +431,76 @@ mod tests {
         assert!(!has_no_daemon(&dir.path().join("missing")));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn poll_homes_deduplicates_symlinked_auth_and_query_sets_codex_home() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_owned();
+        let default_codex = home.join(".codex");
+        std::fs::create_dir_all(default_codex.join("sessions")).unwrap();
+        std::fs::write(default_codex.join("auth.json"), "{}").unwrap();
+
+        // K2 shadow sharing auth.json via symlink must not be polled twice
+        let linked = home.join(".k2/userdata/providers/codex/c_linked/shadow");
+        std::fs::create_dir_all(&linked).unwrap();
+        symlink(default_codex.join("auth.json"), linked.join("auth.json")).unwrap();
+        symlink(default_codex.join("sessions"), linked.join("sessions")).unwrap();
+
+        // K2 shadow with its own auth.json (even with symlinked sessions) MUST be polled
+        let own = home.join(".k2/userdata/providers/codex/c_own/shadow");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("auth.json"), "{}").unwrap();
+        symlink(default_codex.join("sessions"), own.join("sessions")).unwrap();
+
+        // extra home with its own auth.json
+        let extra_home = dir.path().join("extra-codex");
+        std::fs::create_dir_all(&extra_home).unwrap();
+        std::fs::write(extra_home.join("auth.json"), "{}").unwrap();
+
+        let env = Env { home: Some(home.clone()), ..Default::default() };
+        let extra = ExtraPaths { codex_homes: vec![extra_home.clone()], ..Default::default() };
+        let homes = poll_homes(&env, &extra);
+        assert_eq!(homes, vec![None, Some(extra_home.clone()), Some(own.clone())]);
+
+        // query passes CODEX_HOME when provided
+        let bin = dir.path().join("codex");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\nread l; echo '{{\"id\":0,\"result\":{{}}}}'\nread l; read l\nif [ \"$CODEX_HOME\" = \"{}\" ]; then echo '{{\"id\":1,\"result\":{{\"accountId\":\"acc-b\",\"rateLimits\":{{\"primary\":{{\"usedPercent\":20,\"windowDurationMins\":300}}}}}}}}'; else echo '{{\"error\":{{\"code\":-32600,\"message\":\"codex account authentication required\"}},\"id\":1}}'; fi\n",
+                own.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let snaps = query(&bin, Some(&own), Duration::from_secs(5), 10).unwrap();
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].account.as_deref(), Some(account_digest("acc-b").as_str()));
+        assert_eq!(query(&bin, None, Duration::from_secs(5), 10), Err(NOT_SIGNED_IN.to_owned()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_cli_kills_grandchildren_when_stdout_times_out() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mark = dir.path().join("leaked");
+        let bin = dir.path().join("codex");
+        // child spawns a grandchild holding stdout open and exits immediately
+        std::fs::write(&bin, format!("#!/bin/sh\n(sleep 1; touch '{}') &\nexit 0\n", mark.display())).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = Instant::now();
+        assert_eq!(run_cli_with_timeout(&bin, "--version", Duration::from_millis(250)), None);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(!mark.exists(), "grandchild holding stdout open must be killed on timeout");
+    }
+
     #[test]
     fn a_missing_binary_is_an_error_not_a_panic() {
         let missing = std::env::temp_dir().join("aiut-nope").join(super::super::exe("codex"));
-        assert!(query(&missing, Duration::from_secs(1), 0).is_err());
+        assert!(query(&missing, None, Duration::from_secs(1), 0).is_err());
     }
 
     #[cfg(not(windows))]

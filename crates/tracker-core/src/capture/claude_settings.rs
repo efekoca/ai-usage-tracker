@@ -134,6 +134,16 @@ pub struct CaptureState {
     /// Our hook in Codex's `hooks.json`.
     #[serde(default)]
     pub codex_handoff: Option<super::codex_hooks::CodexHookChange>,
+    /// Additional Codex `hooks.json` files when multiple distinct Codex homes are present.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub codex_handoff_extra: Vec<super::codex_hooks::CodexHookChange>,
+}
+
+impl CaptureState {
+    /// Every recorded Codex handoff hook change (primary plus any additional distinct homes).
+    pub fn all_codex_handoff(&self) -> Vec<&super::codex_hooks::CodexHookChange> {
+        self.codex_handoff.iter().chain(self.codex_handoff_extra.iter()).collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -833,6 +843,17 @@ pub fn install_otel(st: &mut CaptureState, data_dir: &Path, settings_file: &Path
     record_then_write(st, data_dir, |s| &mut s.otel, change, &backup, || write_doc(settings_file, &doc, &original))
 }
 
+/// Whether Claude Code's settings still hold every telemetry entry we installed (the user or a
+/// settings reset may have removed or changed them since).
+pub fn otel_in_place(change: &OtelChange) -> bool {
+    !change.added.is_empty()
+        && read_doc(&change.settings_file).is_ok_and(|(doc, _)| {
+            doc.get("env")
+                .and_then(Value::as_object)
+                .is_some_and(|env| change.added.iter().all(|(k, v)| env.get(k).and_then(Value::as_str) == Some(v.as_str())))
+        })
+}
+
 /// Only while our entries are still exactly as written.
 pub fn add_otel_token(st: &mut CaptureState, data_dir: &Path, token: &str) -> Result<bool, SettingsError> {
     let Some(ch) = st.otel.clone().filter(|c| c.token().is_none()) else { return Ok(false) };
@@ -1530,6 +1551,30 @@ mod tests {
         fs::write(&file, r#"{"model": "opus", "statusLine": {"type": "command", "command": "mine"}}"#).unwrap();
         install_statusline(&mut st, &data, &file, "aiut --statusline", 2).unwrap();
         assert_eq!(fs::read_dir(data.join("backups")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn otel_in_place_detects_missing_or_edited_entries() {
+        let (_d, file, data) = setup(Some(r#"{"env": {"MY_VAR": "1"}}"#));
+        let mut st = CaptureState::default();
+        let ch = install_otel(&mut st, &data, &file, 43180, "tok", 1).unwrap();
+        assert!(otel_in_place(&ch));
+
+        // editing one entry means ours is no longer in place
+        let mut doc = read(&file);
+        doc["env"]["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"] = json!("http://127.0.0.1:9999/v1/logs");
+        fs::write(&file, doc.to_string()).unwrap();
+        assert!(!otel_in_place(&ch));
+
+        // removing an entry also means not in place
+        let mut doc = read(&file);
+        doc["env"].as_object_mut().unwrap().remove("OTEL_LOGS_EXPORTER");
+        fs::write(&file, doc.to_string()).unwrap();
+        assert!(!otel_in_place(&ch));
+
+        // deleting settings.json also means not in place
+        fs::remove_file(&file).unwrap();
+        assert!(!otel_in_place(&ch));
     }
 
     #[test]

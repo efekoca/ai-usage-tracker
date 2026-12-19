@@ -16,6 +16,7 @@ use crate::discovery::{claude_config_roots, Env, ExtraPaths};
 use crate::model::{parse_ts_ms, Accuracy, LimitSnapshot, Provider, Tool};
 use crate::sources::{f64_at, str_at};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -91,6 +92,52 @@ pub fn find_claude(env: &Env, configured: Option<&Path>) -> Option<PathBuf> {
 pub fn config_dir(env: &Env, extra: &ExtraPaths) -> Option<PathBuf> {
     env.claude_config_dir.as_ref()?;
     claude_config_roots(env, extra).into_iter().find(|p| p.is_dir())
+}
+
+/// A Claude Code config root to poll for plan limits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PollTarget {
+    /// Config folder (used to read `.claude.json` and `settings.json`).
+    pub root: PathBuf,
+    /// Value passed as `CLAUDE_CONFIG_DIR`; `None` runs against Claude Code's default home.
+    pub config_dir: Option<PathBuf>,
+    /// Signed-in organisation digest from `.claude.json`, if known.
+    pub account: Option<String>,
+}
+
+/// Distinct signed-in Claude Code config roots from [`claude_config_roots`], deduplicated by
+/// canonical root path, config file, and signed-in organisation so two roots sharing an account
+/// are never polled twice. Falls back to the primary root when no folder carries a known sign-in.
+pub fn poll_targets(env: &Env, extra: &ExtraPaths) -> Vec<PollTarget> {
+    let mut seen_roots: HashSet<PathBuf> = HashSet::new();
+    let mut seen_files: HashSet<PathBuf> = HashSet::new();
+    let mut seen_accounts: HashSet<String> = HashSet::new();
+    let mut signed = Vec::new();
+    for root in claude_config_roots(env, extra).into_iter().filter(|p| p.is_dir()) {
+        let canon_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        if !seen_roots.insert(canon_root) {
+            continue;
+        }
+        let cfg_file = super::claude_signin::config_file(env, &root);
+        let canon_file = std::fs::canonicalize(&cfg_file).unwrap_or_else(|_| cfg_file.clone());
+        if !seen_files.insert(canon_file) {
+            continue;
+        }
+        let Some(account) = super::claude_signin::signed_in(&cfg_file).ok().flatten() else {
+            continue;
+        };
+        if !seen_accounts.insert(account.clone()) {
+            continue;
+        }
+        let cfg = (!super::claude_signin::is_default_home_config(env, &root)).then(|| root.clone());
+        signed.push(PollTarget { root, config_dir: cfg, account: Some(account) });
+    }
+    if !signed.is_empty() {
+        return signed;
+    }
+    let cfg = config_dir(env, extra);
+    let root = cfg.clone().or_else(|| env.home.as_ref().map(|h| h.join(".claude")));
+    root.into_iter().map(|root| PollTarget { root, config_dir: cfg.clone(), account: None }).collect()
 }
 
 /// What Claude Code answers without a plan (see [`UsageError::NotAvailable`]).
@@ -171,8 +218,13 @@ fn headless(bin: &Path, work_dir: &Path, config_dir: Option<&Path>, more: &[&str
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .envs(QUIET_ENV);
-    if let Some(dir) = config_dir {
-        cmd.env("CLAUDE_CONFIG_DIR", dir);
+    match config_dir {
+        Some(dir) => {
+            cmd.env("CLAUDE_CONFIG_DIR", dir);
+        }
+        None => {
+            cmd.env_remove("CLAUDE_CONFIG_DIR");
+        }
     }
     #[cfg(windows)]
     {
@@ -436,6 +488,73 @@ mod tests {
         std::fs::create_dir_all(&app).unwrap();
         let env = Env { home: None, roaming: Some(dir.path().to_owned()), local: None, claude_config_dir: None, codex_home: None, antigravity_data_dir: None, t3code_home: None, xdg_data_home: None, opencode_db: None };
         assert!(candidates(&env, None).contains(&app.join("claude")));
+    }
+
+    #[test]
+    fn poll_targets_discovers_distinct_signed_in_roots_and_deduplicates_orgs() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_owned();
+        let org_a = "11111111-1111-4111-8111-111111111111";
+        let org_b = "22222222-2222-4222-8222-222222222222";
+        let write_signin = |file: PathBuf, org: Option<&str>| {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let body = match org {
+                Some(o) => format!(r#"{{"oauthAccount":{{"organizationUuid":"{o}"}}}}"#),
+                None => "{}".into(),
+            };
+            std::fs::write(file, body).unwrap();
+        };
+        let default_root = home.join(".claude");
+        std::fs::create_dir_all(&default_root).unwrap();
+        write_signin(home.join(".claude.json"), Some(org_a));
+
+        // K2 managed home with a second distinct org
+        let k2_b = home.join(".k2/userdata/providers/claudeAgent/ca_b/home");
+        write_signin(k2_b.join(".claude.json"), Some(org_b));
+        // K2 managed home with duplicate org_a must not be polled twice
+        let k2_dup = home.join(".k2/userdata/providers/claudeAgent/ca_dup/home");
+        write_signin(k2_dup.join(".claude.json"), Some(org_a));
+        // unsigned K2 managed home is skipped when signed-in roots exist
+        let k2_out = home.join(".k2/userdata/providers/claudeAgent/ca_out/home");
+        write_signin(k2_out.join(".claude.json"), None);
+
+        let env = Env { home: Some(home.clone()), ..Default::default() };
+        let targets = poll_targets(&env, &ExtraPaths::default());
+        assert_eq!(
+            targets,
+            vec![
+                PollTarget { root: default_root.clone(), config_dir: None, account: Some(crate::model::claude_account(org_a)) },
+                PollTarget { root: k2_b.clone(), config_dir: Some(k2_b.clone()), account: Some(crate::model::claude_account(org_b)) },
+            ]
+        );
+
+        // when CLAUDE_CONFIG_DIR points elsewhere and ~/.claude is in extra_paths, ~/.claude still reads ~/.claude.json with config_dir: None
+        let env_set = Env { claude_config_dir: Some(k2_b.to_string_lossy().into_owned()), ..env };
+        let extra = ExtraPaths { claude_config_dirs: vec![default_root.clone()], ..Default::default() };
+        let targets_set = poll_targets(&env_set, &extra);
+        assert_eq!(
+            targets_set,
+            vec![
+                PollTarget { root: k2_b.clone(), config_dir: Some(k2_b.clone()), account: Some(crate::model::claude_account(org_b)) },
+                PollTarget { root: default_root, config_dir: None, account: Some(crate::model::claude_account(org_a)) },
+            ]
+        );
+
+        // fallback when no root has a known sign-in
+        let empty = tempfile::tempdir().unwrap();
+        let empty_env = Env { home: Some(empty.path().to_owned()), ..Default::default() };
+        assert_eq!(
+            poll_targets(&empty_env, &ExtraPaths::default()),
+            vec![PollTarget { root: empty.path().join(".claude"), config_dir: None, account: None }]
+        );
+
+        // headless strips inherited CLAUDE_CONFIG_DIR when config_dir is None
+        let cmd_none = headless(Path::new("claude"), dir.path(), None, &[]);
+        let envs_none: Vec<_> = cmd_none.get_envs().collect();
+        assert!(envs_none.contains(&(std::ffi::OsStr::new("CLAUDE_CONFIG_DIR"), None)));
+        let cmd_some = headless(Path::new("claude"), dir.path(), Some(&k2_b), &[]);
+        let envs_some: Vec<_> = cmd_some.get_envs().collect();
+        assert!(envs_some.contains(&(std::ffi::OsStr::new("CLAUDE_CONFIG_DIR"), Some(k2_b.as_os_str()))));
     }
 
     #[test]
