@@ -780,7 +780,7 @@ mod tests {
     fn managed_k2_and_t3_claude_homes_attribute_sdk_missing_and_t3_entrypoints_consistently() {
         let dir = tempfile::tempdir().unwrap();
         let make = |rel: &str, entries: &[Option<&str>]| {
-            let p = dir.path().join(rel);
+            let p = rel.split('/').fold(dir.path().to_path_buf(), |acc, s| acc.join(s));
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             let mut text = String::new();
             for (i, ep) in entries.iter().enumerate() {

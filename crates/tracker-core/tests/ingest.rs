@@ -1740,12 +1740,13 @@ fn v23_migration_and_upsert_normalize_k2_and_t3_clients_without_losing_history()
         )
     };
     // regular ~/.claude and ~/.codex logs + K2 managed Claude and Codex shadow logs
-    let regular_claude = home.join(".claude/projects/-work-app/s-reg.jsonl");
+    let path_in = |parts: &[&str]| parts.iter().fold(home.clone(), |p, s| p.join(s));
+    let regular_claude = path_in(&[".claude", "projects", "-work-app", "s-reg.jsonl"]);
     write(regular_claude.clone(), format!("{}\n", claude_line("reg", Some("cli"))));
-    let k2_claude = home.join(".k2/userdata/providers/claudeAgent/c1/home/projects/-work-app/s-k2.jsonl");
+    let k2_claude = path_in(&[".k2", "userdata", "providers", "claudeAgent", "c1", "home", "projects", "-work-app", "s-k2.jsonl"]);
     write(k2_claude, format!("{}\n{}\n", claude_line("sdk", Some("sdk-ts")), claude_line("t3", Some("t3-code"))));
 
-    let regular_codex = home.join(".codex/sessions/2026/12/19/rollout-2026-12-19T10-00-00-0199aaaa-bbbb-7ccc-8ddd-eeeeffff0021.jsonl");
+    let regular_codex = path_in(&[".codex", "sessions", "2026", "12", "19", "rollout-2026-12-19T10-00-00-0199aaaa-bbbb-7ccc-8ddd-eeeeffff0021.jsonl"]);
     write(
         regular_codex,
         [
@@ -1756,7 +1757,7 @@ fn v23_migration_and_upsert_normalize_k2_and_t3_clients_without_losing_history()
         .join("\n")
             + "\n",
     );
-    let k2_shadow_codex = home.join(".k2/userdata/providers/codex/c1/shadow/sessions/2026/12/19/rollout-2026-12-19T10-05-00-0199aaaa-bbbb-7ccc-8ddd-eeeeffff0022.jsonl");
+    let k2_shadow_codex = path_in(&[".k2", "userdata", "providers", "codex", "c1", "shadow", "sessions", "2026", "12", "19", "rollout-2026-12-19T10-05-00-0199aaaa-bbbb-7ccc-8ddd-eeeeffff0022.jsonl"]);
     write(
         k2_shadow_codex,
         [
@@ -1768,11 +1769,33 @@ fn v23_migration_and_upsert_normalize_k2_and_t3_clients_without_losing_history()
             + "\n",
     );
 
+    let win_reg_claude = r"C:\Users\u\.claude\projects\-work-app\win-reg.jsonl";
+    let win_reg_codex = r"C:\Users\u\.codex\sessions\2026\12\19\rollout-reg.jsonl";
+    let win_k2_claude = r"C:\Users\u\.k2\userdata\providers\claudeAgent\c1\home\projects\-work-app\s.jsonl";
+    let win_wf_claude = r"C:\Users\u\.claude\projects\-work-app\sess\subagents\workflows\wf-1\agent.jsonl";
+    let win_k2_codex = r"C:\Users\u\.k2\userdata\providers\codex\c1\shadow\sessions\2026\12\19\rollout-x.jsonl";
+    let win_k2_ag = r"C:\Users\u\.k2\userdata\providers\antigravity\a1\antigravity-acp\conversations\id.db";
+
     let db = dir.path().join("archive.db");
     {
         let mut store = Store::open(&db).unwrap();
         run(&mut store, &env);
         assert_eq!(store.event_count().unwrap(), 5);
+        // Add Windows-backslash checkpoints to verify v23 SQLite LIKE clauses on every OS.
+        {
+            let mut tx = store.transaction().unwrap();
+            for (path, parser) in [
+                (win_reg_claude, "claude_code_jsonl"),
+                (win_reg_codex, "codex_rollout"),
+                (win_k2_claude, "claude_code_jsonl"),
+                (win_wf_claude, "claude_code_jsonl"),
+                (win_k2_codex, "codex_rollout"),
+                (win_k2_ag, "antigravity_db"),
+            ] {
+                tx.set_checkpoint(path, path, parser, 1, 1, 1, &serde_json::Value::Null, 0, None).unwrap();
+            }
+            tx.commit().unwrap();
+        }
         // Simulate pre-v23 stored clients & version 22.
         store
             .conn()
@@ -1787,12 +1810,15 @@ fn v23_migration_and_upsert_normalize_k2_and_t3_clients_without_losing_history()
     }
 
     let mut store = Store::open(&db).unwrap();
-    // Normal ~/.claude checkpoint is untouched by v23, while K2 managed checkpoints were reset.
-    let reg_cp: i64 = store
-        .conn()
-        .query_row("SELECT COUNT(*) FROM file_checkpoint WHERE path = ?1", [regular_claude.to_string_lossy().as_ref()], |r| r.get(0))
-        .unwrap();
-    assert_eq!(reg_cp, 1, "regular ~/.claude checkpoint is kept");
+    // Normal ~/.claude checkpoint is untouched by v23, while K2 managed and workflow subagent checkpoints were reset.
+    let has_cp = |store: &Store, p: &str| -> i64 { store.conn().query_row("SELECT COUNT(*) FROM file_checkpoint WHERE path = ?1", [p], |r| r.get(0)).unwrap() };
+    assert_eq!(has_cp(&store, &tracker_core::discovery::file_key(&regular_claude)), 1, "regular ~/.claude checkpoint is kept");
+    assert_eq!(has_cp(&store, win_reg_claude), 1, "Windows regular ~/.claude checkpoint is kept");
+    assert_eq!(has_cp(&store, win_reg_codex), 1, "Windows regular ~/.codex checkpoint is kept");
+    assert_eq!(has_cp(&store, win_k2_claude), 0, "Windows K2 Claude checkpoint is reset");
+    assert_eq!(has_cp(&store, win_wf_claude), 0, "Windows Claude workflow subagent checkpoint is reset");
+    assert_eq!(has_cp(&store, win_k2_codex), 0, "Windows K2 Codex shadow checkpoint is reset");
+    assert_eq!(has_cp(&store, win_k2_ag), 0, "Windows K2 Antigravity checkpoint is reset");
     let regular_codex_client: String = store
         .conn()
         .query_row("SELECT client FROM usage_event WHERE session_id = '0199aaaa-bbbb-7ccc-8ddd-eeeeffff0021'", [], |r| r.get(0))

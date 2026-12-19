@@ -505,9 +505,9 @@ mod tests {
         let roots = watch_roots(&env, &s);
         assert!(roots.contains(&(desktop, false)));
         assert!(roots.contains(&(sessions.clone(), true)), "claude-code-sessions is watched recursively: {roots:?}");
-        assert!(is_relevant(&sessions.join("acc/org/local_abc123.json"), &[]));
-        assert!(!is_relevant(&sessions.join("acc/org/other.json"), &[]));
-        assert!(!is_relevant(&sessions.join("acc/org/local_abc123.txt"), &[]));
+        assert!(is_relevant(&sessions.join("acc").join("org").join("local_abc123.json"), &[]));
+        assert!(!is_relevant(&sessions.join("acc").join("org").join("other.json"), &[]));
+        assert!(!is_relevant(&sessions.join("acc").join("org").join("local_abc123.txt"), &[]));
     }
 
     #[test]
@@ -521,9 +521,9 @@ mod tests {
         let gemini = home.join(".gemini");
         let ag_surface = gemini.join("antigravity");
         let desktop = roaming.join("Claude");
-        let k2_claude_parent = home.join(".k2/userdata/providers/claudeAgent");
-        let k2_codex_parent = home.join(".k2/userdata/providers/codex");
-        let k2_ag_parent = home.join(".k2/dev/providers/antigravity");
+        let k2_claude_parent = home.join(".k2").join("userdata").join("providers").join("claudeAgent");
+        let k2_codex_parent = home.join(".k2").join("userdata").join("providers").join("codex");
+        let k2_ag_parent = home.join(".k2").join("dev").join("providers").join("antigravity");
         let existing_inst = k2_claude_parent.join("claudeAgent_existing");
         for d in [&claude_root, &codex_root, &ag_surface, &desktop, &existing_inst, &k2_codex_parent, &k2_ag_parent] {
             std::fs::create_dir_all(d).unwrap();

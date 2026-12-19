@@ -998,25 +998,25 @@ fn managed_k2_claude_home_resolves_sdk_and_workflow_subagent_sessions_from_signi
 
     // Regular ~/.claude signed in to B (so two accounts exist and single-account fallback does not hide bugs)
     write(home.join(".claude.json"), format!(r#"{{"oauthAccount":{{"organizationUuid":"{org_b}"}}}}"#));
-    let regular_projects = home.join(".claude/projects/-work-app");
+    let regular_projects = home.join(".claude").join("projects").join("-work-app");
     write(regular_projects.join("reg-sdk.jsonl"), line("reg-sdk", 1, BASE + 10 * M, "sdk-ts", false));
     write(regular_projects.join("reg-cli.jsonl"), line("reg-cli", 2, BASE + 11 * M, "cli", false));
 
     // K2 managed Claude home signed in to A, with both a main session and a workflow subagent UUID log
-    let k2_home = home.join(".k2/userdata/providers/claudeAgent/claudeAgent_1/home");
+    let k2_home = home.join(".k2").join("userdata").join("providers").join("claudeAgent").join("claudeAgent_1").join("home");
     write(k2_home.join(".claude.json"), format!(r#"{{"oauthAccount":{{"organizationUuid":"{org_a}"}}}}"#));
     let main_id = "0199aaaa-0000-4000-8000-000000000010";
     let sub_uuid = "0199aaaa-0000-4000-8000-000000000011";
-    let k2_projects = k2_home.join("projects/-work-app");
+    let k2_projects = k2_home.join("projects").join("-work-app");
     write(k2_projects.join(format!("{main_id}.jsonl")), line(main_id, 3, BASE + 12 * M, "sdk-ts", false));
     write(
-        k2_projects.join(main_id).join("subagents/workflows/wf-1").join(format!("{sub_uuid}.jsonl")),
+        k2_projects.join(main_id).join("subagents").join("workflows").join("wf-1").join(format!("{sub_uuid}.jsonl")),
         line(main_id, 4, BASE + 13 * M, "sdk-ts", true),
     );
     // Also a workflow-subagent-only session (e.g., if only the subagent log was read)
     let wf_only_id = "0199aaaa-0000-4000-8000-000000000012";
     write(
-        k2_projects.join(wf_only_id).join("subagents/workflows/wf-2").join("agent-a.jsonl"),
+        k2_projects.join(wf_only_id).join("subagents").join("workflows").join("wf-2").join("agent-a.jsonl"),
         line(wf_only_id, 5, BASE + 14 * M, "sdk-cli", true),
     );
 
