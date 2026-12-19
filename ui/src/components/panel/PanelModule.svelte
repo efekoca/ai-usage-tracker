@@ -18,6 +18,7 @@
 </script>
 
 <script lang="ts">
+  import { onDestroy } from 'svelte'
   import { api, type LiveCache, type Settings } from '../../lib/api'
   import { fmtClock, fmtCompact, fmtInt, fmtMoney, fmtPct, fmtSpan, fmtTime, limitName, limitShown, named, t, toolLabel, windowLabel, type LimitMode } from '../../lib/i18n.svelte'
   import { nameAccount } from '../../lib/store.svelte'
@@ -141,6 +142,14 @@
   let asked = $state<string[]>([])
   // why a refresh did not go, in place of the row's second line for a few seconds
   let failed = $state<Record<string, string>>({})
+  const failedTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  const askedTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  onDestroy(() => {
+    for (const id of failedTimers.values()) clearTimeout(id)
+    failedTimers.clear()
+    for (const id of askedTimers.values()) clearTimeout(id)
+    askedTimers.clear()
+  })
   function refreshRow(c: LiveCache) {
     if (edit) return
     // the hook is added from the app, which asks first
@@ -150,20 +159,43 @@
     asked = [...asked, c.session_id]
     api
       .refreshCache(c.session_id)
-      .catch((e) => {
-        failed = { ...failed, [c.session_id]: refreshError(e) }
-        setTimeout(() => {
+      .then(() => {
+        clearTimeout(failedTimers.get(c.session_id))
+        failedTimers.delete(c.session_id)
+        if (c.session_id in failed) {
           const next = { ...failed }
           delete next[c.session_id]
           failed = next
-        }, 6000)
+        }
       })
-      .finally(() => setTimeout(() => (asked = asked.filter((id) => id !== c.session_id)), 1500))
+      .catch((e) => {
+        clearTimeout(failedTimers.get(c.session_id))
+        failed = { ...failed, [c.session_id]: refreshError(e) }
+        failedTimers.set(
+          c.session_id,
+          setTimeout(() => {
+            failedTimers.delete(c.session_id)
+            const next = { ...failed }
+            delete next[c.session_id]
+            failed = next
+          }, 6000),
+        )
+      })
+      .finally(() => {
+        clearTimeout(askedTimers.get(c.session_id))
+        askedTimers.set(
+          c.session_id,
+          setTimeout(() => {
+            askedTimers.delete(c.session_id)
+            asked = asked.filter((id) => id !== c.session_id)
+          }, 1500),
+        )
+      })
   }
 </script>
 
 {#snippet logo(size: number)}
-  <span class="logo"><BrandIcon provider={providerOf(m)} {size} always /></span>
+  <span class="logo"><BrandIcon provider={providerOf(m)} {size} color={settings.tint_icons ? (settings.provider_colors?.[providerOf(m)] || null) : null} always /></span>
 {/snippet}
 
 {#snippet val(s: Shown, size: number)}{#if s.locked}<Icon name="lock" {size} />{:else}{s.behind ? '~' : ''}{s.text}{/if}{/snippet}

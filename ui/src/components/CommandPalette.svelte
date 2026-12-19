@@ -2,6 +2,7 @@
   import { tick, untrack } from 'svelte'
   import { app, latest, navLabel, navigate, saveSettings, setFilter } from '../lib/store.svelte'
   import { onSubscription } from '../lib/plans'
+  import { loadRefreshInfo, refresh } from '../lib/refresh.svelte'
   import { api, type ProjectRow, type SessionRow } from '../lib/api'
   import { NAV } from '../lib/nav'
   import { fmtDateTime, listText, searchKey, t, toolLabel } from '../lib/i18n.svelte'
@@ -171,7 +172,7 @@
       ['limits.resume.title', 'resume', claudePlan || !!app.settings?.limit_resume],
       ['limits.handoff.title', 'handoff', claudePlan || codex || !!app.settings?.limit_handoff || !!app.settings?.codex_handoff],
       ['opener.title', 'opener', claudePlan || !!app.settings?.window_opener?.enabled],
-      ['auto.cache.title', 'cache', claude],
+      ['auto.cache.title', 'cache', claude || !!refresh.info?.installed],
       ['settings.router', 'router', true],
     ] as const) {
       if (!shown) continue
@@ -191,9 +192,9 @@
       const label = t(`palette.action.${id}`)
       out.push({ id: `action:${id}`, group: 'actions', label, icon, keys: label, run })
     }
-    action('rescan', 'refresh', () => void api.rescan())
+    action('rescan', 'refresh', () => void api.rescan().catch((e) => (app.error = String(e))))
     if (s) {
-      action('widget', 'widget', () => void api.setWidgetVisible(!s.widget.visible))
+      action('widget', 'widget', () => void api.setWidgetVisible(!s.widget.visible).catch((e) => (app.error = String(e))))
       for (const theme of ['light', 'dark', 'system'] as const) {
         if (s.theme !== theme) action(`theme.${theme}`, 'eye', () => void saveSettings({ theme }).catch((e) => (app.error = String(e))))
       }
@@ -318,6 +319,7 @@
       latest(() => api.projects(), (p) => (projects = p)),
       latest(() => api.models(), (m) => (models = m)),
     ]
+    void loadRefreshInfo()
     return () => {
       stop.forEach((f) => f())
       if (!picked) back?.focus()

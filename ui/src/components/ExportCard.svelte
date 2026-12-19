@@ -3,7 +3,7 @@
   import { saveAs } from '../lib/dialogs'
   import { accountKey, app, providerAccount } from '../lib/store.svelte'
   import { api, type Filter, type Period, type ProjectRow, type Provider, type Tool } from '../lib/api'
-  import { fmtDate, fmtInt, has, listText, localDate, t, toolLabel } from '../lib/i18n.svelte'
+  import { clientLabel, fmtDate, fmtInt, has, listText, localDate, t, toolLabel } from '../lib/i18n.svelte'
   import { lastMonthRange, lastWeekRange, type PeriodChoice } from '../lib/periods'
   import Segmented from './Segmented.svelte'
   import Select from './Select.svelte'
@@ -110,6 +110,10 @@
   const filterText = $derived.by(() => {
     const parts: string[] = []
     for (const tl of filter.tools ?? []) parts.push(toolLabel(tl))
+    for (const c of filter.clients ?? []) {
+      const key = filter.tools?.length === 1 ? `${filter.tools[0]}:${c}` : c
+      parts.push(clientLabel(key, c))
+    }
     for (const m of filter.models ?? []) parts.push(m)
     for (const id of filter.projects ?? []) {
       const p = projects?.find((x) => x.id === id)

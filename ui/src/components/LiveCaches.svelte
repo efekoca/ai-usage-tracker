@@ -64,6 +64,8 @@
     if (!strip) window.addEventListener('pointerdown', away)
     return () => {
       clearInterval(poll)
+      for (const id of errorTimers.values()) clearTimeout(id)
+      errorTimers.clear()
       if (!strip) window.removeEventListener('pointerdown', away)
       subs.forEach((p) => p.then((u) => u()))
     }
@@ -105,15 +107,21 @@
 
   // a row waits for its refresh to reach the logs, then shows the cache's new time
   let asked = $state<string[]>([])
-  // why a refresh asked for here did not go, on its row for a few seconds
+  // why an action asked for here did not go, on its row for a few seconds
   let errors = $state<Record<string, string>>({})
-  function showError(id: string, e: unknown) {
-    errors = { ...errors, [id]: refreshError(e) }
-    setTimeout(() => {
-      const next = { ...errors }
-      delete next[id]
-      errors = next
-    }, 6000)
+  const errorTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  function showError(id: string, text: string) {
+    clearTimeout(errorTimers.get(id))
+    errors = { ...errors, [id]: text }
+    errorTimers.set(
+      id,
+      setTimeout(() => {
+        errorTimers.delete(id)
+        const next = { ...errors }
+        delete next[id]
+        errors = next
+      }, 6000),
+    )
   }
   async function refreshNow(c: LiveCache) {
     if (!refresh.info?.installed) {
@@ -127,7 +135,7 @@
     try {
       await api.refreshCache(c.session_id)
     } catch (e) {
-      showError(c.session_id, e)
+      showError(c.session_id, refreshError(e))
     }
     asked = asked.filter((id) => id !== c.session_id)
     load()
@@ -135,7 +143,7 @@
   async function flipAuto(c: LiveCache) {
     menu = null
     if (!c.auto && !(await ensureRefresh())) return
-    await api.setCacheAuto(c.session_id, !c.auto).catch((e) => showError(c.session_id, e))
+    await api.setCacheAuto(c.session_id, !c.auto).catch((e) => showError(c.session_id, t('common.error', { e: String(e) })))
     triggers[c.session_id]?.focus()
     load()
   }
@@ -160,7 +168,7 @@
     // the row and its menu are gone: the keyboard goes to the list it joined
     tick().then(() => droppedToggle?.focus())
     api.dropCache(c.session_id).catch((e) => {
-      showError(c.session_id, e)
+      showError(c.session_id, t('common.error', { e: String(e) }))
       load()
     })
   }

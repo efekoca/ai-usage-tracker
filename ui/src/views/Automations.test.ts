@@ -106,4 +106,11 @@ describe('the Automations page', () => {
     expect(target.querySelector('#automations-opener')).not.toBeNull()
     app.accounts = []
   })
+
+  it('keeps the cache refresh card visible when Claude Code is disabled while the hook is installed', async () => {
+    app.settings = { ...app.settings!, enabled_sources: ['codex'] } as unknown as Settings
+    mocks.cacheRefreshInfo.mockResolvedValue({ installed: true, settings_file: '/u/.claude/settings.json', hooks_off: null, today: 0, today_usd: 0 } satisfies RefreshInfo)
+    const target = await render()
+    expect(target.querySelector('#automations-cache')).not.toBeNull()
+  })
 })

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app } from '../lib/store.svelte'
+  import { app, latest } from '../lib/store.svelte'
   import { api, type EarlyRestart } from '../lib/api'
   import { fmtDate, t } from '../lib/i18n.svelte'
   import Icon from './Icon.svelte'
@@ -9,7 +9,11 @@
 
   $effect(() => {
     void app.tick
-    api.earlyRestart().then((e) => (early = e)).catch(() => {})
+    return latest(
+      () => api.earlyRestart(),
+      (e) => (early = e),
+      () => {},
+    )
   })
 
   const days = $derived(early ? Math.round((early.resets_at_ms - early.at_ms) / 86_400_000) : 0)

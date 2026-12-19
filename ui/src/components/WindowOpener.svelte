@@ -33,8 +33,9 @@
   })
 
   // a refused save shows under the card instead of passing silently
+  const write = (patch: Partial<Settings['window_opener']>) => saveSettings((c) => ({ window_opener: { ...c.window_opener, ...patch } }))
   const kept = (p: Promise<void>) => p.then(() => (error = ''), (e) => (error = String(e)))
-  const save = (patch: Partial<Settings['window_opener']>) => kept(saveSettings((c) => ({ window_opener: { ...c.window_opener, ...patch } })))
+  const save = (patch: Partial<Settings['window_opener']>) => kept(write(patch))
   const hm = (minute: number) => `${String(Math.floor(minute / 60) % 24).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`
   const list = (items: string[]) => new Intl.ListFormat(i18n.lang, { type: 'conjunction' }).format(items)
   function setClock(value: string) {
@@ -99,22 +100,12 @@
   const tag = $derived(o?.enabled && info?.next_ms != null ? t('opener.next', { when: fmtWhen(info.next_ms) }) : '')
   /** A time drawn from the user's own days, offered while it differs from the one set. */
   const suggest = $derived(o && info?.day?.open_minute != null && Math.abs(info.day.open_minute - o.minute) >= 15 ? info.day.open_minute : null)
-  function toggle(v: boolean) {
-    if (v && !o?.enabled) {
-      error = ''
-      asking = true
-    } else {
-      asking = false
-      error = ''
-      save({ enabled: v }).catch((e) => (error = String(e)))
-    }
-  }
   // the panel stays open until the switch is really on, and shows why when it is not
-  async function confirmEnable() {
+  async function setEnabled(v: boolean) {
     busy = true
     error = ''
     try {
-      await save({ enabled: true })
+      await write({ enabled: v })
       asking = false
     } catch (e) {
       error = String(e)
@@ -122,6 +113,16 @@
       busy = false
     }
   }
+  function toggle(v: boolean) {
+    if (v && !o?.enabled) {
+      error = ''
+      asking = true
+    } else {
+      asking = false
+      void setEnabled(v)
+    }
+  }
+  const confirmEnable = () => setEnabled(true)
 </script>
 
 {#snippet icon()}
@@ -148,6 +149,8 @@
         oncancel={(e) => backToSwitch(e, () => ((asking = false), (error = '')), () => !asking)}
         onconfirm={(e) => backToSwitch(e, confirmEnable, () => !asking)}
       />
+    {:else if error}
+      <p class="error small plain" role="alert">{t('common.error', { e: why(error) })}</p>
     {/if}
     {#if o.enabled}
       <div class="inset line" role="img" aria-label={t('opener.line', { opens: hm(o.minute), resets: hm(o.minute + WINDOW), ends: hm(o.minute + 2 * WINDOW) })}>
@@ -196,7 +199,6 @@
       {/if}
       {#if !info.available}<p class="subtle small plain">{t('opener.unavailable')}</p>
       {:else if paused}<p class="subtle small plain" role="status">{t('opener.paused')}</p>{/if}
-      {#if error}<p class="error small plain" role="alert">{t('common.error', { e: why(error) })}</p>{/if}
 
       {#if info.runs.length}
         <div class="runs">

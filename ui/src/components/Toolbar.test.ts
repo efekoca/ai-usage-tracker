@@ -121,6 +121,26 @@ describe('the Toolbar', () => {
     expect(app.filter).toEqual({})
   })
 
+  it('includes client filters in the active filter count and removable chips', async () => {
+    app.filter = { clients: ['cli'] }
+    const t1 = await render()
+    expect(t1.querySelector('.filter-btn')?.textContent).toContain('(1)')
+    expect([...t1.querySelectorAll<HTMLButtonElement>('.chips .chip')].map((c) => [c.querySelector('.kind')?.textContent, c.querySelector('.val')?.textContent])).toEqual([['Client', 'Terminal (CLI)']])
+
+    app.filter = { tools: ['opencode'], clients: ['openrouter'] }
+    const t2 = await render()
+    expect(t2.querySelector('.filter-btn')?.textContent).toContain('(2)')
+    const chips = [...t2.querySelectorAll<HTMLButtonElement>('.chips .chip')]
+    expect(chips.map((c) => [c.querySelector('.kind')?.textContent, c.querySelector('.val')?.textContent])).toEqual([
+      ['Tool', 'OpenCode'],
+      ['Client', 'OpenRouter'],
+    ])
+
+    chips[1].click()
+    flushSync()
+    expect(app.filter.clients).toEqual([])
+  })
+
   it('opens the More period menu on hover, keeps it open on click-pin, and closes on leave', async () => {
     vi.useFakeTimers()
     try {

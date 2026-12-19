@@ -246,4 +246,26 @@ describe('before and after a marker', () => {
     await settle()
     expect((mocks.saveSettings.mock.lastCall?.[0] as Settings).markers.map((m) => m.id)).toEqual(['m2'])
   })
+
+  it('re-fetches projects when hide_project_names changes and drops stale replies', async () => {
+    let resolveFirst: (p: unknown[]) => void = () => {}
+    mocks.projects.mockImplementationOnce(() => new Promise((r) => (resolveFirst = r)))
+    app.settings = { markers: [], hide_project_names: false } as unknown as Settings
+    const target = await render([])
+
+    mocks.projects.mockResolvedValueOnce([{ id: 3, path: '', name: '', hidden: true }])
+    app.settings = { markers: [], hide_project_names: true } as unknown as Settings
+    await settle()
+
+    // stale unmasked list arrives late and must not replace the masked list
+    resolveFirst([{ id: 3, path: '/w/notes', name: 'notes', hidden: false }])
+    await settle()
+
+    const triggers = [...target.querySelectorAll<HTMLButtonElement>('.chips .trigger')]
+    triggers[0].click()
+    flushSync()
+    const options = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].map((el) => el.textContent?.trim())
+    expect(options).toContain('Hidden project #3')
+    expect(options).not.toContain('notes')
+  })
 })

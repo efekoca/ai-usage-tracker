@@ -11,6 +11,7 @@
   let data = $state<PanelData | null>(null)
   let settings = $state<Settings | null>(null)
   let info = $state<AppInfo | null>(null)
+  let failed = $state('')
   let host: HTMLElement | undefined = $state()
   let now = $state(Date.now())
   let loadedAt = $state(Date.now())
@@ -58,6 +59,7 @@
   $effect(() => {
     void data
     void settings?.panel.modules
+    void failed
     fit()
   })
 
@@ -101,12 +103,19 @@
   const act = (a: string) => (a === 'rescan' ? rescan() : api.panelAction(a).catch(() => {}))
 
   onMount(() => {
+    let alive = true
     ;(async () => {
-      const [i, s] = await Promise.all([api.appInfo(), api.getSettings()])
-      info = i
-      settings = s
-      apply(s)
-      await load()
+      try {
+        const [i, s] = await Promise.all([api.appInfo(), api.getSettings()])
+        if (!alive) return
+        info = i
+        settings = s
+        failed = ''
+        apply(s)
+        await load()
+      } catch (e) {
+        if (alive) failed = String(e)
+      }
     })()
     const subs = [
       on('data-changed', update),
@@ -119,6 +128,7 @@
       on('update-status', update),
       on<Settings>('settings-changed', (s) => {
         settings = s
+        failed = ''
         apply(s)
         update()
       }),
@@ -132,6 +142,7 @@
     const ro = new ResizeObserver(() => fit())
     if (host) ro.observe(host)
     return () => {
+      alive = false
       ro.disconnect()
       timers.forEach(clearTimeout)
       clearInterval(refresh)
@@ -167,6 +178,10 @@
       <footer>
         <span class="when">{data ? t('widget.updated', { t: fmtClock(loadedAt) }) : ''}</span>
       </footer>
+    </section>
+  {:else if failed}
+    <section class="cc" aria-label={t('panel.label')} style:max-height={maxH > 200 ? `${maxH}px` : undefined}>
+      <p class="empty err" role="alert">{t('common.error', { e: failed })}</p>
     </section>
   {/if}
 </div>
@@ -281,6 +296,9 @@
     color: var(--ink-2);
     font-size: 12.5px;
     text-align: center;
+  }
+  .empty.err {
+    color: var(--bad-ink);
   }
   footer {
     display: flex;

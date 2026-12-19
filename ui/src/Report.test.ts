@@ -124,4 +124,43 @@ describe('the PDF summary', () => {
     expect(kpi(part, 1)).toContain('≥ $12.00')
     expect(kpi(part, 1), 'no change against a period counted differently').not.toContain('vs the previous period')
   })
+
+  it('includes daily, 30-day and Fable weekly windows in the limits section', async () => {
+    const mk = (provider: string, window: string, used_pct: number) => ({
+      provider,
+      account: null,
+      active: true,
+      limit_id: '',
+      window,
+      window_minutes: 1440,
+      used_pct,
+      resets_at: null,
+      observed_ms: Date.now(),
+      source: 'test',
+      status: null,
+      plan: null,
+      accuracy: 'exact',
+      state: 'fresh',
+      blocked: false,
+      local_usage: false,
+      window_usage: { events: 0 },
+      usage_since: { total_tokens: 0 },
+      forecast: null,
+      projects: [],
+      unlogged_pct: null,
+    })
+    mocks.api.limits.mockResolvedValue([
+      mk('openai', 'one_day', 22),
+      mk('openai', 'thirty_day', 64),
+      mk('anthropic', 'seven_day_fable', 41),
+    ])
+    const t = await render()
+    const text = t.textContent ?? ''
+    expect(text).toContain('Codex daily limit')
+    expect(text).toContain('22%')
+    expect(text).toContain('Codex 30-day limit')
+    expect(text).toContain('64%')
+    expect(text).toContain('Claude Fable weekly limit')
+    expect(text).toContain('41%')
+  })
 })

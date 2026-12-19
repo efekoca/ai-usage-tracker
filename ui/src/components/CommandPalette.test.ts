@@ -12,11 +12,13 @@ const mocks = vi.hoisted(() => ({
   setWidgetVisible: vi.fn(),
   checkUpdate: vi.fn(),
   saveSettings: vi.fn(),
+  cacheRefreshInfo: vi.fn(),
 }))
 
 vi.mock('../lib/api', () => ({ api: mocks, on: () => Promise.resolve(() => {}) }))
 
 const { app } = await import('../lib/store.svelte')
+const { refresh } = await import('../lib/refresh.svelte')
 const { default: CommandPalette } = await import('./CommandPalette.svelte')
 
 let done: (() => void)[] = []
@@ -24,13 +26,18 @@ let done: (() => void)[] = []
 beforeEach(() => {
   i18n.lang = 'tr'
   app.view = 'overview'
+  app.error = ''
   app.usageTab = 'time'
   app.efficiencyTab = 'tips'
   app.shareTab = 'cards'
-  app.settings = { hide_project_names: false, theme: 'dark', widget: { visible: true }, notify: { enabled: true } } as unknown as Settings
+  refresh.info = null
+  app.settings = { enabled_sources: ['claude_code'], plans: {}, hide_project_names: false, theme: 'dark', widget: { visible: true }, notify: { enabled: true } } as unknown as Settings
   mocks.sessions.mockResolvedValue({ sessions: [], events_without_session: 0 })
   mocks.projects.mockResolvedValue([])
   mocks.models.mockResolvedValue([])
+  mocks.rescan.mockResolvedValue(undefined)
+  mocks.setWidgetVisible.mockResolvedValue(undefined)
+  mocks.cacheRefreshInfo.mockResolvedValue({ installed: false, settings_file: '', hooks_off: null, today: 0, today_usd: 0 })
 })
 
 afterEach(() => {
@@ -139,5 +146,57 @@ describe('CommandPalette former-name routing and focus', () => {
     host.querySelector<HTMLElement>('[role=option]')!.click()
     await settle()
     expect([app.view, app.limitsTab]).toEqual(['limits', 'history'])
+  })
+
+  it('keeps the cache refresh automation item when Claude Code is disabled while the hook is installed', async () => {
+    i18n.lang = 'en'
+    app.settings = { ...app.settings!, enabled_sources: ['codex'] } as unknown as Settings
+    mocks.cacheRefreshInfo.mockResolvedValue({ installed: true, settings_file: '/u/.claude/settings.json', hooks_off: null, today: 0, today_usd: 0 })
+    const host = document.body.appendChild(document.createElement('div'))
+    const c = mount(CommandPalette, { target: host, props: { open: true } })
+    done.push(() => {
+      unmount(c)
+      host.remove()
+    })
+    await settle()
+    const input = host.querySelector<HTMLInputElement>('input')!
+    input.value = 'cache refresh'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    flushSync()
+    const opts = [...host.querySelectorAll<HTMLElement>('[role=option]')].map((el) => el.textContent)
+    expect(opts.some((x) => x?.includes('Automations'))).toBe(true)
+  })
+
+  it('records errors when rescan or toggling the widget fails', async () => {
+    i18n.lang = 'en'
+    mocks.rescan.mockRejectedValueOnce('scan failed')
+    mocks.setWidgetVisible.mockRejectedValueOnce('widget failed')
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const c = mount(CommandPalette, { target: host, props: { open: true } })
+    done.push(() => {
+      unmount(c)
+      host.remove()
+    })
+    await settle()
+    const pick = (text: string) => {
+      const opt = [...host.querySelectorAll<HTMLElement>('[role=option]')].find((el) => el.textContent?.includes(text))!
+      opt.click()
+    }
+    pick('Scan now')
+    await settle()
+    expect(app.error).toBe('scan failed')
+
+    const host2 = document.body.appendChild(document.createElement('div'))
+    const c2 = mount(CommandPalette, { target: host2, props: { open: true } })
+    done.push(() => {
+      unmount(c2)
+      host2.remove()
+    })
+    await settle()
+    const opt2 = [...host2.querySelectorAll<HTMLElement>('[role=option]')].find((el) => el.textContent?.includes('widget'))!
+    opt2.click()
+    await settle()
+    expect(app.error).toBe('widget failed')
   })
 })

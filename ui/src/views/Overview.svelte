@@ -49,6 +49,10 @@
   const hasClaude = $derived(toolsPresent.includes('claude_code'))
   const unpriced = $derived(r?.unpriced_models ?? [])
   const cataloged = $derived(r?.catalog_models ?? [])
+  // a cost with nothing priced has no figure, and one with part of it unpriced is a floor; comparing periods with unpriced requests mixes scopes
+  const allUnpriced = $derived(!!r && r.totals.events > 0 && r.totals.unpriced_events === r.totals.events)
+  const costValue = $derived(!r ? '—' : allUnpriced ? '—' : `${r.totals.unpriced_events > 0 ? '≥ ' : ''}${fmtMoney(r.totals.cost_usd)}`)
+  const costComparable = $derived(!!r && (r.totals.unpriced_events ?? 0) === 0 && (r.previous.unpriced_events ?? 0) === 0)
 
   const mode = $derived(app.settings?.limit_display ?? 'used')
   const warnAt = $derived(app.settings?.widget.warn_at ?? 70)
@@ -187,7 +191,7 @@
     <StatTile hero label={t('overview.totalTokens')} hint={hasClaude ? t('overview.excludesAux') : ''} value={fmtCompact(r.totals.total_tokens)} current={r.totals.total_tokens} previous={r.previous.total_tokens}>
       <AccuracyBadge kind={accuracy.kind} detail={accuracy.detail} />
     </StatTile>
-    <StatTile hero label={t('metric.apiEq')} hint={t('metric.apiEq.help')} value={fmtMoney(r.totals.cost_usd)} current={r.totals.cost_usd} previous={r.previous.cost_usd}>
+    <StatTile hero label={t('metric.apiEq')} hint={t('metric.apiEq.help')} value={costValue} current={costComparable ? r.totals.cost_usd : null} previous={costComparable ? r.previous.cost_usd : null}>
       {#if unpriced.length}
         <button class="inline-link" title={unpriced.join(', ')} onclick={() => navigate('settings:pricing', { from: true })}>{t('overview.excludedModels', { n: unpriced.length })}</button>
       {/if}
@@ -209,7 +213,7 @@
       {...labels}
       {series}
       format={fmt}
-      ariaLabel="{t('overview.trend')}: {metric === 'tokens' ? fmtCompact(r.totals.total_tokens) : fmtMoney(r.totals.cost_usd)}"
+      ariaLabel="{t('overview.trend')}: {metric === 'tokens' ? fmtCompact(r.totals.total_tokens) : costValue}"
     />
   </section>
 

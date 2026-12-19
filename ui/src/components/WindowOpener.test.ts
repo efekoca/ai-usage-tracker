@@ -203,4 +203,28 @@ describe('the window scheduler', () => {
     flushSync()
     expect(target.querySelector('#automations-opener [role=status]')).toBeNull()
   })
+
+  it('keeps the consent panel open with the error when enabling fails, and shows an error when disabling fails', async () => {
+    app.settings = settings({ enabled: false })
+    const target = await render(info({ next_ms: null }), false)
+    target.querySelector<HTMLButtonElement>('button[role=switch]')!.click()
+    await settle()
+    expect(target.querySelector('.ask')).not.toBeNull()
+
+    mocks.saveSettings.mockRejectedValueOnce('disk full')
+    target.querySelector<HTMLButtonElement>('.ask .primary')!.click()
+    await settle()
+    expect(target.querySelector('.ask')).not.toBeNull()
+    expect(target.querySelector('.ask [role=alert]')?.textContent).toContain('disk full')
+    expect(app.settings?.window_opener.enabled).toBe(false)
+
+    // closing the consent panel and failing a disable shows the alert outside the enabled section
+    app.settings = settings({ enabled: true })
+    const on = await render(info(), false)
+    mocks.saveSettings.mockRejectedValueOnce('permission denied')
+    on.querySelector<HTMLButtonElement>('button[role=switch]')!.click()
+    await settle()
+    expect(on.querySelector('[role=alert]')?.textContent).toContain('permission denied')
+    expect(app.settings?.window_opener.enabled).toBe(true)
+  })
 })

@@ -85,7 +85,7 @@ const report = (over: Partial<Report> = {}): Report =>
       tokens: { input: 500_000, output: 200_000, cache_read: 600_000, cache_write: 200_000, reasoning: 0 },
       cost: { input: 10, output: 10, cache_read: 2, cache_write: 3, web_search: 0 },
     },
-    previous: { events: 10, total_tokens: 1_000_000, cost_usd: 20 },
+    previous: { events: 10, total_tokens: 1_000_000, cost_usd: 20, unpriced_events: 0 },
     avg_daily_tokens: 200_000,
     avg_daily_cost: 3.5,
     active_days: 5,
@@ -216,5 +216,36 @@ describe('the Overview page', () => {
     const t = await render()
     expect(t.querySelectorAll('.lrow')).toHaveLength(2)
     expect(t.querySelector('.tiles')).toBeNull()
+  })
+
+  it('formats unpriced API-equivalent costs as a dash or floor and hides mismatched period deltas', async () => {
+    const base = report()
+    // all events unpriced -> dash, no delta
+    app.report = report({ totals: { ...base.totals, cost_usd: 0, unpriced_events: base.totals.events } })
+    const allNone = await render()
+    const tile1 = allNone.querySelectorAll('.tiles .tile')[1]
+    expect(tile1.querySelector('.value')?.textContent).toBe('—')
+    expect(tile1.querySelector('.delta')).toBeNull()
+
+    // some events unpriced -> floor prefix, no delta
+    app.report = report({ totals: { ...base.totals, unpriced_events: 3 } })
+    const partial = await render()
+    const tile2 = partial.querySelectorAll('.tiles .tile')[1]
+    expect(tile2.querySelector('.value')?.textContent).toBe('≥ $25.00')
+    expect(tile2.querySelector('.delta')).toBeNull()
+
+    // previous period had unpriced events -> exact value, no delta
+    app.report = report({ previous: { ...base.previous, unpriced_events: 2 } })
+    const prevUnpriced = await render()
+    const tile3 = prevUnpriced.querySelectorAll('.tiles .tile')[1]
+    expect(tile3.querySelector('.value')?.textContent).toBe('$25.00')
+    expect(tile3.querySelector('.delta')).toBeNull()
+
+    // both periods fully priced -> exact value with delta
+    app.report = base
+    const priced = await render()
+    const tile4 = priced.querySelectorAll('.tiles .tile')[1]
+    expect(tile4.querySelector('.value')?.textContent).toBe('$25.00')
+    expect(tile4.querySelector('.delta')).not.toBeNull()
   })
 })

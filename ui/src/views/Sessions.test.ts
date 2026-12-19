@@ -70,6 +70,15 @@ describe('the Sessions page', () => {
     await settle()
     expect(app.sessionsTab).toBe('turns')
     expect(target.textContent).toContain('No turn began in this period.')
+
+    const beforeTick = mocks.sessions.mock.calls.length
+    app.tick++
+    await settle()
+    expect(mocks.sessions.mock.calls.length).toBe(beforeTick)
+
+    tabs[0].click()
+    await settle()
+    expect(mocks.sessions.mock.calls.length).toBe(beforeTick + 1)
   })
 })
 
