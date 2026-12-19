@@ -35,6 +35,8 @@ use std::path::Path;
 pub struct ClaudeCtx<'a> {
     /// Overrides the `entrypoint` client label (used for Cowork sessions).
     pub client_override: Option<&'a str>,
+    /// K2/T3 Code host client when a transcript lives in a managed Claude home.
+    pub managed_client: Option<&'a str>,
     pub source: &'a str,
 }
 
@@ -43,7 +45,12 @@ const PROMPTS_KEPT: usize = 5_000;
 
 /// The conversation a main transcript is named after; `None` for a subagent's file.
 fn own_session(path: &Path) -> Option<String> {
-    let in_subagents = path.parent().and_then(Path::file_name).is_some_and(|d| d == "subagents");
+    let in_subagents = path
+        .parent()
+        .into_iter()
+        .flat_map(Path::ancestors)
+        .take_while(|d| !d.file_name().is_some_and(|n| n.eq_ignore_ascii_case("projects")))
+        .any(|d| d.file_name().is_some_and(|n| n == "subagents"));
     path.file_stem().filter(|_| !in_subagents).map(|s| s.to_string_lossy().into_owned()).filter(|s| crate::model::is_uuid(s))
 }
 
@@ -123,6 +130,8 @@ fn launch_dir(cwd: &str, folder: Option<&str>) -> String {
 }
 
 pub fn parse_file(path: &Path, offset: u64, state: &Value, ctx: &ClaudeCtx) -> std::io::Result<ParseOutput> {
+    let managed = ctx.managed_client.or_else(|| crate::discovery::managed_host_client(path, "claudeAgent", "home"));
+    let ctx = ClaudeCtx { managed_client: managed, ..*ctx };
     let folder = project_folder(path);
     let mut lines = JsonlReader::open(path, offset)?;
     let mut out = ParseOutput::default();
@@ -180,7 +189,7 @@ pub fn parse_file(path: &Path, offset: u64, state: &Value, ctx: &ClaudeCtx) -> s
         let mut recognised = false;
         // each Cowork session runs in its own scratch folder; group them as one project
         let project = if ctx.client_override == Some("cowork") { Some("Cowork".to_owned()) } else { root_cwd.clone() };
-        for mut ev in usage_events(v, ctx) {
+        for mut ev in usage_events(v, &ctx) {
             if project.is_some() {
                 ev.project_path = project.clone();
             }
@@ -196,7 +205,7 @@ pub fn parse_file(path: &Path, offset: u64, state: &Value, ctx: &ClaudeCtx) -> s
             out.tool_calls.push(call);
         }
         out.tool_results.extend(tool_results(v));
-        if let Some(ls) = quota_limit(v, ctx) {
+        if let Some(ls) = quota_limit(v, &ctx) {
             out.stops.extend(limit_stop(v, &ls));
             out.limits.push(ls);
             recognised = true;
@@ -267,6 +276,32 @@ fn request_key(v: &Value, msg: &Value) -> Option<String> {
     }
 }
 
+/// Derives the client slug for a Claude Code event: Cowork override wins, K2/T3 spellings
+/// normalize to `k2-code` / `t3-code`, and logs in a K2/T3 managed Claude home attribute missing,
+/// `sdk-*`, or `.k2`-hosted `t3-code` entrypoints to their host.
+fn client_of(v: &Value, ctx: &ClaudeCtx) -> Option<String> {
+    if let Some(over) = ctx.client_override {
+        return Some(over.to_owned());
+    }
+    let normalized = str_at(v, "entrypoint").map(str::trim).filter(|s| !s.is_empty()).map(|s| match s.to_ascii_lowercase().as_str() {
+        "k2 code" | "k2-code" | "k2_code" => "k2-code".to_owned(),
+        "t3 code" | "t3-code" | "t3_code" => "t3-code".to_owned(),
+        _ => s.to_owned(),
+    });
+    if let Some(host) = ctx.managed_client {
+        let replace = match normalized.as_deref() {
+            None => true,
+            Some(c) if c == "sdk" || c.starts_with("sdk-") => true,
+            Some("t3-code") if host == "k2-code" => true,
+            _ => false,
+        };
+        if replace {
+            return Some(host.to_owned());
+        }
+    }
+    normalized
+}
+
 /// Every iteration re-sends the conversation, so the prompt size is the largest one, not the sum.
 pub(crate) fn usage_events(v: &Value, ctx: &ClaudeCtx) -> Vec<UsageEvent> {
     if str_at(v, "type") != Some("assistant") {
@@ -319,7 +354,7 @@ pub(crate) fn usage_events(v: &Value, ctx: &ClaudeCtx) -> Vec<UsageEvent> {
             key,
             ts_ms,
             tool: Tool::ClaudeCode,
-            client: ctx.client_override.map(str::to_owned).or_else(|| str_at(v, "entrypoint").map(str::to_owned)),
+            client: client_of(v, ctx),
             model: model.to_owned(),
             project_path: str_at(v, "cwd").map(str::to_owned),
             session_id: str_at(v, "sessionId").map(str::to_owned),
@@ -549,7 +584,7 @@ mod tests {
 
     #[test]
     fn a_quota_field_that_is_not_an_object_is_no_reading() {
-        let ctx = ClaudeCtx { client_override: None, source: "test" };
+        let ctx = ClaudeCtx { client_override: None, managed_client: None, source: "test" };
         for q in [Value::Null, json!("rejected"), json!([])] {
             assert!(quota_limit(&json!({"timestamp": "2026-09-01T08:00:00.000Z", "quotaLimits": q}), &ctx).is_none());
         }
@@ -563,7 +598,7 @@ mod tests {
     }
 
     fn events(usage: Value) -> Vec<UsageEvent> {
-        usage_events(&line(usage), &ClaudeCtx { client_override: None, source: "test" })
+        usage_events(&line(usage), &ClaudeCtx { client_override: None, managed_client: None, source: "test" })
     }
 
     #[test]
@@ -625,7 +660,7 @@ mod tests {
             json!({"type": "assistant", "sessionId": "s", "requestId": "req_2", "timestamp": "2026-09-01T08:01:00.000Z", "message": {"model": "claude-sonnet-5", "usage": usage}}),
             json!({"type": "assistant", "sessionId": "s", "uuid": "u-3", "timestamp": "2026-09-01T08:02:00.000Z", "message": {"model": "claude-sonnet-5", "usage": usage}}),
         ];
-        let ctx = ClaudeCtx { client_override: None, source: "test" };
+        let ctx = ClaudeCtx { client_override: None, managed_client: None, source: "test" };
         let events: Vec<UsageEvent> = lines.iter().flat_map(|l| usage_events(l, &ctx)).collect();
         let keys: Vec<&str> = events.iter().map(|e| e.key.as_str()).collect();
         let advisor = "us.anthropic.claude-opus-5-v1:0";
@@ -683,7 +718,7 @@ mod tests {
         }
         let ev = usage_events(
             &json!({"type": "assistant", "sessionId": "s", "timestamp": "2026-09-01T08:00:00.000Z", "message": {"id": "msg_1", "model": "claude-sonnet-4-5@20250929", "usage": {"input_tokens": 1, "output_tokens": 1}}}),
-            &ClaudeCtx { client_override: None, source: "test" },
+            &ClaudeCtx { client_override: None, managed_client: None, source: "test" },
         );
         assert_eq!((ev[0].key.as_str(), ev[0].model.as_str()), ("cc:msg_1", "claude-sonnet-4-5-20250929"));
     }
@@ -702,7 +737,7 @@ mod tests {
             json!({"type": "summary", "summary": "x"}),
         ];
         std::fs::write(&p, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
-        let out = parse_file(&p, 0, &Value::Null, &ClaudeCtx { client_override: None, source: "test" }).unwrap();
+        let out = parse_file(&p, 0, &Value::Null, &ClaudeCtx { client_override: None, managed_client: None, source: "test" }).unwrap();
         assert_eq!((out.events.len(), out.limits.len()), (1, 0));
         assert_eq!(out.warning_count, 3);
         assert_eq!(out.warnings, ["undated_lines:3"]);
@@ -717,5 +752,63 @@ mod tests {
         assert_eq!(ev.len(), 2);
         assert_eq!(ev[0].tokens.input, 10);
         assert_eq!((ev[1].model.as_str(), ev[1].tokens.input), ("unknown", 300));
+    }
+
+    #[test]
+    fn workflow_subagent_logs_are_not_mistaken_for_main_sessions() {
+        let uuid = "0199aaaa-0000-4000-8000-000000000001";
+        assert_eq!(
+            own_session(Path::new(&format!("/h/.claude/projects/-p/{uuid}.jsonl"))).as_deref(),
+            Some(uuid)
+        );
+        assert_eq!(
+            own_session(Path::new(&format!("/h/.claude/projects/-p/sess/subagents/{uuid}.jsonl"))),
+            None
+        );
+        assert_eq!(
+            own_session(Path::new(&format!("/h/.claude/projects/-p/sess/subagents/workflows/run-1/{uuid}.jsonl"))),
+            None
+        );
+        assert_eq!(
+            own_session(Path::new(&format!("/subagents/cfg/projects/-p/{uuid}.jsonl"))).as_deref(),
+            Some(uuid),
+            "only folders between projects and the file count as subagents"
+        );
+    }
+
+    #[test]
+    fn managed_k2_and_t3_claude_homes_attribute_sdk_missing_and_t3_entrypoints_consistently() {
+        let dir = tempfile::tempdir().unwrap();
+        let make = |rel: &str, entries: &[Option<&str>]| {
+            let p = dir.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let mut text = String::new();
+            for (i, ep) in entries.iter().enumerate() {
+                let mut v = json!({
+                    "type": "assistant", "sessionId": "s", "timestamp": "2026-09-01T08:00:00.000Z",
+                    "message": {"id": format!("msg_{i}"), "model": "claude-sonnet-5", "usage": {"input_tokens": 5, "output_tokens": 5}}
+                });
+                if let Some(e) = ep {
+                    v["entrypoint"] = json!(e);
+                }
+                text.push_str(&format!("{v}\n"));
+            }
+            std::fs::write(&p, text).unwrap();
+            let out = parse_file(&p, 0, &Value::Null, &ClaudeCtx { client_override: None, managed_client: None, source: "test" }).unwrap();
+            out.events.into_iter().map(|e| e.client).collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            make(".k2/userdata/providers/claudeAgent/c1/home/projects/-p/s.jsonl", &[None, Some("sdk-ts"), Some("sdk-cli"), Some("t3-code"), Some("K2 Code"), Some("cli")]),
+            [Some("k2-code".into()), Some("k2-code".into()), Some("k2-code".into()), Some("k2-code".into()), Some("k2-code".into()), Some("cli".into())]
+        );
+        assert_eq!(
+            make(".t3/userdata/providers/claudeAgent/c2/home/projects/-p/s.jsonl", &[None, Some("sdk-ts"), Some("t3-code")]),
+            [Some("t3-code".into()), Some("t3-code".into()), Some("t3-code".into())]
+        );
+        assert_eq!(
+            make(".claude/projects/-p/s.jsonl", &[None, Some("sdk-ts"), Some("t3-code"), Some("K2 Code")]),
+            [None, Some("sdk-ts".into()), Some("t3-code".into()), Some("k2-code".into())]
+        );
     }
 }

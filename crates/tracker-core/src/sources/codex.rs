@@ -189,7 +189,7 @@ impl State {
             agent: t.agent,
             cwd: t.cwd.or(base.cwd),
             branch: t.branch.or(base.branch),
-            originator: t.originator.or(base.originator),
+            originator: client_of(t.originator.or(base.originator).as_deref(), path),
             thread: id,
         }
     }
@@ -405,6 +405,40 @@ pub fn parse_file(path: &Path, offset: u64, state: &Value) -> std::io::Result<Pa
     out.state = serde_json::to_value(&st).unwrap_or(Value::Null);
     out.next_offset = lines.finish()?;
     Ok(out)
+}
+
+fn normalize_originator(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "k2 code" | "k2-code" | "k2_code" => "k2-code".into(),
+        "t3 code" | "t3-code" | "t3_code" => "t3-code".into(),
+        _ => trimmed.to_owned(),
+    }
+}
+
+fn is_generic_originator(client: &str) -> bool {
+    matches!(
+        client.to_ascii_lowercase().as_str(),
+        "codex" | "codex_cli_rs" | "codex_exec" | "codex_app_server" | "codex-app-server"
+    )
+}
+
+/// Normalizes K2/T3 originators and infers `k2-code` / `t3-code` when a rollout lives inside a
+/// K2/T3 managed Codex shadow home with a missing or generic originator.
+fn client_of(originator: Option<&str>, path: &Path) -> Option<String> {
+    let normalized = originator.map(str::trim).filter(|s| !s.is_empty()).map(normalize_originator);
+    if let Some(host) = crate::discovery::managed_host_client(path, "codex", "shadow") {
+        let replace = match normalized.as_deref() {
+            None => true,
+            Some(c) if is_generic_originator(c) => true,
+            Some("t3-code") if host == "k2-code" => true,
+            _ => false,
+        };
+        if replace {
+            return Some(host.to_owned());
+        }
+    }
+    normalized
 }
 
 fn thread_of(p: &Value) -> Thread {
@@ -701,5 +735,27 @@ mod tests {
         st.vouch_for(1, Some(i64::MAX));
         st.vouch_for(2, Some(i64::MIN));
         assert_eq!(st.vouch, None);
+    }
+
+    #[test]
+    fn k2_and_t3_codex_originators_are_normalized_and_inferred_for_shadow_homes() {
+        let regular = Path::new("/h/.codex/sessions/2026/12/20/rollout-x.jsonl");
+        let k2_shadow = Path::new("/h/.k2/userdata/providers/codex/c1/shadow/sessions/2026/12/20/rollout-x.jsonl");
+        let t3_shadow = Path::new("/h/.t3/dev/providers/codex/c2/shadow/sessions/2026/12/20/rollout-x.jsonl");
+
+        assert_eq!(client_of(Some("K2 Code"), regular).as_deref(), Some("k2-code"));
+        assert_eq!(client_of(Some("T3 Code"), regular).as_deref(), Some("t3-code"));
+        assert_eq!(client_of(Some("codex_cli_rs"), regular).as_deref(), Some("codex_cli_rs"));
+        assert_eq!(client_of(None, regular), None);
+
+        assert_eq!(client_of(None, k2_shadow).as_deref(), Some("k2-code"));
+        assert_eq!(client_of(Some("codex_cli_rs"), k2_shadow).as_deref(), Some("k2-code"));
+        assert_eq!(client_of(Some("codex_exec"), k2_shadow).as_deref(), Some("k2-code"));
+        assert_eq!(client_of(Some("T3 Code"), k2_shadow).as_deref(), Some("k2-code"));
+        assert_eq!(client_of(Some("Codex Desktop"), k2_shadow).as_deref(), Some("Codex Desktop"));
+
+        assert_eq!(client_of(None, t3_shadow).as_deref(), Some("t3-code"));
+        assert_eq!(client_of(Some("codex_cli_rs"), t3_shadow).as_deref(), Some("t3-code"));
+        assert_eq!(client_of(Some("K2 Code"), t3_shadow).as_deref(), Some("k2-code"));
     }
 }

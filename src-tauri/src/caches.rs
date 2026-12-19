@@ -159,6 +159,8 @@ pub fn client_name(client: Option<&str>, tr: bool) -> Option<&'static str> {
         ("claude-desktop", true) => "Claude masaüstü",
         ("claude-desktop", false) => "Claude desktop",
         ("claude-vscode", _) => "VS Code",
+        ("k2-code", _) => "K2 Code",
+        ("t3-code", _) => "T3 Code",
         _ => return None,
     })
 }
@@ -270,6 +272,8 @@ mod tests {
         assert_eq!(label(&cache("notes", Some("main"), Some("cli")), true).as_deref(), Some("notes (main)"));
         assert_eq!(label(&cache("notes", None, Some("claude-desktop")), true).as_deref(), Some("notes (Claude masaüstü)"));
         assert_eq!(label(&cache("notes", None, Some("claude-desktop")), false).as_deref(), Some("notes (Claude desktop)"));
+        assert_eq!(label(&cache("notes", None, Some("k2-code")), true).as_deref(), Some("notes (K2 Code)"));
+        assert_eq!(label(&cache("notes", None, Some("t3-code")), false).as_deref(), Some("notes (T3 Code)"));
         assert_eq!(label(&cache("notes", None, Some("sdk-ts")), false).as_deref(), Some("notes"));
         assert_eq!(label(&cache("", Some("main"), Some("cli")), false), None, "a hidden project");
         let named = Cache { title: Some("Release notes".into()), ..cache("notes", Some("main"), Some("cli")) };

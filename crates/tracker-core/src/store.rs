@@ -285,6 +285,20 @@ const MIGRATIONS: &[&str] = &[
     // v22: Antigravity requests that only a conversation's steps record are counted, so every
     // conversation is read again.
     "DELETE FROM file_checkpoint WHERE parser = 'antigravity_db';",
+    // v23: K2 Code and T3 Code share one client slug across Claude, Codex and Antigravity; re-read
+    // K2/T3 managed logs and Claude workflow subagent logs so client and session_root sync cleanly.
+    r#"
+    UPDATE usage_event SET client = 'k2-code' WHERE client = 'K2 Code';
+    UPDATE usage_event SET client = 't3-code' WHERE client = 'T3 Code';
+    DELETE FROM file_checkpoint
+     WHERE (parser = 'claude_code_jsonl'
+            AND (path LIKE '%/providers/claudeAgent/%' OR path LIKE '%\providers\claudeAgent\%'
+                 OR path LIKE '%/subagents/workflows/%' OR path LIKE '%\subagents\workflows\%'))
+        OR (parser = 'codex_rollout'
+            AND (path LIKE '%/providers/codex/%' OR path LIKE '%\providers\codex\%'))
+        OR (parser = 'antigravity_db'
+            AND (path LIKE '%/providers/antigravity/%' OR path LIKE '%\providers\antigravity\%'));
+    "#,
 ];
 
 /// How long the sign-in of a Claude config folder may go unseen and still count as unchanged: the
@@ -473,6 +487,15 @@ const EVENT_COLUMNS: &str = "key, ts_ms, tool, client, model, project_id, sessio
 /// SQLite evaluates every right-hand side against the old row, so the order does not matter.
 const UPSERT_EVENT_TAIL: &str = "ON CONFLICT(key) DO UPDATE SET
     ts_ms = MIN(ts_ms, excluded.ts_ms),
+    client = CASE
+        WHEN client IS NULL THEN excluded.client
+        WHEN excluded.client IN ('k2-code', 't3-code')
+            AND (client IN ('K2 Code', 'T3 Code', 'codex_cli_rs', 'codex_exec', 'codex_app_server', 'codex-app-server', 'codex', 'sdk')
+                 OR client GLOB 'sdk-*'
+                 OR (client = 't3-code' AND excluded.client = 'k2-code'))
+            THEN excluded.client
+        ELSE client
+    END,
     model = CASE WHEN model = 'unknown' THEN excluded.model ELSE model END,
     input = MAX(input, excluded.input),
     cache_read = MAX(cache_read, excluded.cache_read),
@@ -1134,7 +1157,9 @@ impl Store {
             tx.execute(
                 &format!(
                     "INSERT INTO usage_event({EVENT_COLUMNS})
-                     SELECT e.key, e.ts_ms, e.tool, e.client, e.model, p.id, e.session_id, e.input, e.cache_read,
+                     SELECT e.key, e.ts_ms, e.tool,
+                            CASE e.client WHEN 'K2 Code' THEN 'k2-code' WHEN 'T3 Code' THEN 't3-code' ELSE e.client END,
+                            e.model, p.id, e.session_id, e.input, e.cache_read,
                             e.cache_write, e.cache_write_1h, e.output, e.reasoning, e.request_input, e.web_search,
                             e.speed, e.service_tier, e.inference_geo, e.accuracy, e.source, {their_req}, {their_v7}, {their_v12}, {}
                      FROM other.usage_event e

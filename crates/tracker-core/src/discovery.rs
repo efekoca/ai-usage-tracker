@@ -248,20 +248,69 @@ fn t3code_homes(env: &Env) -> Vec<PathBuf> {
     }
 }
 
-/// Provider instance folders K2/T3 Code manages:
-/// `<home>/{userdata,dev}/providers/<driver>/<instance>/<leaf>`.
-fn t3_provider_dirs(env: &Env, driver: &str, leaf: &str) -> Vec<PathBuf> {
+/// Parent directories holding K2/T3 Code provider instances for `driver`:
+/// `<home>/{userdata,dev}/providers/<driver>`.
+pub fn t3_provider_parents(env: &Env, driver: &str) -> Vec<PathBuf> {
     let mut v = Vec::new();
     for base in t3code_homes(env) {
         for state in ["userdata", "dev"] {
-            let Ok(rd) = std::fs::read_dir(base.join(state).join("providers").join(driver)) else { continue };
-            for e in rd.flatten().filter(|e| e.path().is_dir()) {
-                v.push(e.path().join(leaf));
-            }
+            v.push(base.join(state).join("providers").join(driver));
+        }
+    }
+    unique(v)
+}
+
+/// Provider instance folders K2/T3 Code manages:
+/// `<home>/{userdata,dev}/providers/<driver>/<instance>/<leaf>`.
+pub fn t3_provider_dirs(env: &Env, driver: &str, leaf: &str) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    for parent in t3_provider_parents(env, driver) {
+        let Ok(rd) = std::fs::read_dir(parent) else { continue };
+        for e in rd.flatten().filter(|e| e.path().is_dir()) {
+            v.push(e.path().join(leaf));
         }
     }
     v.sort();
     unique(v)
+}
+
+/// Whether a K2/T3 Code home folder (`~/.k2`, `~/.t3`, or a custom `T3CODE_HOME`) belongs to
+/// K2 Code or T3 Code. Checks alphanumeric tokens in the folder name (and its immediate parent
+/// when neutral) so names like `work2` never false-match.
+pub fn host_client_from_home(home: &Path) -> &'static str {
+    for dir in [Some(home), home.parent()].into_iter().flatten() {
+        let Some(name) = dir.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()) else {
+            continue;
+        };
+        let (mut k2, mut t3) = (false, false);
+        for tok in name.split(|c: char| !c.is_ascii_alphanumeric()) {
+            k2 |= matches!(tok, "k2" | "k2code" | "k2dev" | "k2home");
+            t3 |= matches!(tok, "t3" | "t3code" | "t3dev" | "t3home");
+        }
+        if k2 != t3 {
+            return if k2 { "k2-code" } else { "t3-code" };
+        }
+    }
+    "t3-code"
+}
+
+/// Identifies K2 Code or T3 Code from a path at or inside a managed provider folder:
+/// `<home>/{userdata,dev}/providers/<driver>/<instance>/<leaf>[/...]`.
+pub fn managed_host_client(path: &Path, driver: &str, leaf: &str) -> Option<&'static str> {
+    let eq = |p: &Path, want: &str| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(want));
+    for dir in path.ancestors() {
+        if !eq(dir, leaf) {
+            continue;
+        }
+        let Some(instance) = dir.parent() else { continue };
+        let Some(drv) = instance.parent() else { continue };
+        let Some(providers) = drv.parent() else { continue };
+        let Some(state) = providers.parent() else { continue };
+        if eq(drv, driver) && eq(providers, "providers") && (eq(state, "userdata") || eq(state, "dev")) {
+            return Some(state.parent().map_or("t3-code", host_client_from_home));
+        }
+    }
+    None
 }
 
 /// OpenCode's data folder: `$XDG_DATA_HOME/opencode`, else `~/.local/share/opencode` on every
@@ -660,5 +709,32 @@ mod tests {
         let moved_roots = claude_config_roots(&moved_env, &ExtraPaths::default());
         assert!(moved_roots.contains(&moved_claude));
         assert!(!moved_roots.contains(&k2_claude) && !moved_roots.contains(&t3_claude));
+    }
+
+    #[test]
+    fn managed_host_client_distinguishes_k2_and_t3_homes_safely() {
+        assert_eq!(host_client_from_home(Path::new("/h/.k2")), "k2-code");
+        assert_eq!(host_client_from_home(Path::new("/h/.t3")), "t3-code");
+        assert_eq!(host_client_from_home(Path::new("/h/custom-k2")), "k2-code");
+        assert_eq!(host_client_from_home(Path::new("/h/K2 Code")), "k2-code");
+        assert_eq!(host_client_from_home(Path::new("/h/k2code")), "k2-code");
+        assert_eq!(host_client_from_home(Path::new("/h/k2-code/state")), "k2-code");
+        assert_eq!(host_client_from_home(Path::new("/h/t3 home")), "t3-code");
+        assert_eq!(host_client_from_home(Path::new("/h/work2")), "t3-code", "does not false-match suffix k2");
+        assert_eq!(host_client_from_home(Path::new("/h/.k2/worktrees/.t3")), "t3-code", "home name beats parent");
+
+        assert_eq!(
+            managed_host_client(Path::new("/h/.k2/userdata/providers/claudeAgent/c1/home/projects/-p/s.jsonl"), "claudeAgent", "home"),
+            Some("k2-code")
+        );
+        assert_eq!(
+            managed_host_client(Path::new("/h/.t3/dev/providers/codex/x/shadow/sessions/r.jsonl"), "codex", "shadow"),
+            Some("t3-code")
+        );
+        assert_eq!(
+            managed_host_client(Path::new("/h/custom-k2/userdata/providers/antigravity/a/antigravity-acp"), "antigravity", "antigravity-acp"),
+            Some("k2-code")
+        );
+        assert_eq!(managed_host_client(Path::new("/h/.claude/projects/-p/s.jsonl"), "claudeAgent", "home"), None);
     }
 }

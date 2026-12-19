@@ -752,7 +752,10 @@ fn a_folder_is_one_folder_however_its_path_is_spelt() {
     assert_eq!(claude_log_session(log), Some((root_key(Path::new("/x/claude")), "abc".into())));
     let sub = Path::new("/x/claude/projects/-w/abc/subagents/agent-1.jsonl");
     assert_eq!(claude_log_session(sub), Some((root_key(Path::new("/x/claude")), "abc".into())));
+    let wf = Path::new("/x/claude/projects/-w/abc/subagents/workflows/run-1/agent-2.jsonl");
+    assert_eq!(claude_log_session(wf), Some((root_key(Path::new("/x/claude")), "abc".into())));
     assert_eq!(claude_log_session(Path::new("/x/claude/elsewhere/-w/abc.jsonl")), None);
+    assert_eq!(claude_log_session(Path::new("/x/claude/projects/-w/abc/other/agent-2.jsonl")), None);
 }
 
 #[test]
@@ -971,4 +974,73 @@ fn readings_alone_never_make_a_second_claude_account() {
     assert_eq!(c.claude_accounts(), Vec::<Option<String>>::new());
     assert_eq!((c.owner("r1"), c.owner("r2")), (Some(a.clone()), Some(a.clone())));
     assert_eq!((c.reading_owner(BASE, "claude_statusline"), c.reading_owner(BASE + 5 * M, "claude_statusline")), (Some(a.clone()), Some(a)));
+}
+
+#[test]
+fn managed_k2_claude_home_resolves_sdk_and_workflow_subagent_sessions_from_signin_span() {
+    use tracker_core::capture::claude_signin;
+    use tracker_core::discovery::{enumerate_files, Env, ExtraPaths, SourceId};
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let env = Env { home: Some(home.clone()), ..Default::default() };
+    let (org_a, org_b) = ("0a0a0a0a-0000-4000-8000-00000000000a", "0b0b0b0b-0000-4000-8000-00000000000b");
+    let write = |p: PathBuf, body: String| {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    };
+    let line = |sid: &str, n: u32, ts: i64, entry: &str, sidechain: bool| {
+        let t = chrono::DateTime::from_timestamp_millis(ts).unwrap().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        format!(
+            r#"{{"type":"assistant","sessionId":"{sid}","uuid":"u-{n}","requestId":"req_{n}","timestamp":"{t}","cwd":"/work/app","entrypoint":"{entry}","isSidechain":{sidechain},"message":{{"id":"msg_{n}","model":"claude-sonnet-5-5","role":"assistant","content":[],"usage":{{"input_tokens":5,"output_tokens":10}}}}}}"#
+        )
+    };
+
+    // Regular ~/.claude signed in to B (so two accounts exist and single-account fallback does not hide bugs)
+    write(home.join(".claude.json"), format!(r#"{{"oauthAccount":{{"organizationUuid":"{org_b}"}}}}"#));
+    let regular_projects = home.join(".claude/projects/-work-app");
+    write(regular_projects.join("reg-sdk.jsonl"), line("reg-sdk", 1, BASE + 10 * M, "sdk-ts", false));
+    write(regular_projects.join("reg-cli.jsonl"), line("reg-cli", 2, BASE + 11 * M, "cli", false));
+
+    // K2 managed Claude home signed in to A, with both a main session and a workflow subagent UUID log
+    let k2_home = home.join(".k2/userdata/providers/claudeAgent/claudeAgent_1/home");
+    write(k2_home.join(".claude.json"), format!(r#"{{"oauthAccount":{{"organizationUuid":"{org_a}"}}}}"#));
+    let main_id = "0199aaaa-0000-4000-8000-000000000010";
+    let sub_uuid = "0199aaaa-0000-4000-8000-000000000011";
+    let k2_projects = k2_home.join("projects/-work-app");
+    write(k2_projects.join(format!("{main_id}.jsonl")), line(main_id, 3, BASE + 12 * M, "sdk-ts", false));
+    write(
+        k2_projects.join(main_id).join("subagents/workflows/wf-1").join(format!("{sub_uuid}.jsonl")),
+        line(main_id, 4, BASE + 13 * M, "sdk-ts", true),
+    );
+    // Also a workflow-subagent-only session (e.g., if only the subagent log was read)
+    let wf_only_id = "0199aaaa-0000-4000-8000-000000000012";
+    write(
+        k2_projects.join(wf_only_id).join("subagents/workflows/wf-2").join("agent-a.jsonl"),
+        line(wf_only_id, 5, BASE + 14 * M, "sdk-cli", true),
+    );
+
+    let mut store = Store::open_in_memory().unwrap();
+    for (root, file) in claude_signin::roots(&env, &ExtraPaths::default()) {
+        let account = claude_signin::signed_in(&file).ok().flatten();
+        for t in (BASE..=BASE + H).step_by(30_000) {
+            store.note_signin(&root, account.as_deref(), t).unwrap();
+        }
+    }
+    let enabled: std::collections::HashSet<SourceId> = [SourceId::ClaudeCode].into_iter().collect();
+    use_test_round();
+    tracker_core::ingest::ingest(&mut store, &enumerate_files(&env, &ExtraPaths::default(), &enabled), |_| {});
+
+    let owner = |store: &Store, rid: &str| -> Option<String> { store.conn().query_row("SELECT owner FROM usage_event WHERE request_id = ?1", [rid], |r| r.get(0)).unwrap() };
+    assert_eq!(owner(&store, "req_1"), None, "SDK session in regular ~/.claude still keeps no folder sign-in");
+    assert_eq!(owner(&store, "req_2"), Some(claude_account(org_b)));
+    assert_eq!(owner(&store, "req_3"), Some(claude_account(org_a)), "K2 managed home resolves main session");
+    assert_eq!(owner(&store, "req_4"), Some(claude_account(org_a)), "K2 managed home resolves workflow subagent session");
+    assert_eq!(owner(&store, "req_5"), Some(claude_account(org_a)), "workflow subagent alone records session_root");
+
+    // Even if a pre-existing row in a K2 managed home still had client = 'sdk-ts', resolve_claude resolves it.
+    store.conn().execute("UPDATE usage_event SET client = 'sdk-ts', owner = NULL WHERE request_id = 'req_3'", []).unwrap();
+    resolve_claude(&mut store).unwrap();
+    assert_eq!(owner(&store, "req_3"), Some(claude_account(org_a)), "sdk-* client inside K2 managed home resolves from signin_span");
+    assert!(store.carried_sessions().unwrap().is_empty(), "workflow subagent UUID file is not marked carried");
 }

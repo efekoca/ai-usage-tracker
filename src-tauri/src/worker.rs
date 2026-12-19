@@ -1,7 +1,7 @@
 use crate::settings::Settings;
 use crate::state::AppState;
 use notify::{RecursiveMode, Watcher};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
@@ -76,21 +76,24 @@ fn run(app: AppHandle, db_path: PathBuf, rx: std::sync::mpsc::Receiver<Msg>, tx:
         }
     }
     let mut watcher: Option<notify::RecommendedWatcher> = None;
-    let mut watched: (Vec<(PathBuf, bool)>, Vec<OsString>) = Default::default();
+    let mut watched = WatchPlan::default();
     let mut pending = true;
     let mut rewatch = true;
     let mut last_watch = Instant::now();
+    let refresh_watcher = |watcher: &mut Option<notify::RecommendedWatcher>, watched: &mut WatchPlan, last_watch: &mut Instant| {
+        let settings = app.state::<AppState>().settings.read().unwrap().clone();
+        let env = Env::from_system();
+        let want = watch_plan(&env, &settings);
+        if want != *watched || watcher.is_none() {
+            *watcher = make_watcher(&want, tx.clone());
+            *watched = want;
+            *last_watch = Instant::now();
+        }
+    };
 
     loop {
-        if rewatch {
-            let settings = app.state::<AppState>().settings.read().unwrap().clone();
-            let env = Env::from_system();
-            let want = (watch_roots(&env, &settings), opencode_names(&env));
-            if want != watched || watcher.is_none() {
-                watcher = make_watcher(&want.0, want.1.clone(), tx.clone());
-                watched = want;
-                last_watch = Instant::now();
-            }
+        if watcher.is_none() || (rewatch && !pending) {
+            refresh_watcher(&mut watcher, &mut watched, &mut last_watch);
             rewatch = false;
         }
         if pending {
@@ -103,6 +106,10 @@ fn run(app: AppHandle, db_path: PathBuf, rx: std::sync::mpsc::Receiver<Msg>, tx:
                     Ok(Msg::Scan) | Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
+            }
+            if rewatch || watcher.is_none() {
+                refresh_watcher(&mut watcher, &mut watched, &mut last_watch);
+                rewatch = false;
             }
             // one bad file or bug must not end scanning for the rest of the session
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scan(&app, &mut store))).is_err() {
@@ -213,41 +220,202 @@ fn dirs_home() -> Option<String> {
     Env::from_system().home.map(|h| h.to_string_lossy().into_owned())
 }
 
-fn watch_roots(env: &Env, s: &Settings) -> Vec<(PathBuf, bool)> {
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct WatchPlan {
+    /// Every directory registered with the OS watcher: `(path, recursive)`.
+    watches: Vec<(PathBuf, bool)>,
+    /// Missing subdirectories we are waiting for, keyed by their normalized parent directory.
+    awaited: HashMap<PathBuf, Vec<OsString>>,
+    /// Existing K2/T3 provider parent folders (`<home>/{userdata,dev}/providers/<driver>`),
+    /// normalized, mapped to the instance directory names already known inside them.
+    provider_parents: HashMap<PathBuf, HashSet<OsString>>,
+    /// Custom OpenCode database filenames and their `-wal` siblings.
+    opencode_names: Vec<OsString>,
+}
+
+fn norm_dir(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+impl WatchPlan {
+    fn should_reconfigure(&self, p: &Path) -> bool {
+        if let (Some(parent), Some(name)) = (p.parent(), p.file_name())
+            && (!self.awaited.is_empty() || !self.provider_parents.is_empty())
+        {
+            let parent_norm = norm_dir(parent);
+            if let Some(names) = self.awaited.get(&parent_norm)
+                && names.iter().any(|n| n == name)
+                && p.is_dir()
+            {
+                return true;
+            }
+            if let Some(known) = self.provider_parents.get(&parent_norm)
+                && !known.contains(name)
+                && p.is_dir()
+            {
+                return true;
+            }
+        }
+        // Coalesced directory events (such as macOS FSEvents) can report the watched parent itself.
+        if p.is_dir() {
+            let p_norm = norm_dir(p);
+            if let Some(names) = self.awaited.get(&p_norm)
+                && names.iter().any(|n| p.join(n).is_dir())
+            {
+                return true;
+            }
+            if let Some(known) = self.provider_parents.get(&p_norm)
+                && let Ok(rd) = std::fs::read_dir(p)
+                && rd.flatten().any(|e| !known.contains(&e.file_name()) && e.path().is_dir())
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn watch_or_await(raw_watches: &mut Vec<(PathBuf, bool)>, awaited_paths: &mut Vec<PathBuf>, dir: PathBuf, recursive: bool) {
+    if dir.is_dir() {
+        raw_watches.push((dir, recursive));
+    } else {
+        awaited_paths.push(dir);
+    }
+}
+
+fn watch_t3_driver(env: &Env, driver: &str, leaf: &str, provider_parent_dirs: &mut Vec<PathBuf>, awaited_paths: &mut Vec<PathBuf>) {
+    for parent in discovery::t3_provider_parents(env, driver) {
+        if parent.is_dir() {
+            provider_parent_dirs.push(parent.clone());
+            if let Ok(rd) = std::fs::read_dir(&parent) {
+                for e in rd.flatten().filter(|e| e.path().is_dir()) {
+                    let leaf_dir = e.path().join(leaf);
+                    if !leaf_dir.is_dir() {
+                        awaited_paths.push(leaf_dir);
+                    }
+                }
+            }
+        } else {
+            // Walk at most up to `<home>` (`<driver>` -> `providers` -> `userdata|dev`), never `~`.
+            let mut target = parent;
+            for _ in 0..3 {
+                let Some(up) = target.parent() else { break };
+                if up.is_dir() {
+                    awaited_paths.push(target);
+                    break;
+                }
+                target = up.to_path_buf();
+            }
+        }
+    }
+}
+
+fn watch_plan(env: &Env, s: &Settings) -> WatchPlan {
     let on = |id| s.enabled_sources.contains(&id);
-    let mut v = Vec::new();
+    let mut raw_watches: Vec<(PathBuf, bool)> = Vec::new();
+    let mut awaited_paths: Vec<PathBuf> = Vec::new();
+    let mut provider_parent_dirs: Vec<PathBuf> = Vec::new();
+
     if on(SourceId::ClaudeCode) {
-        v.extend(discovery::claude_config_roots(env, &s.extra_paths).into_iter().map(|r| (r.join("projects"), true)));
+        for r in discovery::claude_config_roots(env, &s.extra_paths) {
+            watch_or_await(&mut raw_watches, &mut awaited_paths, r.join("projects"), true);
+        }
+        watch_t3_driver(env, "claudeAgent", "home", &mut provider_parent_dirs, &mut awaited_paths);
     }
     for d in discovery::claude_desktop_dirs(env) {
         if on(SourceId::Cowork) {
-            v.push((d.join("local-agent-mode-sessions"), true));
+            watch_or_await(&mut raw_watches, &mut awaited_paths, d.join("local-agent-mode-sessions"), true);
         }
         if on(SourceId::ClaudeDesktop) {
-            v.push((d.clone(), false)); // only for plan-usage-history.json
+            if d.is_dir() {
+                raw_watches.push((d.clone(), false)); // plan-usage-history.json
+            }
+            watch_or_await(&mut raw_watches, &mut awaited_paths, d.join("claude-code-sessions"), true);
         }
     }
-    v.push((statusline::capture_dir(&crate_data_dir()), false));
-    v.extend(crate::capture::package_data_dirs(&crate_data_dir()).iter().map(|d| (statusline::capture_dir(d), false)));
+    raw_watches.push((statusline::capture_dir(&crate_data_dir()), false));
+    raw_watches.extend(crate::capture::package_data_dirs(&crate_data_dir()).iter().map(|d| (statusline::capture_dir(d), false)));
     if on(SourceId::Codex) {
         for h in discovery::codex_homes(env, &s.extra_paths) {
-            v.push((h.join("sessions"), true));
-            v.push((h.join("archived_sessions"), true));
+            watch_or_await(&mut raw_watches, &mut awaited_paths, h.join("sessions"), true);
+            watch_or_await(&mut raw_watches, &mut awaited_paths, h.join("archived_sessions"), true);
         }
+        // Shadow homes without a separate sessions folder yet are skipped by `codex_homes`.
+        for shadow in discovery::t3_provider_dirs(env, "codex", "shadow") {
+            if shadow.is_dir() {
+                for sub in ["sessions", "archived_sessions"] {
+                    let sub_dir = shadow.join(sub);
+                    if !sub_dir.is_dir() {
+                        awaited_paths.push(sub_dir);
+                    }
+                }
+            }
+        }
+        watch_t3_driver(env, "codex", "shadow", &mut provider_parent_dirs, &mut awaited_paths);
     }
     if on(SourceId::Antigravity) {
         // the surface folder itself holds the summary DB that names each subagent's parent
-        v.extend(discovery::antigravity_dirs(env).into_iter().flat_map(|d| [(d.join("conversations"), false), (d, false)]));
+        for d in discovery::antigravity_dirs(env) {
+            if d.is_dir() {
+                raw_watches.push((d.clone(), false));
+                watch_or_await(&mut raw_watches, &mut awaited_paths, d.join("conversations"), false);
+            } else {
+                awaited_paths.push(d);
+            }
+        }
+        watch_t3_driver(env, "antigravity", "antigravity-acp", &mut provider_parent_dirs, &mut awaited_paths);
     }
     if on(SourceId::OpenCode) {
-        v.extend(discovery::opencode_dirs(env).into_iter().map(|d| (d, false)));
+        raw_watches.extend(discovery::opencode_dirs(env).into_iter().map(|d| (d, false)));
         // `OPENCODE_DB` may name a database in a folder of its own
-        v.extend(discovery::opencode_custom_dbs(env).iter().filter_map(|p| Some((p.parent()?.to_path_buf(), false))));
+        raw_watches.extend(discovery::opencode_custom_dbs(env).iter().filter_map(|p| Some((p.parent()?.to_path_buf(), false))));
     }
-    v.retain(|(p, _)| p.is_dir());
-    v.sort();
-    v.dedup();
-    v
+
+    let mut awaited: HashMap<PathBuf, Vec<OsString>> = HashMap::new();
+    for target in awaited_paths {
+        if let (Some(parent), Some(name)) = (target.parent(), target.file_name())
+            && parent.is_dir()
+        {
+            raw_watches.push((parent.to_path_buf(), false));
+            let list = awaited.entry(norm_dir(parent)).or_default();
+            if !list.iter().any(|n| n == name) {
+                list.push(name.to_os_string());
+            }
+        }
+    }
+    for list in awaited.values_mut() {
+        list.sort();
+    }
+
+    let mut provider_parents: HashMap<PathBuf, HashSet<OsString>> = HashMap::new();
+    for parent in provider_parent_dirs {
+        raw_watches.push((parent.clone(), false));
+        let known: HashSet<OsString> = std::fs::read_dir(&parent)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name())
+            .collect();
+        provider_parents.insert(norm_dir(&parent), known);
+    }
+
+    let mut merged: HashMap<PathBuf, bool> = HashMap::new();
+    for (p, rec) in raw_watches {
+        if p.is_dir() {
+            merged.entry(p).and_modify(|r| *r |= rec).or_insert(rec);
+        }
+    }
+    let mut watches: Vec<(PathBuf, bool)> = merged.into_iter().collect();
+    watches.sort();
+
+    WatchPlan { watches, awaited, provider_parents, opencode_names: opencode_names(env) }
+}
+
+#[cfg(test)]
+fn watch_roots(env: &Env, s: &Settings) -> Vec<(PathBuf, bool)> {
+    watch_plan(env, s).watches
 }
 
 fn crate_data_dir() -> PathBuf {
@@ -269,22 +437,30 @@ fn opencode_names(env: &Env) -> Vec<OsString> {
 
 fn is_relevant(p: &Path, names: &[OsString]) -> bool {
     p.extension().is_some_and(|e| e == "jsonl" || e == "zst" || e == "db" || e == "db-wal")
-        || p.file_name().is_some_and(|n| n == "plan-usage-history.json" || names.iter().any(|x| x == n))
+        || p.file_name().is_some_and(|n| {
+            n == "plan-usage-history.json"
+                || names.iter().any(|x| x == n)
+                || n.to_str().is_some_and(|s| s.starts_with("local_") && s.ends_with(".json"))
+        })
 }
 
-fn make_watcher(roots: &[(PathBuf, bool)], names: Vec<OsString>, tx: Sender<Msg>) -> Option<notify::RecommendedWatcher> {
+fn make_watcher(plan: &WatchPlan, tx: Sender<Msg>) -> Option<notify::RecommendedWatcher> {
+    let cb_plan = plan.clone();
     let mut w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {
-        Ok(ev) if ev.paths.iter().any(|p| is_relevant(p, &names)) => {
-            let _ = tx.send(Msg::Scan);
+        Ok(ev) => {
+            if ev.paths.iter().any(|p| cb_plan.should_reconfigure(p)) {
+                let _ = tx.send(Msg::Reconfigure);
+            } else if ev.paths.iter().any(|p| is_relevant(p, &cb_plan.opencode_names)) {
+                let _ = tx.send(Msg::Scan);
+            }
         }
-        Ok(_) => {}
         Err(_) => {
             let _ = tx.send(Msg::WatchFailed);
         }
     })
     .map_err(|e| log::warn!("file watcher unavailable, falling back to periodic scans: {e}"))
     .ok()?;
-    for (r, recursive) in roots {
+    for (r, recursive) in &plan.watches {
         let mode = if *recursive { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
         if let Err(e) = w.watch(r, mode) {
             log::warn!("cannot watch a source directory: {e}");
@@ -315,5 +491,89 @@ mod tests {
         assert!(!is_relevant(&dir.path().join("notes.sqlite"), &names));
         let s = Settings { enabled_sources: vec![SourceId::OpenCode], ..Default::default() };
         assert!(watch_roots(&env, &s).contains(&(dir.path().to_path_buf(), false)), "watched before the file exists");
+    }
+
+    #[test]
+    fn claude_desktop_sessions_are_watched_recursively_and_match_local_session_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let roaming = dir.path().join("roaming");
+        let desktop = roaming.join("Claude");
+        let sessions = desktop.join("claude-code-sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let env = Env { roaming: Some(roaming), ..Default::default() };
+        let s = Settings { enabled_sources: vec![SourceId::ClaudeDesktop], ..Default::default() };
+        let roots = watch_roots(&env, &s);
+        assert!(roots.contains(&(desktop, false)));
+        assert!(roots.contains(&(sessions.clone(), true)), "claude-code-sessions is watched recursively: {roots:?}");
+        assert!(is_relevant(&sessions.join("acc/org/local_abc123.json"), &[]));
+        assert!(!is_relevant(&sessions.join("acc/org/other.json"), &[]));
+        assert!(!is_relevant(&sessions.join("acc/org/local_abc123.txt"), &[]));
+    }
+
+    #[test]
+    fn provider_parents_gemini_and_tool_roots_trigger_reconfigure_on_new_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let roaming = dir.path().join("roaming");
+        // Tool roots and K2 provider parents exist, but first-ever data subfolders do not yet.
+        let claude_root = home.join(".claude");
+        let codex_root = home.join(".codex");
+        let gemini = home.join(".gemini");
+        let ag_surface = gemini.join("antigravity");
+        let desktop = roaming.join("Claude");
+        let k2_claude_parent = home.join(".k2/userdata/providers/claudeAgent");
+        let k2_codex_parent = home.join(".k2/userdata/providers/codex");
+        let k2_ag_parent = home.join(".k2/dev/providers/antigravity");
+        let existing_inst = k2_claude_parent.join("claudeAgent_existing");
+        for d in [&claude_root, &codex_root, &ag_surface, &desktop, &existing_inst, &k2_codex_parent, &k2_ag_parent] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+
+        let env = Env { home: Some(home), roaming: Some(roaming), ..Default::default() };
+        let s = Settings {
+            enabled_sources: vec![SourceId::ClaudeCode, SourceId::Codex, SourceId::Antigravity, SourceId::ClaudeDesktop],
+            ..Default::default()
+        };
+        let plan = watch_plan(&env, &s);
+
+        // Parent watches are present for tool roots, ~/.gemini, and K2 provider parents.
+        for expected in [&claude_root, &codex_root, &gemini, &ag_surface, &desktop, &k2_claude_parent, &k2_codex_parent, &k2_ag_parent, &existing_inst] {
+            assert!(plan.watches.contains(&(expected.clone(), false)), "missing parent watch for {expected:?} in {:?}", plan.watches);
+        }
+
+        // Unrelated files and already-known instances do not trigger reconfigure.
+        let noise = claude_root.join("history.jsonl");
+        std::fs::write(&noise, "{}\n").unwrap();
+        assert!(!plan.should_reconfigure(&noise));
+        assert!(!plan.should_reconfigure(&existing_inst));
+
+        // Creating first-ever projects/, sessions/, conversations/, claude-code-sessions/, antigravity-cli/, and a new K2 provider instance all trigger reconfigure.
+        let new_dirs = [
+            claude_root.join("projects"),
+            codex_root.join("sessions"),
+            ag_surface.join("conversations"),
+            gemini.join("antigravity-cli"),
+            desktop.join("claude-code-sessions"),
+            existing_inst.join("home"),
+            k2_claude_parent.join("claudeAgent_new"),
+            k2_codex_parent.join("codex_new"),
+            k2_ag_parent.join("ag_new"),
+        ];
+        for created in new_dirs {
+            std::fs::create_dir_all(&created).unwrap();
+            assert!(plan.should_reconfigure(&created), "expected reconfigure for {created:?}");
+        }
+        // Coalesced parent-directory event also detects the newly created subfolder.
+        assert!(plan.should_reconfigure(&k2_claude_parent));
+        assert!(plan.should_reconfigure(&claude_root));
+
+        // Recomputing the plan moves existing folders into data watches and clears them from awaited.
+        let updated = watch_plan(&env, &s);
+        assert!(updated.watches.contains(&(claude_root.join("projects"), true)));
+        assert!(updated.watches.contains(&(codex_root.join("sessions"), true)));
+        assert!(updated.watches.contains(&(ag_surface.join("conversations"), false)));
+        assert!(updated.watches.contains(&(desktop.join("claude-code-sessions"), true)));
+        assert!(!updated.should_reconfigure(&claude_root.join("projects")));
+        assert!(!updated.should_reconfigure(&k2_claude_parent.join("claudeAgent_new")));
     }
 }

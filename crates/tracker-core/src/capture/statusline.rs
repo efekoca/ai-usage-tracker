@@ -290,7 +290,7 @@ pub fn cache_expiry(transcript: &Path, now_ms: i64) -> Option<i64> {
 }
 
 fn expiry_in<'a>(lines: impl Iterator<Item = &'a str>) -> Option<i64> {
-    let ctx = ClaudeCtx { client_override: None, source: SOURCE };
+    let ctx = ClaudeCtx { client_override: None, managed_client: None, source: SOURCE };
     // a response is written once per content block; its copies merge like they do in the store
     let mut requests: HashMap<String, (i64, String, Tokens)> = HashMap::new();
     for line in lines {

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { dicts, fmtInput, i18n, limitWindow, parseNumber, t, warningText } from './i18n.svelte'
+import { clientLabel, dicts, fmtInput, i18n, limitWindow, parseNumber, t, warningText } from './i18n.svelte'
 
 const langs = ['tr', 'en'] as const
 afterEach(() => {
@@ -75,6 +75,27 @@ describe('limitWindow', () => {
     expect([limitWindow('Claude', 'seven_day'), limitWindow('Claude', 'seven_day_fable'), limitWindow('Claude', 'seven_day_opus')]).toEqual(['Claude haftalık limit', 'Claude Fable haftalık limiti', 'Claude haftalık Opus limiti'])
     i18n.lang = 'en'
     expect([limitWindow('Claude', 'seven_day'), limitWindow('Claude', 'seven_day_fable')]).toEqual(['Claude weekly limit', 'Claude Fable weekly limit'])
+  })
+})
+
+describe('clientLabel', () => {
+  it.each(langs)('maps raw Codex, Claude, K2 and T3 client slugs (%s)', (lang) => {
+    i18n.lang = lang
+    for (const slug of [
+      'k2-code',
+      't3-code',
+      'codex_cli_rs',
+      'codex_vscode',
+      'codex_exec',
+      'Codex Desktop',
+      'codex_work_desktop',
+      'sdk-ts',
+      'sdk-cli',
+      'claude-desktop-3p',
+      'local-agent',
+    ]) {
+      expect(clientLabel(`tool:${slug}`, slug), slug).not.toBe(slug)
+    }
   })
 })
 

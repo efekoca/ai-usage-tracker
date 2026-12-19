@@ -360,7 +360,7 @@ pub fn client_for(data_dir: &Path) -> String {
     // `<K2/T3 Code home>/{userdata,dev}/providers/antigravity/<instance>/antigravity-acp`, named
     // like the entrypoint given to Claude Code
     if up(0).as_deref() == Some("antigravity-acp") && up(2).as_deref() == Some("antigravity") && up(3).as_deref() == Some("providers") {
-        return if up(5).as_deref() == Some(".k2") { "k2-code" } else { "t3-code" }.into();
+        return data_dir.ancestors().nth(5).map_or("t3-code", crate::discovery::host_client_from_home).into();
     }
     let name = up(0).unwrap_or_default();
     if name.is_empty() { "antigravity".into() } else { name.replace('-', "_") }
@@ -743,5 +743,10 @@ mod tests {
         assert_eq!(client_for(Path::new("/h/.k2/userdata/providers/antigravity/abc/antigravity-acp")), "k2-code");
         assert_eq!(client_for(Path::new("/h/.k2/dev/providers/antigravity/abc/antigravity-acp")), "k2-code");
         assert_eq!(client_for(Path::new("/h/.t3/userdata/providers/antigravity/abc/antigravity-acp")), "t3-code");
+        assert_eq!(client_for(Path::new("/h/custom-k2/userdata/providers/antigravity/abc/antigravity-acp")), "k2-code");
+        assert_eq!(client_for(Path::new("/h/K2 Code/userdata/providers/antigravity/abc/antigravity-acp")), "k2-code");
+        assert_eq!(client_for(Path::new("/h/k2code/dev/providers/antigravity/abc/antigravity-acp")), "k2-code");
+        assert_eq!(client_for(Path::new("/h/t3 home/userdata/providers/antigravity/abc/antigravity-acp")), "t3-code");
+        assert_eq!(client_for(Path::new("/h/work2/userdata/providers/antigravity/abc/antigravity-acp")), "t3-code");
     }
 }

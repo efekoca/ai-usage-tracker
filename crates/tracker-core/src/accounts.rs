@@ -516,10 +516,20 @@ fn desktop_run(client: &str) -> bool {
     matches!(client, "claude-desktop" | "claude-desktop-3p" | "local-agent" | "cowork") || client.starts_with("remote")
 }
 
-/// Sessions whose sign-in may not be the folder's: the desktop app's, and the Agent SDK's, which
-/// is often given a key or token of its own.
-fn own_sign_in(client: &str) -> bool {
-    desktop_run(client) || client.starts_with("sdk")
+/// Whether `root` is a K2/T3 Code managed Claude home (`<home>/{userdata,dev}/providers/claudeAgent/*/home`),
+/// which has a dedicated `.claude.json` of its own, including one imported from a backup.
+fn is_managed_claude_root(root: &str) -> bool {
+    let raw = match root.strip_prefix(IMPORTED_ROOT).and_then(|rest| rest.split_once(':')) {
+        Some((_, path)) => path,
+        None => root,
+    };
+    crate::discovery::managed_host_client(std::path::Path::new(raw), "claudeAgent", "home").is_some()
+}
+
+/// Sessions whose sign-in may not be the folder's: the desktop app's, and the Agent SDK's outside
+/// a K2/T3 managed Claude home (where the SDK may carry a key or token of its own).
+fn own_sign_in(client: &str, managed_home: bool) -> bool {
+    desktop_run(client) || (!managed_home && client.starts_with("sdk"))
 }
 
 /// Notes the folder a session's log lies in. A session logged in two folders (continued under
@@ -553,17 +563,31 @@ fn only_one(set: Option<&HashSet<String>>) -> Option<String> {
 }
 
 /// The Claude config folder and session of a Claude Code log: `<root>/projects/<project>/<session>.jsonl`,
-/// or `…/<session>/subagents/<agent>.jsonl` for a subagent's.
+/// `<root>/projects/<project>/<session>/subagents/<agent>.jsonl`, or a nested workflow subagent log
+/// `<root>/projects/<project>/<session>/subagents/workflows/<run>/<agent>.jsonl`.
 pub fn claude_log_session(path: &std::path::Path) -> Option<(String, String)> {
-    let dir = path.parent()?;
-    let (session, project_dir) = if dir.file_name()? == "subagents" {
-        (dir.parent()?.file_name()?.to_str()?.to_owned(), dir.parent()?.parent()?)
-    } else {
-        let name = path.file_name()?.to_str()?;
-        (name.split_once(".jsonl").map_or(name, |(stem, _)| stem).to_owned(), dir)
+    let mut dirs: Vec<&std::path::Path> = Vec::new();
+    let mut projects = None;
+    for dir in path.parent()?.ancestors() {
+        if dir.file_name().is_some_and(|n| n == "projects") {
+            projects = Some(dir);
+            break;
+        }
+        dirs.push(dir);
+    }
+    let root = projects?.parent()?;
+    dirs.reverse();
+    let session = match dirs.as_slice() {
+        [_project] => {
+            let name = path.file_name()?.to_str()?;
+            name.split_once(".jsonl").map_or(name, |(stem, _)| stem).to_owned()
+        }
+        [_project, session_dir, rest @ ..] if rest.iter().any(|d| d.file_name().is_some_and(|n| n == "subagents")) => {
+            session_dir.file_name()?.to_str()?.to_owned()
+        }
+        _ => return None,
     };
-    let projects = project_dir.parent()?;
-    (projects.file_name()? == "projects").then(|| Some((root_key(projects.parent()?), session))).flatten()
+    Some((root_key(root), session))
 }
 
 struct ClaudeRequest {
@@ -666,20 +690,6 @@ fn claude_requests(store: &Store) -> Result<Vec<Owned>> {
         let (session, account): (String, String) = row?;
         listed.entry(session).or_default().insert(account);
     }
-    // sessions that may not run on their folder's sign-in, and when each one's first request was sent
-    let mut desktop: HashSet<&str> = listed.keys().map(String::as_str).collect();
-    let mut first: HashMap<&str, i64> = HashMap::new();
-    for r in &requests {
-        if let (Some(rid), Some(c)) = (&r.request_id, &r.creator) {
-            told.entry(rid).or_default().insert(c.clone());
-        }
-        if let Some(s) = &r.session {
-            first.entry(s).or_insert(r.ts_ms);
-            if r.client.as_deref().is_some_and(own_sign_in) {
-                desktop.insert(s);
-            }
-        }
-    }
     // the folder each session's log lies in (logs read before it was kept: by their checkpoint)
     let mut root_of: HashMap<String, String> = HashMap::new();
     for path in conn.prepare("SELECT path FROM file_checkpoint WHERE parser = 'claude_code_jsonl'")?.query_map([], |r| r.get::<_, String>(0))? {
@@ -690,6 +700,21 @@ fn claude_requests(store: &Store) -> Result<Vec<Owned>> {
     for row in conn.prepare("SELECT session_id, root FROM session_root WHERE tool = 'claude_code'")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
         let (session, root): (String, String) = row?;
         note_root(&mut root_of, session, root);
+    }
+    // sessions that may not run on their folder's sign-in, and when each one's first request was sent
+    let mut desktop: HashSet<&str> = listed.keys().map(String::as_str).collect();
+    let mut first: HashMap<&str, i64> = HashMap::new();
+    for r in &requests {
+        if let (Some(rid), Some(c)) = (&r.request_id, &r.creator) {
+            told.entry(rid).or_default().insert(c.clone());
+        }
+        if let Some(s) = &r.session {
+            first.entry(s).or_insert(r.ts_ms);
+            let managed = root_of.get(s).is_some_and(|root| is_managed_claude_root(root));
+            if r.client.as_deref().is_some_and(|c| own_sign_in(c, managed)) {
+                desktop.insert(s);
+            }
+        }
     }
     let mut spans: HashMap<String, Vec<(i64, i64, Option<String>)>> = HashMap::new();
     for row in conn.prepare("SELECT root, from_ms, to_ms, account FROM signin_span ORDER BY root, from_ms")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))? {
