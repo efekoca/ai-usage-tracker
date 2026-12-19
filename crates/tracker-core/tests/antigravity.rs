@@ -409,12 +409,18 @@ fn reads_antigravity_that_t3_code_and_other_acp_hosts_run() {
     const TEXT_ID: &str = "0a1b2c3d-0000-4000-8000-0000000000a2";
     const ACP_ID: &str = "0a1b2c3d-0000-4000-8000-0000000000a3";
     const MOVED_ID: &str = "0a1b2c3d-0000-4000-8000-0000000000a4";
+    const K2_ID: &str = "0a1b2c3d-0000-4000-8000-0000000000a5";
+    const K2_DEV_ID: &str = "0a1b2c3d-0000-4000-8000-0000000000a6";
     let g = gemini();
     let home = g.env.home.clone().unwrap();
-    let t3_profile = |base: &Path, key: &str| base.join("userdata").join("providers").join("antigravity").join(key).join("antigravity-acp");
-    // T3 Code runs agy with a home of its own for each Antigravity instance
-    let profile = t3_profile(&home.join(".t3"), "9f86d081884c7d65");
+    let profile_in = |base: &Path, state: &str, key: &str| base.join(state).join("providers").join("antigravity").join(key).join("antigravity-acp");
+    // T3 Code and K2 Code run agy with a home of its own for each Antigravity instance
+    let profile = profile_in(&home.join(".t3"), "userdata", "9f86d081884c7d65");
+    let k2_profile = profile_in(&home.join(".k2"), "userdata", "ac0a3dfd6dddb209");
+    let k2_dev_profile = profile_in(&home.join(".k2"), "dev", "ac0a3dfd6dddb209");
     let t3 = one_generation(&profile, T3_ID, "file:///home/u/t3proj", T0 + 300, 700);
+    let k2 = one_generation(&k2_profile, K2_ID, "file:///home/u/k2proj", T0 + 302, 800);
+    let k2_dev = one_generation(&k2_dev_profile, K2_DEV_ID, "file:///home/u/k2dev", T0 + 304, 150);
     // titles and commit messages run in a throwaway folder T3 Code deletes right after
     let text = one_generation(&profile, TEXT_ID, "file:///c%3A/Users/u/AppData/Local/Temp/t3-antigravity-text-AbC123", T0 + 310, 90);
     // another editor running agy over ACP with the default home
@@ -427,23 +433,37 @@ fn reads_antigravity_that_t3_code_and_other_acp_hosts_run() {
     let find = |id: &str| r.iter().find(|e| e.session == id).unwrap_or_else(|| panic!("{id} was not read: {r:#?}"));
     let e = find(T3_ID);
     assert_eq!((e.client.as_str(), e.path.as_deref(), e.input), ("t3-code", Some("/home/u/t3proj"), 700));
+    let e = find(K2_ID);
+    assert_eq!((e.client.as_str(), e.path.as_deref(), e.input), ("k2-code", Some("/home/u/k2proj"), 800));
+    let e = find(K2_DEV_ID);
+    assert_eq!((e.client.as_str(), e.path.as_deref(), e.input), ("k2-code", Some("/home/u/k2dev"), 150));
     let e = find(TEXT_ID);
     assert_eq!((e.client.as_str(), e.path.as_deref(), e.input), ("t3-code", None, 90), "its tokens count, its throwaway folder is no project");
     let e = find(ACP_ID);
     assert_eq!((e.client.as_str(), e.path.as_deref()), ("antigravity_acp", Some("/home/u/zedproj")));
 
     let ag = detect(&g.env, &ExtraPaths::default()).into_iter().find(|s| s.id == SourceId::Antigravity).unwrap();
-    assert_eq!(ag.file_count, 7);
-    assert!(ag.roots.contains(&profile) && ag.roots.contains(&g.gemini.join("antigravity-acp")), "{:?}", ag.roots);
+    assert_eq!(ag.file_count, 9);
+    assert!(
+        ag.roots.contains(&profile)
+            && ag.roots.contains(&k2_profile)
+            && ag.roots.contains(&k2_dev_profile)
+            && ag.roots.contains(&g.gemini.join("antigravity-acp")),
+        "{:?}",
+        ag.roots
+    );
 
-    // `T3CODE_HOME` moves T3 Code's home
+    // `T3CODE_HOME` moves T3/K2 Code's home
     let custom = g._dir.path().join("t3 home");
-    let moved = one_generation(&t3_profile(&custom, "abc"), MOVED_ID, "file:///home/u/other", T0 + 330, 40);
+    let moved = one_generation(&profile_in(&custom, "userdata", "abc"), MOVED_ID, "file:///home/u/other", T0 + 330, 40);
     let env = Env { t3code_home: Some(custom.to_string_lossy().into_owned()), ..g.env.clone() };
     let files = conversations(enumerate_files(&env, &ExtraPaths::default(), &antigravity_only()));
     assert!(files.iter().any(|f| f.path.starts_with(&custom)));
-    assert!(!files.iter().any(|f| f.path.starts_with(home.join(".t3"))), "T3CODE_HOME takes the place of ~/.t3");
-    drop((t3, text, acp, moved, g.conns));
+    assert!(
+        !files.iter().any(|f| f.path.starts_with(home.join(".t3")) || f.path.starts_with(home.join(".k2"))),
+        "T3CODE_HOME takes the place of ~/.t3 and ~/.k2"
+    );
+    drop((t3, k2, k2_dev, text, acp, moved, g.conns));
 }
 
 #[test]

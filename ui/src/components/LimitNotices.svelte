@@ -24,6 +24,7 @@
 <script lang="ts">
   import { app, navigate } from '../lib/store.svelte'
   import { type CaptureStatus, type Provider } from '../lib/api'
+  import { errorCode, formatCaptureError } from '../lib/captureError'
   import { onSubscription } from '../lib/plans'
   import { t } from '../lib/i18n.svelte'
   import Icon from './Icon.svelte'
@@ -54,7 +55,8 @@
             on:
               st.claude_poll &&
               st.claude_candidates_found &&
-              st.claude.last_error === 'claude_no_plan_limits' &&
+              !!st.claude.last_error &&
+              errorCode(st.claude.last_error) === 'claude_no_plan_limits' &&
               onSubscription(app.settings, app.accounts, 'anthropic') &&
               sources.some((s) => ['claude_code', 'cowork', 'claude_desktop'].includes(s)) &&
               !arriving('anthropic'),
@@ -65,7 +67,8 @@
             on:
               st.codex_poll &&
               st.codex_candidates_found &&
-              st.codex.last_error === 'codex_not_signed_in' &&
+              !!st.codex.last_error &&
+              ['codex_not_signed_in', 'codex_no_plan_limits'].includes(errorCode(st.codex.last_error)) &&
               onSubscription(app.settings, app.accounts, 'openai') &&
               sources.includes('codex') &&
               !arriving('openai'),
@@ -76,13 +79,26 @@
             on:
               st.antigravity_poll &&
               st.antigravity_candidates_found &&
-              st.antigravity.last_error === 'agy_not_signed_in' &&
+              !!st.antigravity.last_error &&
+              errorCode(st.antigravity.last_error) === 'agy_not_signed_in' &&
               onSubscription(app.settings, app.accounts, 'google') &&
               sources.includes('antigravity') &&
               !arriving('google'),
             binary: st.antigravity.binary,
           },
         ].filter((x) => x.on),
+  )
+  const agyNotEligible = $derived(
+    st &&
+      st.antigravity_poll &&
+      st.antigravity_candidates_found &&
+      st.antigravity.last_error &&
+      errorCode(st.antigravity.last_error) === 'agy_not_eligible' &&
+      onSubscription(app.settings, app.accounts, 'google') &&
+      sources.includes('antigravity') &&
+      !arriving('google')
+      ? { err: formatCaptureError(st.antigravity.last_error), binary: st.antigravity.binary }
+      : null,
   )
   // Antigravity is in use (app or IDE) but only the agy CLI can read its limits
   const agInReport = $derived((app.report?.by_tool ?? []).some((g) => g.key === 'antigravity'))
@@ -98,7 +114,7 @@
   const agy = $derived(agMissing && (agInReport || agFound))
   const OF = { claude: 'anthropic', codex: 'openai', antigravity: 'google' } as const
   $effect(() => {
-    covered = [...signedOut.map((s) => OF[s.kind]), ...(agy ? (['google'] as const) : [])]
+    covered = [...new Set([...signedOut.map((s) => OF[s.kind]), ...(agy || agyNotEligible ? (['google'] as const) : [])])]
   })
 </script>
 
@@ -111,6 +127,20 @@
       </div>
       {#if open === s.kind}<SignInSteps kind={s.kind} binary={s.binary} />{/if}
     {/each}
+  </div>
+{/if}
+{#if agyNotEligible}
+  <div class="banner warn col" role="status">
+    <div class="line">
+      <span class="icon-text"><Icon name="warning" size={16} /><span>{agyNotEligible.err.summary}</span></span>
+      <span class="actions">
+        {#if agyNotEligible.err.link}
+          <button class="btn small" onclick={() => api.openUrl(agyNotEligible.err.link!)}><Icon name="external" size={13} />{agyNotEligible.err.linkLabel ?? t('cap.err.verifyAccount')}</button>
+        {/if}
+        <button class="btn small ghost" aria-expanded={open === 'agy_not_eligible'} onclick={() => (open = open === 'agy_not_eligible' ? null : 'agy_not_eligible')}>{t('limits.signIn.how')}</button>
+      </span>
+    </div>
+    {#if open === 'agy_not_eligible'}<SignInSteps kind="antigravity" binary={agyNotEligible.binary} />{/if}
   </div>
 {/if}
 {#if agy}
@@ -132,6 +162,14 @@
   .line {
     display: flex;
     align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
     gap: 8px;
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
   }
 </style>

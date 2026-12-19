@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CaptureStatus, Settings } from '../lib/api'
 import { i18n } from '../lib/i18n.svelte'
 
-const mocks = vi.hoisted(() => ({ captureStatus: vi.fn(), detectSources: vi.fn() }))
+const mocks = vi.hoisted(() => ({ captureStatus: vi.fn(), detectSources: vi.fn(), openUrl: vi.fn() }))
 
 vi.mock('../lib/api', () => ({ api: mocks, on: () => Promise.resolve(() => {}) }))
 
@@ -24,7 +24,7 @@ let now = 1_000_000
 beforeEach(() => {
   i18n.lang = 'en'
   vi.spyOn(Date, 'now').mockImplementation(() => now)
-  app.settings = { enabled_sources: ['antigravity'] } as unknown as Settings
+  app.settings = { enabled_sources: ['antigravity'], plans: {} } as unknown as Settings
   app.limits = []
   app.report = null
   mocks.captureStatus.mockResolvedValue(status)
@@ -53,6 +53,24 @@ describe('LimitNotices', () => {
     await settle()
     expect(mocks.detectSources).toHaveBeenCalledTimes(2)
     expect(document.body.querySelector('.banner')).not.toBeNull()
+    unmount(c)
+  })
+
+  it('shows a verification banner and link when Antigravity reports agy_not_eligible', async () => {
+    const verify = 'https://accounts.google.com/v3/signin/continue?plt=tok123&authuser'
+    mocks.captureStatus.mockResolvedValue({
+      ...status,
+      antigravity_candidates_found: true,
+      antigravity: { binary: '/Users/you/.local/bin/agy', last_error: `agy_not_eligible:${verify}` },
+    })
+    const c = mount(LimitNotices, { target: document.body })
+    await settle()
+    const banner = document.body.querySelector('.banner.warn')
+    expect(banner?.textContent).toContain('not eligible for Antigravity')
+    const verifyBtn = banner?.querySelector<HTMLButtonElement>('.actions .btn')
+    expect(verifyBtn?.textContent).toContain('Verify account')
+    verifyBtn?.click()
+    expect(mocks.openUrl).toHaveBeenCalledWith(verify)
     unmount(c)
   })
 })

@@ -1,7 +1,9 @@
 <script lang="ts">
   import { api } from '../lib/api'
   import { refresh } from '../lib/store.svelte'
-  import { has, t } from '../lib/i18n.svelte'
+  import { t } from '../lib/i18n.svelte'
+  import { errorCode, formatCaptureError } from '../lib/captureError'
+  import Icon from './Icon.svelte'
 
   let { kind, binary }: { kind: 'claude' | 'codex' | 'antigravity'; binary: string | null } = $props()
 
@@ -12,7 +14,7 @@
   const fullCommand = $derived(binary ? `${windows ? '& ' : ''}"${binary}"${COMMANDS[kind][1]}` : null)
 
   let busy = $state(false)
-  let result = $state<{ ok: boolean; text: string } | null>(null)
+  let result = $state<{ ok: boolean; text: string; link?: string | null; linkLabel?: string | null } | null>(null)
 
   async function retry() {
     busy = true
@@ -24,9 +26,10 @@
       await refresh()
     } catch (e) {
       // only a sign-in that is still missing is said as such; another reason is named
-      const [code, ...rest] = String(e).split(':')
-      const out = ['claude_no_plan_limits', 'codex_not_signed_in', 'codex_no_plan_limits', 'agy_not_signed_in'].includes(code)
-      result = { ok: false, text: out ? t('signin.stillOut') : has(`cap.msg.${code}`) ? t(`cap.msg.${code}`, { detail: rest.join(':') }) : t('common.error', { e: String(e) }) }
+      const raw = String(e)
+      const out = ['claude_no_plan_limits', 'codex_not_signed_in', 'codex_no_plan_limits', 'agy_not_signed_in'].includes(errorCode(raw))
+      const formatted = formatCaptureError(raw)
+      result = { ok: false, text: out ? t('signin.stillOut') : formatted.summary, link: out ? null : formatted.link, linkLabel: out ? null : formatted.linkLabel }
     } finally {
       busy = false
     }
@@ -46,7 +49,12 @@
   {/if}
   <div class="row">
     <button class="btn small" disabled={busy} onclick={retry}>{busy ? t('cap.working') : t('signin.retry')}</button>
-    {#if result}<span class="small" class:bad={!result.ok} class:good={result.ok} role={result.ok ? 'status' : 'alert'}>{result.text}</span>{/if}
+    {#if result}
+      <span class="small" class:bad={!result.ok} class:good={result.ok} role={result.ok ? 'status' : 'alert'}>{result.text}</span>
+      {#if result.link}
+        <button class="btn small" onclick={() => api.openUrl(result!.link!)}><Icon name="external" size={13} />{result.linkLabel ?? t('cap.err.openLink')}</button>
+      {/if}
+    {/if}
   </div>
 </div>
 

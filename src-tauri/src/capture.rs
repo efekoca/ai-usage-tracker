@@ -1091,11 +1091,11 @@ pub(crate) enum SignIn {
 pub(crate) fn sign_ins(app: &AppHandle, s: &Settings) -> [(Provider, SignIn); 3] {
     let rt = &app.state::<AppState>().capture;
     let providers = crate::commands::enabled_providers(s);
-    let of = |p: Provider, reads: bool, poll: &Mutex<PollStatus>, out: &str| {
+    let of = |p: Provider, reads: bool, poll: &Mutex<PollStatus>, outs: &[&str]| {
         let poll = poll.lock().unwrap();
         let state = match (reads && providers.contains(&p), poll.last_error.as_deref(), poll.last_ok_ms) {
             (false, ..) => SignIn::Clear,
-            (true, Some(e), _) if e == out => SignIn::Out,
+            (true, Some(e), _) if outs.contains(&log_poll_error(e)) => SignIn::Out,
             (true, None, Some(_)) => SignIn::Clear,
             _ => SignIn::Unknown,
         };
@@ -1103,9 +1103,14 @@ pub(crate) fn sign_ins(app: &AppHandle, s: &Settings) -> [(Provider, SignIn); 3]
     };
     [
         // an API plan has no limits to read
-        of(Provider::Anthropic, s.capture.claude_poll && s.plans.get("anthropic").map(String::as_str) != Some("api"), &rt.claude, claude_usage::NOT_SIGNED_IN),
-        of(Provider::OpenAI, s.capture.codex_poll && s.plans.get("openai").map(String::as_str) != Some("api"), &rt.codex, codex_limits::NOT_SIGNED_IN),
-        of(Provider::Google, s.capture.antigravity_poll && s.plans.get("google").map(String::as_str) != Some("api"), &rt.antigravity, antigravity_limits::NOT_SIGNED_IN),
+        of(Provider::Anthropic, s.capture.claude_poll && s.plans.get("anthropic").map(String::as_str) != Some("api"), &rt.claude, &[claude_usage::NOT_SIGNED_IN]),
+        of(Provider::OpenAI, s.capture.codex_poll && s.plans.get("openai").map(String::as_str) != Some("api"), &rt.codex, &[codex_limits::NOT_SIGNED_IN]),
+        of(
+            Provider::Google,
+            s.capture.antigravity_poll && s.plans.get("google").map(String::as_str) != Some("api"),
+            &rt.antigravity,
+            &[antigravity_limits::NOT_SIGNED_IN, antigravity_limits::NOT_ELIGIBLE],
+        ),
     ]
 }
 
@@ -1719,6 +1724,14 @@ const FIRST_READ: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(2
 const FIRST_RETRY: Duration = Duration::from_secs(60);
 const FIRST_RETRIES: u8 = 3;
 
+/// Drops volatile sign-in URLs from eligibility errors before logging or deduplicating them.
+fn log_poll_error(e: &str) -> &str {
+    match e.split_once(':') {
+        Some((antigravity_limits::NOT_ELIGIBLE, _)) => antigravity_limits::NOT_ELIGIBLE,
+        _ => e,
+    }
+}
+
 fn start_antigravity_poller(app: &AppHandle) {
     let (tx, rx) = channel::<()>();
     *app.state::<AppState>().capture.antigravity_wake.lock().unwrap() = Some(tx);
@@ -1768,8 +1781,10 @@ fn start_antigravity_poller(app: &AppHandle) {
                         wait = wait.min(FIRST_RETRY);
                     }
                     let mut c = state.capture.antigravity.lock().unwrap();
-                    if c.last_error.as_deref() != Some(e.as_str()) {
-                        log::warn!("antigravity limit read failed: {e}");
+                    // eligibility links carry a fresh token on every read; keep tokens out of the log
+                    let logged = log_poll_error(&e);
+                    if c.last_error.as_deref().map(log_poll_error) != Some(logged) {
+                        log::warn!("antigravity limit read failed: {logged}");
                     }
                     c.last_error = Some(e);
                 }
@@ -2184,5 +2199,12 @@ mod tests {
         let odd = r"C:\Users\O'Neil $HOME `x`\app.exe";
         assert_eq!(quoted_command(odd, None, true, "--statusline"), r"'C:/Users/O'\''Neil $HOME `x`/app.exe' --statusline");
         assert_eq!(quoted_command(odd, Some(r"C:\Users\ONEIL$~1\app.exe"), false, "--statusline"), "& 'C:/Users/O''Neil $HOME `x`/app.exe' --statusline");
+    }
+
+    #[test]
+    fn poll_error_logging_drops_eligibility_tokens() {
+        assert_eq!(log_poll_error("agy_not_eligible:https://accounts.google.com/v3/signin/continue?plt=secret"), "agy_not_eligible");
+        assert_eq!(log_poll_error("agy_not_eligible"), "agy_not_eligible");
+        assert_eq!(log_poll_error("agy did not answer in time"), "agy did not answer in time");
     }
 }
