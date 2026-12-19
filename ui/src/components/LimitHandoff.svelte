@@ -4,6 +4,7 @@
   import { api, type HandoffAgent, type HandoffInfo } from '../lib/api'
   import { backToSwitch } from '../lib/focus'
   import { fmtClock, fmtWhen, has, hookError, t } from '../lib/i18n.svelte'
+  import { formatError } from '../lib/errorFormat'
   import AutoCard from './AutoCard.svelte'
   import BrandIcon from './BrandIcon.svelte'
   import ConsentPanel from './ConsentPanel.svelte'
@@ -106,7 +107,7 @@
       await job(id)
     } catch (e) {
       const why = String(e)
-      failed = { id, why: has(`limits.handoff.failed.${why}`) ? t(`limits.handoff.failed.${why}`) : t('common.error', { e: why }) }
+      failed = { id, why: has(`limits.handoff.failed.${why}`) ? t(`limits.handoff.failed.${why}`) : t('common.error', { e: formatError(why).summary }) }
     }
   }
 
@@ -194,7 +195,7 @@
         off={t('limits.handoff.ask.off')}
         okLabel={t('limits.handoff.ok')}
         {busy}
-        error={error ? t('refresh.consent.failed', { why: hookError(error) }) : ''}
+        error={error ? t('refresh.consent.failed', { why: error }) : ''}
         oncancel={(e) => backToSwitch(e, () => ((asking = []), (error = '')), () => !asking.length, opener)}
         onconfirm={(e) => backToSwitch(e, () => apply(Object.fromEntries(asking.map((tool) => [tool, true]))), () => !asking.length, opener)}
       >
@@ -220,7 +221,7 @@
         {/snippet}
       </ConsentPanel>
     {:else if error}
-      <p class="error small" role="alert">{t('common.error', { e: hookError(error) })}</p>
+      <p class="error small" role="alert">{t('common.error', { e: error })}</p>
     {/if}
     {#if noTool}<p class="subtle small">{t('limits.handoff.noTool')}</p>{/if}
     {#if moved}<p class="moved subtle small" role="status">{t('limits.handoff.codexMoved', { n: moved })}</p>{/if}
@@ -540,6 +541,8 @@
   .error {
     margin: 0;
     color: var(--bad-ink);
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   /* only a really narrow card puts the buttons under the note, lined up with its name */
   @container main (max-width: 600px) {

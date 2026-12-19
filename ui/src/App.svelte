@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { app, back, goBack, init, navLabel, navigate, type Trip, type View } from './lib/store.svelte'
+  import { app, back, goBack, init, navLabel, navigate, refresh, type Trip, type View } from './lib/store.svelte'
   import { refresh as consent } from './lib/refresh.svelte'
   import { fmtInt, t } from './lib/i18n.svelte'
+  import { formatError, type FormattedError } from './lib/errorFormat'
   import Icon from './components/Icon.svelte'
+  import ErrorDetails from './components/ErrorDetails.svelte'
   import Toolbar from './components/Toolbar.svelte'
   import Onboarding from './views/Onboarding.svelte'
   import Overview from './views/Overview.svelte'
@@ -70,18 +72,21 @@
   // dismissed for this run only (not persisted)
   let updateDismissed = $state('')
   const update = $derived(app.update?.available && app.update.available.version !== updateDismissed ? app.update.available : null)
+  const appErr = $derived(app.error ? formatError(app.error) : null)
+  const initErr = $derived(failed ? formatError(failed) : null)
   // a message of its own: a data reload clears the shared error, and this one stays until it is read
-  let updateFailed = $state('')
+  let updateFailed = $state<FormattedError | null>(null)
   // one question at a time; a dialog that fails says so like an install that fails
   let askingUpdate = $state(false)
   async function installUpdate(v: string) {
     if (askingUpdate) return
     askingUpdate = true
-    updateFailed = ''
+    updateFailed = null
     try {
       if (await ask(t('settings.updates.confirm', { v }), { title: t('settings.updates'), kind: 'info' })) await api.installUpdate()
     } catch (e) {
-      updateFailed = String(e) === 'update_install_manual' ? t('settings.updates.manual') : t('common.error', { e: String(e) })
+      const err = formatError(e)
+      updateFailed = String(e) === 'update_install_manual' ? err : { summary: t('common.error', { e: err.summary }), detail: err.detail }
     } finally {
       askingUpdate = false
     }
@@ -121,8 +126,12 @@
 
 <svelte:window onkeydown={globalKey} />
 
-{#if failed}
-  <main class="center"><p>{t('common.error', { e: failed })}</p></main>
+{#if initErr}
+  <main class="center">
+    <div class="init-err">
+      <ErrorDetails summary={t('common.error', { e: initErr.summary })} detail={initErr.detail} variant="callout" role="alert" />
+    </div>
+  </main>
 {:else if !app.ready || !app.settings}
   <main class="center" aria-busy="true"><p class="muted">{t('common.loading')}</p></main>
 {:else if !app.settings.onboarded}
@@ -196,13 +205,31 @@
         <Toolbar controls={toolbarControls} />
       {/if}
       <div class="page" class:titled={!showToolbar} class:stale={staleShown} bind:this={page} aria-busy={app.loading}>
-        {#if app.error}
-          <div class="banner error" role="alert"><Icon name="warning" size={16} />{t('common.error', { e: app.error })}</div>
+        {#if appErr}
+          <div class="banner error" role="alert">
+            <div class="icon-text">
+              <Icon name="warning" size={16} />
+              <div class="banner-body">
+                <span class="banner-text">{t('common.error', { e: appErr.summary })}</span>
+                {#if appErr.detail}<ErrorDetails detail={appErr.detail} />{/if}
+              </div>
+            </div>
+            <div class="banner-actions">
+              <button type="button" class="btn ghost small" disabled={app.loading} onclick={() => refresh()}>{t('common.retry')}</button>
+              <button type="button" class="btn ghost small" aria-label={t('common.close')} onclick={() => (app.error = '')}><Icon name="close" size={14} /></button>
+            </div>
+          </div>
         {/if}
         {#if updateFailed}
           <div class="banner update error" role="alert">
-            <span class="icon-text"><Icon name="warning" size={16} /><span>{updateFailed}</span></span>
-            <button class="btn ghost small" aria-label={t('common.close')} onclick={() => (updateFailed = '')}><Icon name="close" size={14} /></button>
+            <div class="icon-text">
+              <Icon name="warning" size={16} />
+              <div class="banner-body">
+                <span class="banner-text">{updateFailed.summary}</span>
+                {#if updateFailed.detail}<ErrorDetails detail={updateFailed.detail} />{/if}
+              </div>
+            </div>
+            <button type="button" class="btn ghost small" aria-label={t('common.close')} onclick={() => (updateFailed = null)}><Icon name="close" size={14} /></button>
           </div>
         {/if}
         {#if update && app.view !== 'settings'}
@@ -253,6 +280,11 @@
     height: 100%;
     display: grid;
     place-items: center;
+    padding: 20px;
+  }
+  .init-err {
+    width: min(520px, 100%);
+    min-width: 0;
   }
   .shell {
     display: grid;
@@ -534,6 +566,24 @@
   .banner {
     margin-bottom: 16px;
   }
+  .banner-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    overflow-wrap: anywhere;
+  }
+  .banner-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .banner-actions {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
   /* a quiet link above the title, with no box, so nothing sticks out past the page's left edge */
   .back {
     display: flex;
@@ -600,6 +650,9 @@
   }
   .banner.update {
     align-items: center;
+  }
+  .banner.update.error {
+    align-items: flex-start;
   }
   .banner.welcome {
     position: relative;

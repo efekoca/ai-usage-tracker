@@ -9,8 +9,15 @@ const mocks = vi.hoisted(() => ({
   setCodexHandoff: vi.fn(),
   openHandoffNote: vi.fn(),
   continueHandoff: vi.fn(),
+  hookError: null as ReturnType<typeof vi.fn> | null,
 }))
 vi.mock('../lib/api', () => ({ api: mocks, on: () => Promise.resolve(() => {}) }))
+vi.mock('../lib/i18n.svelte', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('../lib/i18n.svelte')>()
+  const spy = vi.fn(mod.hookError)
+  mocks.hookError = spy
+  return { ...mod, hookError: spy }
+})
 
 const { app } = await import('../lib/store.svelte')
 const { default: LimitHandoff } = await import('./LimitHandoff.svelte')
@@ -306,5 +313,28 @@ describe('the handoff note', () => {
   it('says so when no note was written yet', async () => {
     const target = await render(info({ notes: [] }))
     expect(target.querySelector('.empty-line')?.textContent?.trim()).toBe('No handoff notes yet')
+  })
+
+  it('applies hookError only once per failure both inside and outside ConsentPanel', async () => {
+    app.settings = { ...inUse, limit_handoff: false, codex_handoff: false } as unknown as Settings
+    const target = await render(info({ installed: false, codex_installed: false, codex_here: false, notes: [] }))
+    mocks.hookError!.mockClear()
+    header(target).click()
+    flushSync()
+    mocks.setLimitHandoff.mockRejectedValueOnce('settings_unparseable:bad json')
+    confirm(target).click()
+    await settle()
+    expect(mocks.hookError).toHaveBeenCalledTimes(1)
+    expect(target.querySelector('.ask [role=alert]')?.textContent).toContain('settings.json is not valid JSON (bad json)')
+
+    // Outside ConsentPanel (turning off fails)
+    app.settings = { ...inUse, limit_handoff: true, codex_handoff: false } as unknown as Settings
+    const offTarget = await render(info({ installed: true, codex_installed: false, codex_here: false, notes: [] }))
+    mocks.hookError!.mockClear()
+    mocks.setLimitHandoff.mockRejectedValueOnce('settings_changed')
+    header(offTarget).click()
+    await settle()
+    expect(mocks.hookError).toHaveBeenCalledTimes(1)
+    expect(offTarget.querySelector('[role=alert]')?.textContent).toContain('Another program changed settings.json')
   })
 })

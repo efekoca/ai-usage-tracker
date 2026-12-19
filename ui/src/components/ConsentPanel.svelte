@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte'
   import { t } from '../lib/i18n.svelte'
+  import ErrorDetails from './ErrorDetails.svelte'
 
   // shared five-question in-card consent panel for features that edit files, send requests or run in the background
   let {
@@ -15,6 +16,9 @@
     okLabel,
     busy = false,
     error = '',
+    errorDetail = null,
+    errorLink = null,
+    errorLinkLabel = null,
     onconfirm,
     oncancel,
   }: {
@@ -29,6 +33,9 @@
     okLabel: string
     busy?: boolean
     error?: string
+    errorDetail?: string | null
+    errorLink?: string | null
+    errorLinkLabel?: string | null
     onconfirm: (e: MouseEvent) => void
     oncancel: (e: MouseEvent) => void
   } = $props()
@@ -65,7 +72,13 @@
       <dd>{off}</dd>
     </div>
   </dl>
-  {#if error}<p class="error small" role="alert">{error}</p>{/if}
+  {#if error}
+    {#if errorDetail || errorLink}
+      <ErrorDetails summary={error} detail={errorDetail} link={errorLink} linkLabel={errorLinkLabel} variant="callout" role="alert" />
+    {:else}
+      <p class="error small" role="alert">{error}</p>
+    {/if}
+  {/if}
   <div class="actions">
     <button class="btn" disabled={busy} onclick={oncancel}>{t('common.cancel')}</button>
     <button class="btn primary" disabled={busy} onclick={onconfirm}>{okLabel}</button>
@@ -130,6 +143,8 @@
   .error {
     margin: 0;
     color: var(--bad-ink);
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .actions {
     display: grid;

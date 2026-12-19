@@ -137,4 +137,60 @@ describe('CapturePanel error presentation', () => {
     flushSync()
     expect(row.querySelector('.err-detail')?.textContent).toBe(raw)
   })
+
+  it('formats raw loadFailed and statusline_cost save errors with collapsible technical details', async () => {
+    const rawLoad = 'error sending request for url (https://localhost:4318/capture): connection refused'
+    mocks.captureStatus.mockRejectedValueOnce(rawLoad)
+    const loadTarget = document.body.appendChild(document.createElement('div'))
+    const loadComp = mount(CapturePanel, { target: loadTarget })
+    await settle()
+    done.push(() => {
+      unmount(loadComp)
+      loadTarget.remove()
+    })
+    expect(loadTarget.querySelector('.load-err .err-text')?.textContent).toContain('No connection to the server')
+    expect(loadTarget.querySelector('.load-err .err-text')?.textContent).not.toContain('https://')
+    loadTarget.querySelector<HTMLButtonElement>('.load-err .err-actions .btn')!.click()
+    flushSync()
+    expect(loadTarget.querySelector('.load-err .err-detail')?.textContent).toBe(rawLoad)
+
+    const rawSave = 'failed to write /Users/alice/Library/Application Support/ai-usage-tracker/settings.json: Permission denied (os error 13)'
+    mocks.saveSettings.mockRejectedValueOnce(rawSave)
+    const target = await render(status({ statusline: true }))
+    const costSwitch = target.querySelector<HTMLButtonElement>('#sources-statusline .sub-box button[role=switch]')!
+    costSwitch.click()
+    await settle()
+    const row = target.querySelector('#sources-statusline')!
+    expect(row.querySelector('.sub-hint .err-summary')?.textContent).toBe('Permission was denied while accessing the file.')
+    expect(row.querySelector('.sub-hint .err-summary')?.textContent).not.toContain('/Users/alice/')
+    row.querySelector<HTMLButtonElement>('.sub-hint .err-toggle')!.click()
+    flushSync()
+    expect(row.querySelector('.sub-hint .err-detail')?.textContent).toBe(rawSave)
+  })
+
+  it('preserves technical details and trusted links when enabling statusline or otel fails inside ConsentPanel', async () => {
+    const target = await render(status())
+    target.querySelector<HTMLButtonElement>('#sources-statusline button[role=switch]')!.click()
+    flushSync()
+
+    const raw = 'claude reported Setup blocked. Check your settings in your browser: https://claude.ai/settings\nExtra diagnostic line'
+    mocks.setCapture.mockRejectedValueOnce(raw)
+    target.querySelector<HTMLButtonElement>('#sources-statusline .ask .primary')!.click()
+    await settle()
+
+    const ask = target.querySelector('#sources-statusline .ask')!
+    expect(ask.querySelector('.err-box .err-text')?.textContent).toContain('Setup blocked.')
+    expect(ask.querySelector('.err-box .err-text')?.textContent).not.toContain('https://')
+    expect(ask.querySelector('.err-box .err-text')?.textContent).not.toContain('\n')
+
+    const btns = [...ask.querySelectorAll<HTMLButtonElement>('.err-box .err-actions .btn')]
+    expect(btns).toHaveLength(2)
+    btns[0].click()
+    expect(mocks.openUrl).toHaveBeenCalledWith('https://claude.ai/settings')
+
+    expect(ask.querySelector('.err-detail')).toBeNull()
+    btns[1].click()
+    flushSync()
+    expect(ask.querySelector('.err-detail')?.textContent).toBe(raw)
+  })
 })

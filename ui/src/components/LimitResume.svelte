@@ -244,6 +244,8 @@
   .error {
     margin: 0;
     color: var(--bad-ink);
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   @container main (max-width: 720px) {
     .row.waiting {
