@@ -1723,3 +1723,133 @@ fn codex_requests_read_before_this_version_learn_their_tier() {
     run(&mut store, &h.env);
     assert_eq!(codex_tiers(&store), [(Some("fast".to_owned()), Some("priority".to_owned()))]);
 }
+
+#[test]
+fn v23_migration_and_upsert_normalize_k2_and_t3_clients_without_losing_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let env = Env { home: Some(home.clone()), ..Default::default() };
+    let write = |p: std::path::PathBuf, text: String| {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    let claude_line = |id: &str, ep: Option<&str>| {
+        let ep_field = ep.map_or(String::new(), |e| format!(r#","entrypoint":"{e}""#));
+        format!(
+            r#"{{"type":"assistant","sessionId":"s-k2","uuid":"u-{id}","requestId":"req_{id}","timestamp":"2026-12-19T10:00:00.000Z","cwd":"/work/app"{ep_field},"message":{{"id":"msg_{id}","model":"claude-sonnet-5","role":"assistant","content":[],"usage":{{"input_tokens":10,"output_tokens":5}}}}}}"#
+        )
+    };
+    // regular ~/.claude and ~/.codex logs + K2 managed Claude and Codex shadow logs
+    let path_in = |parts: &[&str]| parts.iter().fold(home.clone(), |p, s| p.join(s));
+    let regular_claude = path_in(&[".claude", "projects", "-work-app", "s-reg.jsonl"]);
+    write(regular_claude.clone(), format!("{}\n", claude_line("reg", Some("cli"))));
+    let k2_claude = path_in(&[".k2", "userdata", "providers", "claudeAgent", "c1", "home", "projects", "-work-app", "s-k2.jsonl"]);
+    write(k2_claude, format!("{}\n{}\n", claude_line("sdk", Some("sdk-ts")), claude_line("t3", Some("t3-code"))));
+
+    let regular_codex = path_in(&[".codex", "sessions", "2026", "12", "19", "rollout-2026-12-19T10-00-00-0199aaaa-bbbb-7ccc-8ddd-eeeeffff0021.jsonl"]);
+    write(
+        regular_codex,
+        [
+            r#"{"timestamp":"2026-12-19T10:00:00.000Z","type":"session_meta","payload":{"id":"0199aaaa-bbbb-7ccc-8ddd-eeeeffff0021","cwd":"/work/app","originator":"K2 Code","source":"cli"}}"#.into(),
+            cx_turn("2026-12-19T10:00:01.000Z", "gpt-5.4"),
+            cx_tokens("2026-12-19T10:00:02.000Z", (100, 0, 10), (100, 0, 10), false),
+        ]
+        .join("\n")
+            + "\n",
+    );
+    let k2_shadow_codex = path_in(&[".k2", "userdata", "providers", "codex", "c1", "shadow", "sessions", "2026", "12", "19", "rollout-2026-12-19T10-05-00-0199aaaa-bbbb-7ccc-8ddd-eeeeffff0022.jsonl"]);
+    write(
+        k2_shadow_codex,
+        [
+            r#"{"timestamp":"2026-12-19T10:05:00.000Z","type":"session_meta","payload":{"id":"0199aaaa-bbbb-7ccc-8ddd-eeeeffff0022","cwd":"/work/app","originator":"codex_cli_rs","source":"cli"}}"#.into(),
+            cx_turn("2026-12-19T10:05:01.000Z", "gpt-5.4"),
+            cx_tokens("2026-12-19T10:05:02.000Z", (200, 0, 20), (200, 0, 20), false),
+        ]
+        .join("\n")
+            + "\n",
+    );
+
+    let win_reg_claude = r"C:\Users\u\.claude\projects\-work-app\win-reg.jsonl";
+    let win_reg_codex = r"C:\Users\u\.codex\sessions\2026\12\19\rollout-reg.jsonl";
+    let win_k2_claude = r"C:\Users\u\.k2\userdata\providers\claudeAgent\c1\home\projects\-work-app\s.jsonl";
+    let win_wf_claude = r"C:\Users\u\.claude\projects\-work-app\sess\subagents\workflows\wf-1\agent.jsonl";
+    let win_k2_codex = r"C:\Users\u\.k2\userdata\providers\codex\c1\shadow\sessions\2026\12\19\rollout-x.jsonl";
+    let win_k2_ag = r"C:\Users\u\.k2\userdata\providers\antigravity\a1\antigravity-acp\conversations\id.db";
+
+    let db = dir.path().join("archive.db");
+    {
+        let mut store = Store::open(&db).unwrap();
+        run(&mut store, &env);
+        assert_eq!(store.event_count().unwrap(), 5);
+        // Add Windows-backslash checkpoints to verify v23 SQLite LIKE clauses on every OS.
+        {
+            let mut tx = store.transaction().unwrap();
+            for (path, parser) in [
+                (win_reg_claude, "claude_code_jsonl"),
+                (win_reg_codex, "codex_rollout"),
+                (win_k2_claude, "claude_code_jsonl"),
+                (win_wf_claude, "claude_code_jsonl"),
+                (win_k2_codex, "codex_rollout"),
+                (win_k2_ag, "antigravity_db"),
+            ] {
+                tx.set_checkpoint(path, path, parser, 1, 1, 1, &serde_json::Value::Null, 0, None).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        // Simulate pre-v23 stored clients & version 22.
+        store
+            .conn()
+            .execute_batch(
+                "UPDATE usage_event SET client = 'sdk-ts' WHERE key = 'cc:msg_sdk';
+                 UPDATE usage_event SET client = 't3-code' WHERE key = 'cc:msg_t3';
+                 UPDATE usage_event SET client = 'K2 Code' WHERE session_id = '0199aaaa-bbbb-7ccc-8ddd-eeeeffff0021';
+                 UPDATE usage_event SET client = 'codex_cli_rs' WHERE session_id = '0199aaaa-bbbb-7ccc-8ddd-eeeeffff0022';
+                 PRAGMA user_version = 22;",
+            )
+            .unwrap();
+    }
+
+    let mut store = Store::open(&db).unwrap();
+    // Normal ~/.claude checkpoint is untouched by v23, while K2 managed and workflow subagent checkpoints were reset.
+    let has_cp = |store: &Store, p: &str| -> i64 { store.conn().query_row("SELECT COUNT(*) FROM file_checkpoint WHERE path = ?1", [p], |r| r.get(0)).unwrap() };
+    assert_eq!(has_cp(&store, &tracker_core::discovery::file_key(&regular_claude)), 1, "regular ~/.claude checkpoint is kept");
+    assert_eq!(has_cp(&store, win_reg_claude), 1, "Windows regular ~/.claude checkpoint is kept");
+    assert_eq!(has_cp(&store, win_reg_codex), 1, "Windows regular ~/.codex checkpoint is kept");
+    assert_eq!(has_cp(&store, win_k2_claude), 0, "Windows K2 Claude checkpoint is reset");
+    assert_eq!(has_cp(&store, win_wf_claude), 0, "Windows Claude workflow subagent checkpoint is reset");
+    assert_eq!(has_cp(&store, win_k2_codex), 0, "Windows K2 Codex shadow checkpoint is reset");
+    assert_eq!(has_cp(&store, win_k2_ag), 0, "Windows K2 Antigravity checkpoint is reset");
+    let regular_codex_client: String = store
+        .conn()
+        .query_row("SELECT client FROM usage_event WHERE session_id = '0199aaaa-bbbb-7ccc-8ddd-eeeeffff0021'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(regular_codex_client, "k2-code", "SQL migration normalized 'K2 Code' directly");
+
+    run(&mut store, &env);
+    assert_eq!(store.event_count().unwrap(), 5, "no duplicates");
+    let client_of = |store: &Store, key: &str| -> Option<String> { store.conn().query_row("SELECT client FROM usage_event WHERE key = ?1", [key], |r| r.get(0)).unwrap() };
+    assert_eq!(client_of(&store, "cc:msg_reg").as_deref(), Some("cli"));
+    assert_eq!(client_of(&store, "cc:msg_sdk").as_deref(), Some("k2-code"));
+    assert_eq!(client_of(&store, "cc:msg_t3").as_deref(), Some("k2-code"));
+    let shadow_client: String = store
+        .conn()
+        .query_row("SELECT client FROM usage_event WHERE session_id = '0199aaaa-bbbb-7ccc-8ddd-eeeeffff0022'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(shadow_client, "k2-code");
+
+    // Merging an older backup with 'sdk-ts' / 'K2 Code' does not downgrade 'k2-code', and normalizes new rows.
+    let backup = dir.path().join("old-backup.db");
+    store.backup_to(&backup).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&backup).unwrap();
+        conn.execute_batch(
+            "UPDATE usage_event SET client = 'sdk-ts' WHERE key = 'cc:msg_sdk';
+             INSERT INTO usage_event(key, ts_ms, tool, client, model, session_id, input, output, accuracy, source)
+             VALUES('cx:old:t1', 1797674400000, 'codex', 'T3 Code', 'gpt-5.4', 'old-s', 50, 5, 'exact', 'codex_rollout');",
+        )
+        .unwrap();
+    }
+    store.merge_from(&backup).unwrap();
+    assert_eq!(client_of(&store, "cc:msg_sdk").as_deref(), Some("k2-code"), "backup does not downgrade k2-code");
+    assert_eq!(client_of(&store, "cx:old:t1").as_deref(), Some("t3-code"), "imported 'T3 Code' is normalized");
+}
