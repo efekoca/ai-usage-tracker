@@ -333,9 +333,17 @@ pub fn resolve(store: &mut Store) -> Result<()> {
 
 /// Ties every Codex request and reading to its account and stores the result where it changed.
 pub fn resolve_codex(store: &mut Store) -> Result<()> {
-    let tx = settling(store)?;
-    let (requests, readings) = (load_codex_requests(store)?, load_readings(store, "tool = 'codex'", |limit, _| limit == MAIN_LIMIT, 0)?);
+    apply_resolved(
+        store,
+        |conn| Ok((load_codex_requests(conn)?, load_readings(conn, "tool = 'codex'", |limit, _| limit == MAIN_LIMIT, 0)?)),
+        |(requests, readings)| compute_codex(&requests, &readings),
+        |tx, (event_updates, limit_updates)| apply_row_updates(tx, &event_updates, &limit_updates),
+    )
+}
 
+type RowUpdates = (Vec<(i64, Option<String>)>, Vec<(i64, Option<String>)>);
+
+fn compute_codex(requests: &[Request], readings: &[Reading]) -> Option<RowUpdates> {
     // a window is known from readings of it in use, as reset times chained within the tolerance;
     // an unused reading and a request's own mark only join a known window
     let bounds = chain(readings.iter().filter(|r| r.used).filter_map(|r| r.mark).collect());
@@ -493,21 +501,37 @@ pub fn resolve_codex(store: &mut Store) -> Result<()> {
         })
         .collect();
 
-    {
-        let mut st = tx.prepare_cached("UPDATE usage_event SET owner = ?2 WHERE rowid = ?1")?;
-        for (r, o) in requests.iter().zip(&req_owner) {
-            if r.owner != *o {
-                st.execute(params![r.rowid, o])?;
-            }
-        }
-        let mut st = tx.prepare_cached("UPDATE limit_snapshot SET owner = ?2 WHERE rowid = ?1")?;
-        for (r, o) in readings.iter().zip(&read_owner) {
-            for (id, _) in r.rows.iter().filter(|(_, was)| was != o) {
-                st.execute(params![id, o])?;
+    let event_updates: Vec<(i64, Option<String>)> = requests
+        .iter()
+        .zip(req_owner)
+        .filter(|(r, o)| r.owner != *o)
+        .map(|(r, o)| (r.rowid, o))
+        .collect();
+    let mut limit_updates = Vec::new();
+    for (r, o) in readings.iter().zip(read_owner) {
+        for (id, was) in &r.rows {
+            if was != &o {
+                limit_updates.push((*id, o.clone()));
             }
         }
     }
-    tx.commit()
+    (!event_updates.is_empty() || !limit_updates.is_empty()).then_some((event_updates, limit_updates))
+}
+
+fn apply_row_updates(tx: &rusqlite::Transaction<'_>, event_updates: &[(i64, Option<String>)], limit_updates: &[(i64, Option<String>)]) -> Result<()> {
+    if !event_updates.is_empty() {
+        let mut st = tx.prepare_cached("UPDATE usage_event SET owner = ?2 WHERE rowid = ?1")?;
+        for (rowid, owner) in event_updates {
+            st.execute(params![rowid, owner])?;
+        }
+    }
+    if !limit_updates.is_empty() {
+        let mut st = tx.prepare_cached("UPDATE limit_snapshot SET owner = ?2 WHERE rowid = ?1")?;
+        for (rowid, owner) in limit_updates {
+            st.execute(params![rowid, owner])?;
+        }
+    }
+    Ok(())
 }
 
 /// Claude sessions the desktop app runs with its own sign-in (its Code tab, its local agent,
@@ -546,10 +570,49 @@ pub fn root_key(dir: &std::path::Path) -> String {
     dir.components().collect::<std::path::PathBuf>().to_string_lossy().into_owned()
 }
 
-/// Holds the archive's write lock from the first read, so a resolve running elsewhere at the same
-/// time cannot store owners worked out from what it read before this one wrote.
+/// Acquires the archive's write lock only when there are rows to update.
 fn settling(store: &Store) -> Result<rusqlite::Transaction<'_>> {
     rusqlite::Transaction::new_unchecked(store.conn(), rusqlite::TransactionBehavior::Immediate)
+}
+
+fn data_version(conn: &rusqlite::Connection) -> Result<i64> {
+    conn.pragma_query_value(None, "data_version", |r| r.get(0))
+}
+
+/// Reads and computes resolution outside SQLite's write lock using a short `BEGIN DEFERRED`
+/// snapshot, then acquires `BEGIN IMMEDIATE` only if updates are needed. Re-checks
+/// `PRAGMA data_version` inside the write transaction and retries once if another writer modified
+/// the database in between (falling back to computing inside the held write lock on a second
+/// concurrent write), avoiding write-lock contention without risking stale owner updates.
+fn apply_resolved<D, P>(
+    store: &Store,
+    mut load: impl FnMut(&rusqlite::Connection) -> Result<D>,
+    mut compute: impl FnMut(D) -> Option<P>,
+    mut apply: impl FnMut(&rusqlite::Transaction<'_>, P) -> Result<()>,
+) -> Result<()> {
+    for attempt in 0..2 {
+        let (v1, data) = {
+            let read = rusqlite::Transaction::new_unchecked(store.conn(), rusqlite::TransactionBehavior::Deferred)?;
+            let data = load(&read)?;
+            let v1 = data_version(&read)?;
+            (v1, data)
+        };
+        let Some(planned) = compute(data) else {
+            return Ok(());
+        };
+        let tx = settling(store)?;
+        if data_version(&tx)? == v1 {
+            apply(&tx, planned)?;
+            return tx.commit();
+        }
+        if attempt == 1 {
+            if let Some(fresh) = compute(load(&tx)?) {
+                apply(&tx, fresh)?;
+            }
+            return tx.commit();
+        }
+    }
+    Ok(())
 }
 
 fn only_one_of(set: &HashSet<Option<String>>) -> Option<String> {
@@ -600,91 +663,53 @@ struct ClaudeRequest {
     owner: Option<String>,
 }
 
-/// Ties every Claude request and reading to its account (see the module notes) and stores the
-/// result where it changed.
-pub fn resolve_claude(store: &mut Store) -> Result<()> {
-    let tx = settling(store)?;
-    let conn = store.conn();
+type OwnerSpan = (i64, i64, Option<String>);
+
+enum ClaudeData {
+    Single {
+        id: String,
+        needs_events: bool,
+        needs_limits: bool,
+    },
+    Multi {
+        readings: Vec<Reading>,
+        requests: Vec<ClaudeRequest>,
+        listed: HashMap<String, HashSet<String>>,
+        root_of: HashMap<String, String>,
+        spans: HashMap<String, Vec<OwnerSpan>>,
+    },
+}
+
+enum ClaudePlan {
+    Single { id: String, needs_events: bool, needs_limits: bool },
+    Rows(RowUpdates),
+}
+
+fn load_claude_data(conn: &rusqlite::Connection) -> Result<ClaudeData> {
     // only a weekly window marks an account's window: a five-hour reading alone (the line Claude
     // Code logs at a five-hour limit) would look like a window of its own
-    let mut readings = load_readings(store, "provider = 'anthropic'", |limit, window| limit.is_empty() && matches!(window, "five_hour" | "seven_day"), 7 * 24 * 60)?;
-    // a status line showing a window again after it reset: its figures say nothing of the time it was shown
-    for r in readings.iter_mut().filter(|r| r.replay) {
-        r.used = false;
-    }
-    let bounds = chain(readings.iter().filter(|r| r.used).filter_map(|r| r.mark).collect());
-    let find = |mark: i64| {
-        let i = bounds.partition_point(|(_, hi)| *hi + SAME_WINDOW_S < mark);
-        bounds.get(i).is_some_and(|(lo, _)| mark >= lo - SAME_WINDOW_S).then_some(i)
-    };
-    let read_win: Vec<Option<usize>> = readings.iter().map(|r| r.mark.and_then(find)).collect();
-    let mut windows: Vec<Window> = bounds.iter().map(|_| Window { first_ms: i64::MAX, last_ms: i64::MIN, ..Default::default() }).collect();
-    let mut reads: Vec<Vec<Read>> = vec![Vec::new(); windows.len()];
-    for (r, w) in readings.iter().zip(&read_win) {
-        let Some(w) = *w else { continue };
-        windows[w].first_ms = windows[w].first_ms.min(r.ts_ms);
-        windows[w].last_ms = windows[w].last_ms.max(r.ts_ms);
-        if let Some(a) = &r.account {
-            *windows[w].named.entry(a.clone()).or_default() += 1;
-        }
-        if r.used {
-            reads[w].push((r.ts_ms, r.pct, r.short));
-        }
-    }
-    // a shared window names neither; an idle session's old reading must not make one account two
-    let mut owner: Vec<Option<String>> = Vec::with_capacity(windows.len());
-    for (w, reads) in windows.iter().zip(reads.iter_mut()) {
-        owner.push(if shared(reads) { None } else { sole(&w.named).ok().flatten() });
-    }
+    let readings = load_readings(conn, "provider = 'anthropic'", |limit, window| limit.is_empty() && matches!(window, "five_hour" | "seven_day"), 7 * 24 * 60)?;
 
     // every account any evidence names
     let distinct = |sql: &str| -> Result<Vec<String>> { conn.prepare(sql)?.query_map([], |r| r.get(0))?.collect() };
-    let mut known: HashSet<String> = owner.iter().flatten().cloned().collect();
-    known.extend(readings.iter().filter_map(|r| r.account.clone()));
+    let mut known: HashSet<String> = readings.iter().filter_map(|r| r.account.clone()).collect();
     known.extend(distinct("SELECT DISTINCT creator FROM usage_event WHERE tool = 'claude_code' AND creator IS NOT NULL")?);
     known.extend(distinct("SELECT DISTINCT account FROM account_session WHERE tool = 'claude_code'")?);
     known.extend(distinct("SELECT DISTINCT account FROM signin_span WHERE account IS NOT NULL")?);
     if known.len() == 1
-        && let Some(id) = known.iter().next()
+        && let Some(id) = known.into_iter().next()
     {
-        tx.execute("UPDATE usage_event SET owner = ?1 WHERE tool = 'claude_code' AND owner IS NOT ?1", [id])?;
-        tx.execute("UPDATE limit_snapshot SET owner = ?1 WHERE provider = 'anthropic' AND owner IS NOT ?1", [id])?;
-        return tx.commit();
+        let needs_events: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM usage_event WHERE tool = 'claude_code' AND owner IS NOT ?1)", [&id], |r| r.get(0))?;
+        let needs_limits: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM limit_snapshot WHERE provider = 'anthropic' AND owner IS NOT ?1)", [&id], |r| r.get(0))?;
+        return Ok(ClaudeData::Single { id, needs_events, needs_limits });
     }
 
-    let req_owner = claude_requests(store)?;
-    {
-        let mut st = tx.prepare_cached("UPDATE usage_event SET owner = ?2 WHERE rowid = ?1")?;
-        for (rowid, was, o) in &req_owner {
-            if was != o {
-                st.execute(params![rowid, o])?;
-            }
-        }
-        let mut st = tx.prepare_cached("UPDATE limit_snapshot SET owner = ?2 WHERE rowid = ?1")?;
-        for (r, w) in readings.iter().zip(&read_win) {
-            let o = r.account.clone().or_else(|| w.and_then(|w| owner[w].clone()));
-            for (id, _) in r.rows.iter().filter(|(_, was)| *was != o) {
-                st.execute(params![id, o])?;
-            }
-        }
-    }
-    tx.commit()
-}
-
-/// A request's row, the owner stored for it, and the owner its evidence names.
-type Owned = (i64, Option<String>, Option<String>);
-
-/// Every Claude request, owned by its own evidence.
-fn claude_requests(store: &Store) -> Result<Vec<Owned>> {
-    let conn = store.conn();
     let requests: Vec<ClaudeRequest> = conn
         .prepare("SELECT rowid, ts_ms, session_id, request_id, client, creator, owner FROM usage_event WHERE tool = 'claude_code' ORDER BY ts_ms, rowid")?
         .query_map([], |r| {
             Ok(ClaudeRequest { rowid: r.get(0)?, ts_ms: r.get(1)?, session: r.get(2)?, request_id: r.get(3)?, client: r.get(4)?, creator: r.get(5)?, owner: r.get(6)? })
         })?
         .collect::<Result<_>>()?;
-
-    let mut told: HashMap<&str, HashSet<String>> = HashMap::new();
     let mut listed: HashMap<String, HashSet<String>> = HashMap::new();
     for row in conn.prepare("SELECT session_id, account FROM account_session WHERE tool = 'claude_code'")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
         let (session, account): (String, String) = row?;
@@ -701,10 +726,95 @@ fn claude_requests(store: &Store) -> Result<Vec<Owned>> {
         let (session, root): (String, String) = row?;
         note_root(&mut root_of, session, root);
     }
+    let mut spans: HashMap<String, Vec<OwnerSpan>> = HashMap::new();
+    for row in conn.prepare("SELECT root, from_ms, to_ms, account FROM signin_span ORDER BY root, from_ms")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))? {
+        let (root, from, to, account): (String, i64, i64, Option<String>) = row?;
+        spans.entry(root).or_default().push((from, to, account));
+    }
+    Ok(ClaudeData::Multi { readings, requests, listed, root_of, spans })
+}
+
+fn compute_claude(data: ClaudeData) -> Option<ClaudePlan> {
+    match data {
+        ClaudeData::Single { id, needs_events, needs_limits } => (needs_events || needs_limits).then_some(ClaudePlan::Single { id, needs_events, needs_limits }),
+        ClaudeData::Multi { mut readings, requests, listed, root_of, spans } => {
+            // a status line showing a window again after it reset: its figures say nothing of the time it was shown
+            for r in readings.iter_mut().filter(|r| r.replay) {
+                r.used = false;
+            }
+            let bounds = chain(readings.iter().filter(|r| r.used).filter_map(|r| r.mark).collect());
+            let find = |mark: i64| {
+                let i = bounds.partition_point(|(_, hi)| *hi + SAME_WINDOW_S < mark);
+                bounds.get(i).is_some_and(|(lo, _)| mark >= lo - SAME_WINDOW_S).then_some(i)
+            };
+            let read_win: Vec<Option<usize>> = readings.iter().map(|r| r.mark.and_then(find)).collect();
+            let mut windows: Vec<Window> = bounds.iter().map(|_| Window { first_ms: i64::MAX, last_ms: i64::MIN, ..Default::default() }).collect();
+            let mut reads: Vec<Vec<Read>> = vec![Vec::new(); windows.len()];
+            for (r, w) in readings.iter().zip(&read_win) {
+                let Some(w) = *w else { continue };
+                windows[w].first_ms = windows[w].first_ms.min(r.ts_ms);
+                windows[w].last_ms = windows[w].last_ms.max(r.ts_ms);
+                if let Some(a) = &r.account {
+                    *windows[w].named.entry(a.clone()).or_default() += 1;
+                }
+                if r.used {
+                    reads[w].push((r.ts_ms, r.pct, r.short));
+                }
+            }
+            // a shared window names neither; an idle session's old reading must not make one account two
+            let mut owner: Vec<Option<String>> = Vec::with_capacity(windows.len());
+            for (w, reads) in windows.iter().zip(reads.iter_mut()) {
+                owner.push(if shared(reads) { None } else { sole(&w.named).ok().flatten() });
+            }
+
+            let req_owner = claude_request_owners(&requests, &listed, &root_of, &spans);
+            let event_updates: Vec<(i64, Option<String>)> = req_owner.into_iter().filter(|(_, was, o)| was != o).map(|(rowid, _, o)| (rowid, o)).collect();
+            let mut limit_updates = Vec::new();
+            for (r, w) in readings.iter().zip(&read_win) {
+                let o = r.account.clone().or_else(|| w.and_then(|w| owner[w].clone()));
+                for (id, was) in &r.rows {
+                    if was != &o {
+                        limit_updates.push((*id, o.clone()));
+                    }
+                }
+            }
+            (!event_updates.is_empty() || !limit_updates.is_empty()).then_some(ClaudePlan::Rows((event_updates, limit_updates)))
+        }
+    }
+}
+
+/// Ties every Claude request and reading to its account (see the module notes) and stores the
+/// result where it changed.
+pub fn resolve_claude(store: &mut Store) -> Result<()> {
+    apply_resolved(store, load_claude_data, compute_claude, |tx, plan| match plan {
+        ClaudePlan::Single { id, needs_events, needs_limits } => {
+            if needs_events {
+                tx.execute("UPDATE usage_event SET owner = ?1 WHERE tool = 'claude_code' AND owner IS NOT ?1", [&id])?;
+            }
+            if needs_limits {
+                tx.execute("UPDATE limit_snapshot SET owner = ?1 WHERE provider = 'anthropic' AND owner IS NOT ?1", [&id])?;
+            }
+            Ok(())
+        }
+        ClaudePlan::Rows((event_updates, limit_updates)) => apply_row_updates(tx, &event_updates, &limit_updates),
+    })
+}
+
+/// A request's row, the owner stored for it, and the owner its evidence names.
+type Owned = (i64, Option<String>, Option<String>);
+
+/// Every Claude request, owned by its own evidence.
+fn claude_request_owners(
+    requests: &[ClaudeRequest],
+    listed: &HashMap<String, HashSet<String>>,
+    root_of: &HashMap<String, String>,
+    spans: &HashMap<String, Vec<OwnerSpan>>,
+) -> Vec<Owned> {
+    let mut told: HashMap<&str, HashSet<String>> = HashMap::new();
     // sessions that may not run on their folder's sign-in, and when each one's first request was sent
     let mut desktop: HashSet<&str> = listed.keys().map(String::as_str).collect();
     let mut first: HashMap<&str, i64> = HashMap::new();
-    for r in &requests {
+    for r in requests {
         if let (Some(rid), Some(c)) = (&r.request_id, &r.creator) {
             told.entry(rid).or_default().insert(c.clone());
         }
@@ -716,11 +826,6 @@ fn claude_requests(store: &Store) -> Result<Vec<Owned>> {
             }
         }
     }
-    let mut spans: HashMap<String, Vec<(i64, i64, Option<String>)>> = HashMap::new();
-    for row in conn.prepare("SELECT root, from_ms, to_ms, account FROM signin_span ORDER BY root, from_ms")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))? {
-        let (root, from, to, account): (String, i64, i64, Option<String>) = row?;
-        spans.entry(root).or_default().push((from, to, account));
-    }
     // folders only ever seen signed in to one account
     let single: HashMap<&str, &str> = spans
         .iter()
@@ -730,7 +835,7 @@ fn claude_requests(store: &Store) -> Result<Vec<Owned>> {
         })
         .collect();
     // telemetry on another account shows the session runs on a token of its own, not the folder's
-    for r in &requests {
+    for r in requests {
         if let (Some(s), Some(c)) = (&r.session, &r.creator)
             && root_of.get(s).and_then(|root| single.get(root.as_str())).is_some_and(|only| *only != c)
         {
@@ -747,7 +852,7 @@ fn claude_requests(store: &Store) -> Result<Vec<Owned>> {
         (ts <= *to && *first.get(session)? >= *from && account.as_deref() == Some(only)).then(|| only.to_owned())
     };
 
-    Ok(requests
+    requests
         .iter()
         .map(|r| {
             let own = r
@@ -759,11 +864,11 @@ fn claude_requests(store: &Store) -> Result<Vec<Owned>> {
                 .or_else(|| r.session.as_deref().filter(|s| !desktop.contains(s)).and_then(|s| signed_in(s, r.ts_ms)));
             (r.rowid, r.owner.clone(), own)
         })
-        .collect())
+        .collect()
 }
 
-fn load_codex_requests(store: &Store) -> Result<Vec<Request>> {
-    let mut st = store.conn().prepare(
+fn load_codex_requests(conn: &rusqlite::Connection) -> Result<Vec<Request>> {
+    let mut st = conn.prepare(
         "SELECT rowid, ts_ms, COALESCE(session_id, '') || '/' || COALESCE(thread_id, ''), limit_reset, creator, owner
          FROM usage_event WHERE tool = ?1 ORDER BY ts_ms, rowid",
     )?;
@@ -776,8 +881,8 @@ fn load_codex_requests(store: &Store) -> Result<Vec<Request>> {
 /// The readings matching `rows`, one per moment, source, limit and named account. `main` picks
 /// the windows that tell accounts apart; a reading marks its window only by one at least
 /// `mark_minutes` long.
-fn load_readings(store: &Store, rows: &str, main: fn(&str, &str) -> bool, mark_minutes: i64) -> Result<Vec<Reading>> {
-    let mut st = store.conn().prepare(&format!(
+fn load_readings(conn: &rusqlite::Connection, rows: &str, main: fn(&str, &str) -> bool, mark_minutes: i64) -> Result<Vec<Reading>> {
+    let mut st = conn.prepare(&format!(
         "SELECT rowid, ts_ms, source, limit_id, window, resets_at, used_pct, account, owner
          FROM limit_snapshot WHERE {rows} ORDER BY ts_ms, source, limit_id, account"
     ))?;
@@ -837,4 +942,83 @@ fn load_readings(store: &Store, rows: &str, main: fn(&str, &str) -> bool, mark_m
         }
     }
     Ok(readings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Accuracy, Tokens, UsageEvent};
+
+    #[test]
+    fn no_op_resolve_does_not_block_on_another_connections_write_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("tracker.db");
+        let mut a = Store::open(&db).unwrap();
+        let b = Store::open(&db).unwrap();
+        // shorten busy_timeout so an accidental BEGIN IMMEDIATE would fail fast instead of waiting 5s
+        a.conn().busy_timeout(std::time::Duration::from_millis(50)).unwrap();
+        let ev = |key: &str, tool: Tool, creator: &str| UsageEvent {
+            key: key.into(),
+            ts_ms: 1_790_000_000_000,
+            tool,
+            client: Some("cli".into()),
+            model: "claude-sonnet-5".into(),
+            project_path: None,
+            session_id: Some("s1".into()),
+            tokens: Tokens { input: 10, output: 5, ..Default::default() },
+            request_input: 10,
+            web_search_requests: 0,
+            speed: None,
+            service_tier: None,
+            inference_geo: None,
+            request_id: None,
+            accuracy: Accuracy::Exact,
+            source: "test".into(),
+            branch: None,
+            agent: None,
+            thread_id: None,
+            limit_reset: None,
+            creator: Some(creator.into()),
+            turn: None,
+        };
+        let mut tx = a.transaction().unwrap();
+        tx.upsert_events(&[ev("cc:1", Tool::ClaudeCode, "0123456789abcdef"), ev("cx:1", Tool::Codex, "fedcba9876543210")]).unwrap();
+        tx.commit().unwrap();
+        resolve(&mut a).unwrap();
+
+        // another connection holds the write lock; a no-op resolve must succeed without acquiring it
+        let _writer = settling(&b).unwrap();
+        resolve_codex(&mut a).unwrap();
+        resolve_claude(&mut a).unwrap();
+    }
+
+    #[test]
+    fn apply_resolved_retries_when_another_connection_writes_during_compute() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("tracker.db");
+        let a = Store::open(&db).unwrap();
+        let b = Store::open(&db).unwrap();
+        let mut attempts = 0usize;
+        let mut applied_value = 0i64;
+        apply_resolved(
+            &a,
+            |conn| conn.query_row("SELECT COUNT(*) FROM setting", [], |r| r.get::<_, i64>(0)),
+            |count| {
+                attempts += 1;
+                if attempts == 1 {
+                    // simulate another connection committing while compute runs outside the write lock
+                    b.set_setting("concurrent", "yes").unwrap();
+                }
+                Some(count + 1)
+            },
+            |tx, val| {
+                applied_value = val;
+                tx.execute("INSERT INTO setting(key, value) VALUES('resolved', ?1)", [val.to_string()])?;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(attempts, 2, "stale snapshot detected via PRAGMA data_version and retried");
+        assert_eq!(applied_value, 2, "applied against the post-write state");
+    }
 }

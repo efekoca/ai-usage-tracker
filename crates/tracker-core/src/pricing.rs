@@ -163,19 +163,69 @@ impl ModelPrice {
         self.later.iter().rev().filter(move |l| day.is_some_and(|d| l.from <= d))
     }
 
-    /// This model with the rates and long-context tier in force at `ms` in place of its first ones,
-    /// as the settings show it; the dated entries stay.
+    /// This model with the rates, long-context tier and speed multipliers in force at `ms` in place
+    /// of its first ones, as the settings show it; the dated entries stay.
     pub fn in_force(&self, ms: i64) -> ModelPrice {
-        match self.begun_by(ms).next() {
-            Some(l) => ModelPrice { rates: l.rates.clone(), long_context: l.long_context.clone(), ..self.clone() },
-            None => self.clone(),
+        let begun: Vec<&LaterRates> = self.begun_by(ms).collect();
+        let Some(&latest) = begun.first() else {
+            return self.clone();
+        };
+        let mut speed_multipliers = self.speed_multipliers.clone();
+        // apply from oldest to newest so each dated entry overrides only the speeds it names
+        for l in begun.into_iter().rev() {
+            if let Some(sm) = &l.speed_multipliers {
+                for (k, v) in sm {
+                    speed_multipliers.insert(k.clone(), *v);
+                }
+            }
+        }
+        ModelPrice {
+            rates: latest.rates.clone(),
+            long_context: latest.long_context.clone(),
+            speed_multipliers,
+            ..self.clone()
         }
     }
 
-    /// Whether `rates` are among this list entry's own, from any of its days: rates shown as they
-    /// were in force are no edit.
-    fn lists(&self, rates: &Rates) -> bool {
+    /// Every `(rates, long_context, speed_multipliers)` state this entry takes across time: its
+    /// initial state followed by each dated `later` entry's effective state.
+    fn states(&self) -> Vec<(&Rates, Option<&LongContext>, HashMap<String, f64>)> {
+        let mut speeds = self.speed_multipliers.clone();
+        let mut out = Vec::with_capacity(1 + self.later.len());
+        out.push((&self.rates, self.long_context.as_ref(), speeds.clone()));
+        for l in &self.later {
+            if let Some(sm) = &l.speed_multipliers {
+                for (k, v) in sm {
+                    speeds.insert(k.clone(), *v);
+                }
+            }
+            out.push((&l.rates, l.long_context.as_ref(), speeds.clone()));
+        }
+        out
+    }
+
+    /// Whether `m` matches every user-editable pricing field of this entry as listed for any of its
+    /// days: a model shown as it was in force and saved unchanged is no edit.
+    fn lists(&self, m: &ModelPrice) -> bool {
+        if m.web_search_per_1k != self.web_search_per_1k
+            || m.geo_multipliers != self.geo_multipliers
+            || m.off_peak != self.off_peak
+        {
+            return false;
+        }
+        self.states().iter().any(|(r, lc, sm)| m.rates == **r && m.long_context.as_ref() == *lc && m.speed_multipliers == *sm)
+    }
+
+    fn lists_rates(&self, rates: &Rates) -> bool {
         self.rates == *rates || self.later.iter().any(|l| l.rates == *rates)
+    }
+
+    fn lists_long_context(&self, lc: &Option<LongContext>) -> bool {
+        self.long_context == *lc || self.later.iter().any(|l| l.long_context == *lc)
+    }
+
+    fn lists_speeds(&self, speeds: &HashMap<String, f64>) -> bool {
+        self.states().iter().any(|(_, _, sm)| sm == speeds)
     }
 
     /// The rates and long-context tier in force on a request's day.
@@ -403,10 +453,11 @@ pub fn catalog_prices(json: &str) -> HashMap<String, ModelPrice> {
 /// them. A full list saved before the fix holds the old value, which the user never typed.
 const FIXED_CACHE_READS: [(&str, f64, &str); 1] = [("claude-sonnet-5-5", 0.2, "2026-10-10")];
 
-/// What a saved price list needs to keep: the models whose rates differ from every rate `base`
-/// lists for them and the models it does not have. The rest follows `base` on every load.
+/// What a saved price list needs to keep: the models whose user-editable pricing fields differ from
+/// every day `base` lists for them and the models it does not have. The rest follows `base` on
+/// every load.
 pub fn user_changes(mut file: PricingFile, base: &PricingFile) -> PricingFile {
-    file.models.retain(|m| base.models.iter().find(|b| b.id.eq_ignore_ascii_case(&m.id)).is_none_or(|b| !b.lists(&m.rates)));
+    file.models.retain(|m| base.models.iter().find(|b| b.id.eq_ignore_ascii_case(&m.id)).is_none_or(|b| !b.lists(m)));
     file
 }
 
@@ -457,14 +508,42 @@ impl PriceBook {
                 if shipped_wrong {
                     m.rates.cache_read = b.rates.cache_read;
                 }
-                if b.lists(&m.rates) {
+                if b.lists(m) {
                     let aliases = std::mem::take(&mut m.aliases);
                     *m = ModelPrice { aliases, ..b.clone() };
                 } else {
-                    let (rates, long_context) = (m.rates.clone(), m.long_context.clone());
-                    m.later = b.later.iter().filter(|l| l.speed_multipliers.is_some()).map(|l| LaterRates { from: l.from, rates: rates.clone(), long_context: long_context.clone(), speed_multipliers: l.speed_multipliers.clone() }).collect();
-                    // the settings edit rates only: the speeds stay the list's, as it changes them
-                    m.speed_multipliers.clone_from(&b.speed_multipliers);
+                    let rates_edited = !b.lists_rates(&m.rates);
+                    let lc_edited = !b.lists_long_context(&m.long_context);
+                    let speeds_edited = !rates_edited && !b.lists_speeds(&m.speed_multipliers);
+                    if rates_edited {
+                        let (rates, long_context) = (m.rates.clone(), m.long_context.clone());
+                        m.later = b
+                            .later
+                            .iter()
+                            .filter(|l| l.speed_multipliers.is_some())
+                            .map(|l| LaterRates { from: l.from, rates: rates.clone(), long_context: long_context.clone(), speed_multipliers: l.speed_multipliers.clone() })
+                            .collect();
+                        // the settings edit rates only: the speeds stay the list's, as it changes them
+                        m.speed_multipliers.clone_from(&b.speed_multipliers);
+                    } else {
+                        m.rates = b.rates.clone();
+                        if !lc_edited {
+                            m.long_context = b.long_context.clone();
+                        }
+                        if !speeds_edited {
+                            m.speed_multipliers.clone_from(&b.speed_multipliers);
+                        }
+                        m.later = b
+                            .later
+                            .iter()
+                            .map(|l| LaterRates {
+                                from: l.from,
+                                rates: l.rates.clone(),
+                                long_context: if lc_edited { m.long_context.clone() } else { l.long_context.clone() },
+                                speed_multipliers: if speeds_edited { None } else { l.speed_multipliers.clone() },
+                            })
+                            .collect();
+                    }
                 }
                 for a in b.aliases {
                     if names.insert(a.to_ascii_lowercase()) {
@@ -1217,5 +1296,82 @@ mod tests {
             l.models.push(own);
         })
         .is_ok());
+    }
+
+    #[test]
+    fn in_force_and_shown_on_merge_dated_speed_multipliers_and_stay_unedited_on_save() {
+        let feb = chrono::DateTime::parse_from_rfc3339("2027-02-28T23:59:00Z").unwrap().timestamp_millis();
+        let mar = chrono::DateTime::parse_from_rfc3339("2027-03-01T00:00:00Z").unwrap().timestamp_millis();
+        let shown_feb = shown_on(&bundled(), feb);
+        let shown_mar = shown_on(&bundled(), mar);
+        for id in ["gpt-6.2-astra", "gpt-6.2-sol"] {
+            let before = shown_feb.models.iter().find(|m| m.id == id).unwrap();
+            let after = shown_mar.models.iter().find(|m| m.id == id).unwrap();
+            assert_eq!(before.speed_multipliers.get("ultrafast"), Some(&3.0), "{id} before March");
+            assert_eq!(before.speed_multipliers.get("fast"), Some(&2.0), "{id} fast before March");
+            assert_eq!(after.speed_multipliers.get("ultrafast"), Some(&6.0), "{id} from March");
+            assert_eq!(after.speed_multipliers.get("fast"), Some(&2.0), "{id} fast stays from base");
+        }
+        assert!(user_changes(shown_mar.clone(), &bundled()).models.is_empty(), "shown_on saved unchanged is no edit");
+
+        // multiple chained later entries merge speed multipliers chronologically
+        let mut f = bundled();
+        let lc = serde_json::json!({ "threshold": 272000, "input": 4, "output": 15 });
+        f.models.iter_mut().find(|m| m.id == "gpt-6.2-sol").unwrap().later = serde_json::from_value(serde_json::json!([
+            { "from": "2027-03-01", "input": 2, "output": 10, "long_context": lc, "speed_multipliers": { "ultrafast": 6 } },
+            { "from": "2027-06-01", "input": 3, "output": 12, "long_context": lc },
+            { "from": "2027-09-01", "input": 3, "output": 12, "long_context": lc, "speed_multipliers": { "fast": 1.5 } }
+        ]))
+        .unwrap();
+        let sep = chrono::DateTime::parse_from_rfc3339("2027-09-15T00:00:00Z").unwrap().timestamp_millis();
+        let sol = f.models.iter().find(|m| m.id == "gpt-6.2-sol").unwrap().in_force(sep);
+        assert_eq!(sol.speed_multipliers.get("ultrafast"), Some(&6.0));
+        assert_eq!(sol.speed_multipliers.get("fast"), Some(&1.5));
+        assert_eq!(sol.rates.input, 3.0);
+    }
+
+    #[test]
+    fn non_base_pricing_edits_survive_user_changes_and_reload() {
+        let base = bundled();
+        let roundtrip = |edit: &dyn Fn(&mut PricingFile)| -> PriceBook {
+            let mut mine = base.clone();
+            edit(&mut mine);
+            let saved = serde_json::to_string(&user_changes(mine, &base)).unwrap();
+            let book = PriceBook::from_user_json(&saved, &base).unwrap();
+            let saved_again = serde_json::to_string(&user_changes(book.file().clone(), &base)).unwrap();
+            PriceBook::from_user_json(&saved_again, &base).unwrap()
+        };
+
+        // 1. long_context edited without touching base rates
+        let b = roundtrip(&|f| {
+            let m = f.models.iter_mut().find(|m| m.id == "gpt-5.6-sol").unwrap();
+            m.long_context.as_mut().unwrap().threshold = 200_000;
+            m.long_context.as_mut().unwrap().rates.input = 12.0;
+        });
+        assert!((cost_on(&b, "gpt-5.6-sol", 210_000, "2026-12-01T00:00:00Z") - 12.0).abs() < 1e-9);
+
+        // 2. web_search_per_1k edited without touching base rates
+        let b = roundtrip(&|f| {
+            f.models.iter_mut().find(|m| m.id == "claude-sonnet-5").unwrap().web_search_per_1k = Some(25.0);
+        });
+        assert_eq!(b.lookup("claude-sonnet-5").unwrap().web_search_per_1k, Some(25.0));
+
+        // 3. speed_multipliers edited without touching base rates
+        let b = roundtrip(&|f| {
+            f.models.iter_mut().find(|m| m.id == "claude-opus-5-5").unwrap().speed_multipliers.insert("fast".into(), 4.0);
+        });
+        assert!((speed_cost(&b, "claude-opus-5-5", Some("fast"), 0, "2026-12-01T00:00:00Z") - 16.0).abs() < 1e-9);
+
+        // 4. geo_multipliers edited without touching base rates
+        let b = roundtrip(&|f| {
+            f.models.iter_mut().find(|m| m.id == "claude-opus-5-5").unwrap().geo_multipliers.insert("us".into(), 1.25);
+        });
+        assert_eq!(b.lookup("claude-opus-5-5").unwrap().geo_multipliers.get("us"), Some(&1.25));
+
+        // 5. off_peak edited without touching base rates
+        let b = roundtrip(&|f| {
+            f.models.iter_mut().find(|m| m.id == "deepseek-v4-pro").unwrap().off_peak = Some(OffPeak { multiplier: 0.25, peak_hours_utc: vec![[0, 12]] });
+        });
+        assert_eq!(b.lookup("deepseek-v4-pro").unwrap().off_peak.as_ref().map(|o| o.multiplier), Some(0.25));
     }
 }

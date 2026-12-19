@@ -269,17 +269,14 @@ pub(crate) fn uninstall_codex(data_dir: &Path, st: &mut cs::CaptureState) -> Res
 /// The app's reading of the tool's main limit, while one account of it is known: a conversation
 /// whose own reading the hook cannot see (Claude desktop, an IDE, Codex's desktop chat) is then
 /// still on the same account.
-fn shared_reading(state: &AppState, s: &Settings, agent: ho::Agent, now: i64) -> Option<ho::Reading> {
+fn shared_reading(several: Option<&std::collections::HashSet<Provider>>, views: &[tracker_core::analytics::LimitView], agent: ho::Agent) -> Option<ho::Reading> {
     let (provider, main) = match agent {
         ho::Agent::Claude => (Provider::Anthropic, ""),
         ho::Agent::Codex => (Provider::OpenAI, tracker_core::accounts::MAIN_LIMIT),
     };
-    let store = state.db();
-    if tracker_core::accounts::several(&store).map_or(true, |p| p.contains(&provider)) {
+    if several.is_none_or(|p| p.contains(&provider)) {
         return None;
     }
-    let book = state.book.read().unwrap();
-    let views = tracker_core::analytics::limits_view(&store, &book, now, &s.thresholds).ok()?;
     let mut windows = serde_json::Map::new();
     let mut ts = 0;
     for v in views.iter().filter(|v| v.provider == provider && v.limit_id == main && v.state == tracker_core::analytics::LimitState::Fresh) {
@@ -295,7 +292,7 @@ fn shared_reading(state: &AppState, s: &Settings, agent: ho::Agent, now: i64) ->
 /// Keeps the app's readings for the hooks, moves over the notes Codex left in the temp folder,
 /// drops what is old, and tells the user once a conversation that wrote its note was stopped by
 /// the limit.
-pub fn tick(app: &AppHandle, s: &Settings, now: i64) {
+pub fn tick(app: &AppHandle, s: &Settings, now: i64, views: &[tracker_core::analytics::LimitView]) {
     let state = app.state::<AppState>();
     let all = dirs(&state);
     for d in &all {
@@ -307,8 +304,9 @@ pub fn tick(app: &AppHandle, s: &Settings, now: i64) {
         return;
     }
     // the hook in a packaged app still reads the app's own folder
+    let several = tracker_core::accounts::several(&state.db()).ok();
     for (agent, on) in [(ho::Agent::Claude, s.limit_handoff), (ho::Agent::Codex, s.codex_handoff)] {
-        let reading = on.then(|| shared_reading(&state, s, agent, now)).flatten();
+        let reading = on.then(|| shared_reading(several.as_ref(), views, agent)).flatten();
         if let Err(e) = ho::write_shared(&dir(&state), agent, reading.as_ref()) {
             log::warn!("handoff reading: {e}");
         }
@@ -440,17 +438,21 @@ pub async fn set_limit_handoff(window: WebviewWindow, app: AppHandle, on: bool) 
     if window.label() != crate::windows::MAIN {
         return Err("not_allowed".into());
     }
-    let state = app.state::<AppState>();
-    if on {
-        install(&app)?;
-    } else {
-        let _one_at_a_time = crate::capture::state_lock();
-        let mut st = cs::read_state(&state.data_dir).map_err(crate::capture::code)?;
-        cs::uninstall_hook(&mut st, cs::Hook::Handoff, &state.data_dir).map_err(crate::capture::code)?;
-    }
-    let s = state.update_settings(|s| s.limit_handoff = on)?;
-    let _ = app.emit("settings-changed", &s);
-    Ok(info(&state))
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if on {
+            install(&app)?;
+        } else {
+            let _one_at_a_time = crate::capture::state_lock();
+            let mut st = cs::read_state(&state.data_dir).map_err(crate::capture::code)?;
+            cs::uninstall_hook(&mut st, cs::Hook::Handoff, &state.data_dir).map_err(crate::capture::code)?;
+        }
+        let s = state.update_settings(|s| s.limit_handoff = on)?;
+        let _ = app.emit("settings-changed", &s);
+        Ok(info(&state))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Turns the handoff note on or off for Codex, and with it our hook in Codex's `hooks.json`. Only
@@ -460,17 +462,21 @@ pub async fn set_codex_handoff(window: WebviewWindow, app: AppHandle, on: bool) 
     if window.label() != crate::windows::MAIN {
         return Err("not_allowed".into());
     }
-    let state = app.state::<AppState>();
-    let moved = if on {
-        install_codex(&app)?
-    } else {
-        let _one_at_a_time = crate::capture::state_lock();
-        let mut st = cs::read_state(&state.data_dir).map_err(crate::capture::code)?;
-        uninstall_codex(&state.data_dir, &mut st)?
-    };
-    let s = state.update_settings(|s| s.codex_handoff = on)?;
-    let _ = app.emit("settings-changed", &s);
-    Ok(HandoffInfo { codex_moved: moved, ..info(&state) })
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let moved = if on {
+            install_codex(&app)?
+        } else {
+            let _one_at_a_time = crate::capture::state_lock();
+            let mut st = cs::read_state(&state.data_dir).map_err(crate::capture::code)?;
+            uninstall_codex(&state.data_dir, &mut st)?
+        };
+        let s = state.update_settings(|s| s.codex_handoff = on)?;
+        let _ = app.emit("settings-changed", &s);
+        Ok(HandoffInfo { codex_moved: moved, ..info(&state) })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// The note a conversation wrote and the folder it really is in.

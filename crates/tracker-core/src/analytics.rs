@@ -660,8 +660,29 @@ pub fn limits_view(store: &Store, book: &PriceBook, now_ms: i64, thresholds: &[T
     // these reads list every window the provider reports, so a window a newer read leaves out is
     // no longer reported (Claude's Opus week): once it is over, it goes
 
-    let projects: HashMap<i64, ProjectRow> = store.projects()?.into_iter().map(|p| (p.id, p)).collect();
-    let mut out = Vec::new();
+    struct KeptSnap<'a> {
+        s: &'a LimitSnapshot,
+        is_active: bool,
+        account: Option<Option<&'a str>>,
+        unowned: bool,
+        minutes: Option<i64>,
+        dur_ms: Option<i64>,
+        reset_ms: Option<i64>,
+        state: LimitState,
+        start: Option<i64>,
+        needs_since: bool,
+    }
+
+    let events_upper = now_ms.saturating_add(1);
+    let mut min_from: Option<i64> = None;
+    let mut note_from = |from: i64| {
+        if from < events_upper {
+            min_from = Some(min_from.map_or(from, |cur| cur.min(from)));
+        }
+    };
+
+    let mut kept_snaps: Vec<KeptSnap<'_>> = Vec::with_capacity(snaps.len());
+    let mut covered: HashSet<(Provider, &str)> = HashSet::new();
     for (owner, s) in &snaps {
         let is_active = active.get(&s.provider).is_none_or(|a| a == owner);
         // another account's view counts only that account's requests; a provider without
@@ -673,7 +694,7 @@ pub fn limits_view(store: &Store, book: &PriceBook, now_ms: i64, thresholds: &[T
         let minutes = window_minutes(&s.window);
         let dur_ms = minutes.map(|m| m * 60_000);
         let reset_ms = s.resets_at_ms();
-        let mut state = match (reset_ms, dur_ms) {
+        let state = match (reset_ms, dur_ms) {
             (Some(r), _) if r <= now_ms => LimitState::Reset,
             (None, Some(d)) if now_ms.saturating_sub(s.ts_ms) > d => LimitState::Stale,
             _ => LimitState::Fresh,
@@ -687,17 +708,9 @@ pub fn limits_view(store: &Store, book: &PriceBook, now_ms: i64, thresholds: &[T
         {
             continue;
         }
-        let mut usage_since = Totals::default();
-        if state == LimitState::Fresh {
-            let age = now_ms.saturating_sub(s.ts_ms);
-            if age >= BEHIND_GRACE_MS {
-                for e in store.events_between(s.ts_ms + 1, now_ms + 1)?.iter().filter(|e| counts_toward(s.provider, &s.limit_id, &s.window, e) && (of_account(e, account) || (unowned && e.account.is_none()))) {
-                    usage_since.add(e, cost_of(book, e).as_ref(), savings_of(book, e));
-                }
-            }
-            if usage_since.events > 0 || age > MAX_FRESH_AGE_MS {
-                state = LimitState::Behind;
-            }
+        let needs_since = state == LimitState::Fresh && now_ms.saturating_sub(s.ts_ms) >= BEHIND_GRACE_MS;
+        if needs_since {
+            note_from(s.ts_ms.saturating_add(1));
         }
         // a window that reset began again no earlier than its reset
         let start = dur_ms.map(|d| match reset_ms {
@@ -707,6 +720,55 @@ pub fn limits_view(store: &Store, book: &PriceBook, now_ms: i64, thresholds: &[T
             None if s.used_pct == Some(0.0) => s.ts_ms.max(now_ms - d),
             None => now_ms - d,
         });
+        if let Some(st) = start
+            && logs_pool(s.provider, &s.limit_id)
+        {
+            note_from(st);
+        }
+        if is_active {
+            covered.insert((s.provider, s.window.as_str()));
+        }
+        kept_snaps.push(KeptSnap { s, is_active, account, unowned, minutes, dur_ms, reset_ms, state, start, needs_since });
+    }
+
+    let mut kept_thresholds: Vec<(&Threshold, i64, i64)> = Vec::new();
+    for t in thresholds {
+        // another account's reading does not stand in for the account in use
+        if covered.contains(&(t.provider, t.window.as_str())) {
+            continue;
+        }
+        let Some(minutes) = window_minutes(&t.window) else { continue };
+        let start = now_ms - minutes * 60_000;
+        note_from(start);
+        covered.insert((t.provider, t.window.as_str()));
+        kept_thresholds.push((t, minutes, start));
+    }
+
+    let projects: HashMap<i64, ProjectRow> = store.projects()?.into_iter().map(|p| (p.id, p)).collect();
+    // preload the single widest event window once instead of querying SQLite per limit window
+    let all_events = match min_from {
+        Some(from) => store.events_between(from, events_upper)?,
+        None => Vec::new(),
+    };
+
+    let mut out = Vec::with_capacity(kept_snaps.len() + kept_thresholds.len());
+    for k in kept_snaps {
+        let KeptSnap { s, is_active, account, unowned, minutes, dur_ms, reset_ms, mut state, start, needs_since } = k;
+        let mut usage_since = Totals::default();
+        if state == LimitState::Fresh {
+            let age = now_ms.saturating_sub(s.ts_ms);
+            if needs_since {
+                for e in slice_between(&all_events, s.ts_ms.saturating_add(1), events_upper)
+                    .iter()
+                    .filter(|e| counts_toward(s.provider, &s.limit_id, &s.window, e) && (of_account(e, account) || (unowned && e.account.is_none())))
+                {
+                    usage_since.add(e, cost_of(book, e).as_ref(), savings_of(book, e));
+                }
+            }
+            if usage_since.events > 0 || age > MAX_FRESH_AGE_MS {
+                state = LimitState::Behind;
+            }
+        }
         // project shares of a limit only make sense against a current reading
         let used = if state == LimitState::Fresh { s.used_pct } else { None };
         let reads = match (state, reset_ms, dur_ms) {
@@ -719,7 +781,10 @@ pub fn limits_view(store: &Store, book: &PriceBook, now_ms: i64, thresholds: &[T
         };
         // with no request to weigh, every rise of a pool the logs cannot tell would read as use elsewhere
         let (usage, shares, unlogged) = match start {
-            Some(st) if logs_pool(s.provider, &s.limit_id) => window_usage(store, book, &projects, s.provider, &s.limit_id, &s.window, account, unowned, st, now_ms, used, &reads)?,
+            Some(st) if logs_pool(s.provider, &s.limit_id) => {
+                let evs = slice_between(&all_events, st, events_upper);
+                window_usage(evs, book, &projects, s.provider, &s.limit_id, &s.window, account, unowned, st, used, &reads)
+            }
             _ => (Totals::default(), Vec::new(), None),
         };
         out.push(LimitView {
@@ -749,15 +814,10 @@ pub fn limits_view(store: &Store, book: &PriceBook, now_ms: i64, thresholds: &[T
     }
 
     // user thresholds fill in windows without any real reading
-    for t in thresholds {
-        // another account's reading does not stand in for the account in use
-        if out.iter().any(|v| v.active && v.provider == t.provider && v.window == t.window) {
-            continue;
-        }
-        let Some(minutes) = window_minutes(&t.window) else { continue };
-        let start = now_ms - minutes * 60_000;
+    for (t, minutes, start) in kept_thresholds {
         let account = active.get(&t.provider).map(Option::as_deref);
-        let (usage, mut shares, _) = window_usage(store, book, &projects, t.provider, "", &t.window, account, false, start, now_ms, None, &[])?;
+        let evs = slice_between(&all_events, start, events_upper);
+        let (usage, mut shares, _) = window_usage(evs, book, &projects, t.provider, "", &t.window, account, false, start, None, &[]);
         let pct = match (t.cost_usd, t.tokens) {
             (Some(c), _) if c > 0.0 => Some(usage.cost_usd / c * 100.0),
             (_, Some(n)) if n > 0 => Some(usage.total_tokens as f64 / n as f64 * 100.0),
@@ -922,9 +982,19 @@ pub(crate) fn of_account(e: &EventRow, account: Option<Option<&str>>) -> bool {
     account.is_none_or(|a| e.account.as_deref() == a)
 }
 
+/// Slice of `events` (sorted ascending by `ts_ms`) with `from_ms <= ts_ms < to_ms`.
+fn slice_between(events: &[EventRow], from_ms: i64, to_ms: i64) -> &[EventRow] {
+    if from_ms >= to_ms {
+        return &[];
+    }
+    let lo = events.partition_point(|e| e.ts_ms < from_ms);
+    let hi = events.partition_point(|e| e.ts_ms < to_ms);
+    &events[lo..hi]
+}
+
 #[allow(clippy::too_many_arguments)]
 fn window_usage(
-    store: &Store,
+    events: &[EventRow],
     book: &PriceBook,
     projects: &HashMap<i64, ProjectRow>,
     provider: Provider,
@@ -933,16 +1003,15 @@ fn window_usage(
     account: Option<Option<&str>>,
     unowned: bool,
     from_ms: i64,
-    to_ms: i64,
     used_pct: Option<f64>,
     reads: &[(i64, f64)],
-) -> Result<(Totals, Vec<ProjectShare>, Option<f64>)> {
+) -> (Totals, Vec<ProjectShare>, Option<f64>) {
     let mut total = Totals::default();
     let mut weighed = Totals::default();
     // keyed by (no known account, project); the unknown account's requests form one share
     let mut per: HashMap<(bool, Option<i64>), Totals> = HashMap::new();
     let mut requests = Vec::new();
-    for e in store.events_between(from_ms, to_ms + 1)?.iter().filter(|e| counts_toward(provider, limit_id, window, e)) {
+    for e in events.iter().filter(|e| counts_toward(provider, limit_id, window, e)) {
         let unknown = !of_account(e, account) && unowned && e.account.is_none();
         if !of_account(e, account) && !unknown {
             continue;
@@ -986,7 +1055,7 @@ fn window_usage(
         .collect();
     shares.sort_by(|a, b| b.share.total_cmp(&a.share));
     let unlogged = rises.map(|(_, rest)| rest).filter(|&rest| rest > 0.0).and_then(|rest| used_pct.map(|u| u * rest));
-    Ok((total, shares, unlogged))
+    (total, shares, unlogged)
 }
 
 /// Splits a window's use (fractions 0–1) through the rises between its readings (`reads`, oldest

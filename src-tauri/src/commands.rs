@@ -23,6 +23,11 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
+/// Runs blocking SQLite or filesystem work off Tokio's async worker threads.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(err)?
+}
+
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -71,16 +76,20 @@ fn main_only(w: &WebviewWindow) -> Res<()> {
     if w.label() == windows::MAIN { Ok(()) } else { Err("not_allowed".into()) }
 }
 
-// Commands that lock the store are async: a sync command runs on the event loop, and a long
-// query holding the store would freeze every window until it ends.
+// Commands that lock the store or walk the filesystem run on blocking worker threads so neither
+// the event loop nor Tokio's async workers are starved.
 /// `base` is what the page saw; only what it changed from there is saved.
 #[tauri::command]
-pub async fn save_settings(app: AppHandle, window: WebviewWindow, state: State<'_, AppState>, settings: Settings, base: Option<Settings>) -> Res<Settings> {
+pub async fn save_settings(app: AppHandle, window: WebviewWindow, settings: Settings, base: Option<Settings>) -> Res<Settings> {
     main_only(&window)?;
-    save_settings_inner(&app, &state, |old| match base {
-        Some(base) => old.with_changes(&base, &settings),
-        None => settings,
+    blocking(move || {
+        let state = app.state::<AppState>();
+        save_settings_inner(&app, &state, |old| match base {
+            Some(base) => old.with_changes(&base, &settings),
+            None => settings,
+        })
     })
+    .await
 }
 
 /// `make` builds the new settings from the current ones while the store is locked.
@@ -147,14 +156,17 @@ pub struct SourceInfo {
     enabled: bool,
 }
 
-// walks every log folder, so it stays off the event loop
+// walks every log folder, so it stays off the event loop and async workers
 #[tauri::command]
-pub async fn detect_sources(state: State<'_, AppState>) -> Res<Vec<SourceInfo>> {
-    let s = state.settings.read().unwrap().clone();
-    Ok(discovery::detect(&Env::from_system(), &s.extra_paths)
-        .into_iter()
-        .map(|st| SourceInfo { enabled: s.enabled_sources.contains(&st.id), status: st })
-        .collect())
+pub async fn detect_sources(app: AppHandle) -> Res<Vec<SourceInfo>> {
+    blocking(move || {
+        let s = app.state::<AppState>().settings.read().unwrap().clone();
+        Ok(discovery::detect(&Env::from_system(), &s.extra_paths)
+            .into_iter()
+            .map(|st| SourceInfo { enabled: s.enabled_sources.contains(&st.id), status: st })
+            .collect())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -176,16 +188,20 @@ pub struct ParserWarning {
 }
 
 #[tauri::command]
-pub async fn parser_warnings(window: WebviewWindow, state: State<'_, AppState>) -> Res<Vec<ParserWarning>> {
+pub async fn parser_warnings(window: WebviewWindow, app: AppHandle) -> Res<Vec<ParserWarning>> {
     main_only(&window)?;
-    let hide = state.settings.read().unwrap().hide_project_names;
-    let store = state.db();
-    let hidden: Vec<String> = if hide { Vec::new() } else { store.projects().map_err(err)?.into_iter().filter(|p| p.hidden).map(|p| tracker_core::sources::claude_code::encode_dir(&p.path)).filter(|e| !e.is_empty()).collect() };
-    let rows = store.files_with_warnings().map_err(err)?;
-    Ok(rows
-        .into_iter()
-        .map(|(path, parser, count, last)| ParserWarning { path: if hide || in_hidden_project(&path, &hidden) { mask_project_folder(&path) } else { path }, parser, count, last })
-        .collect())
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let hide = state.settings.read().unwrap().hide_project_names;
+        let store = state.db();
+        let hidden: Vec<String> = if hide { Vec::new() } else { store.projects().map_err(err)?.into_iter().filter(|p| p.hidden).map(|p| tracker_core::sources::claude_code::encode_dir(&p.path)).filter(|e| !e.is_empty()).collect() };
+        let rows = store.files_with_warnings().map_err(err)?;
+        Ok(rows
+            .into_iter()
+            .map(|(path, parser, count, last)| ParserWarning { path: if hide || in_hidden_project(&path, &hidden) { mask_project_folder(&path) } else { path }, parser, count, last })
+            .collect())
+    })
+    .await
 }
 
 /// Claude Code names each project's log folder after its path (`projects/-Users-me-app/…`).
@@ -230,14 +246,18 @@ fn mask_limits(v: &mut [LimitView], hide_all: bool) {
 }
 
 #[tauri::command]
-pub async fn get_report(state: State<'_, AppState>, period: Period, filter: Option<Filter>) -> Res<Report> {
-    let store = state.db();
-    let book = state.book.read().unwrap();
-    let now = now_ms();
-    let range = analytics::period_range(period, &chrono::Local, now, store.first_event_ms().map_err(err)?);
-    let mut r = analytics::report(&store, &book, range, &filter.unwrap_or_default(), &chrono::Local, now).map_err(err)?;
-    mask_report(&mut r, state.settings.read().unwrap().hide_project_names);
-    Ok(r)
+pub async fn get_report(app: AppHandle, period: Period, filter: Option<Filter>) -> Res<Report> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let store = state.db();
+        let book = state.book.read().unwrap();
+        let now = now_ms();
+        let range = analytics::period_range(period, &chrono::Local, now, store.first_event_ms().map_err(err)?);
+        let mut r = analytics::report(&store, &book, range, &filter.unwrap_or_default(), &chrono::Local, now).map_err(err)?;
+        mask_report(&mut r, state.settings.read().unwrap().hide_project_names);
+        Ok(r)
+    })
+    .await
 }
 
 pub(crate) fn enabled_providers(s: &Settings) -> HashSet<Provider> {
@@ -261,17 +281,25 @@ pub(crate) fn enabled_providers(s: &Settings) -> HashSet<Provider> {
 }
 
 #[tauri::command]
-pub async fn get_session_timeline(state: State<'_, AppState>, tool: Tool, session_id: String, from_ms: i64, to_ms: i64, filter: Option<Filter>) -> Res<insights::SessionTimeline> {
-    let store = state.db();
-    let book = state.book.read().unwrap();
-    insights::session_timeline(&store, &book, tool, &session_id, from_ms, to_ms, &filter.unwrap_or_default()).map_err(err)
+pub async fn get_session_timeline(app: AppHandle, tool: Tool, session_id: String, from_ms: i64, to_ms: i64, filter: Option<Filter>) -> Res<insights::SessionTimeline> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let store = state.db();
+        let book = state.book.read().unwrap();
+        insights::session_timeline(&store, &book, tool, &session_id, from_ms, to_ms, &filter.unwrap_or_default()).map_err(err)
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn get_month_spend(state: State<'_, AppState>) -> Res<analytics::MonthSpend> {
-    let store = state.db();
-    let book = state.book.read().unwrap();
-    analytics::month_spend(&store, &book, &chrono::Local, now_ms()).map_err(err)
+pub async fn get_month_spend(app: AppHandle) -> Res<analytics::MonthSpend> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let store = state.db();
+        let book = state.book.read().unwrap();
+        analytics::month_spend(&store, &book, &chrono::Local, now_ms()).map_err(err)
+    })
+    .await
 }
 
 /// Accounts worth switching to now (see `analytics::route`).
@@ -287,30 +315,38 @@ pub(crate) fn routes(state: &AppState) -> Res<Vec<analytics::Route>> {
 }
 
 #[tauri::command]
-pub async fn account_routes(state: State<'_, AppState>) -> Res<Vec<analytics::Route>> {
-    routes(&state)
+pub async fn account_routes(app: AppHandle) -> Res<Vec<analytics::Route>> {
+    blocking(move || routes(&app.state::<AppState>())).await
 }
 
 #[tauri::command]
-pub async fn get_limits(state: State<'_, AppState>) -> Res<Vec<LimitView>> {
-    let settings = state.settings.read().unwrap().clone();
-    let store = state.db();
-    let book = state.book.read().unwrap();
-    let providers = enabled_providers(&settings);
-    let mut v: Vec<LimitView> = analytics::limits_view(&store, &book, now_ms(), &settings.thresholds)
-        .map_err(err)?
-        .into_iter()
-        .filter(|l| providers.contains(&l.provider))
-        .collect();
-    mask_limits(&mut v, settings.hide_project_names);
-    Ok(v)
+pub async fn get_limits(app: AppHandle) -> Res<Vec<LimitView>> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let settings = state.settings.read().unwrap().clone();
+        let store = state.db();
+        let book = state.book.read().unwrap();
+        let providers = enabled_providers(&settings);
+        let mut v: Vec<LimitView> = analytics::limits_view(&store, &book, now_ms(), &settings.thresholds)
+            .map_err(err)?
+            .into_iter()
+            .filter(|l| providers.contains(&l.provider))
+            .collect();
+        mask_limits(&mut v, settings.hide_project_names);
+        Ok(v)
+    })
+    .await
 }
 
 /// Codex and Claude accounts, each provider's only while it has more than one.
 #[tauri::command]
-pub async fn get_accounts(state: State<'_, AppState>) -> Res<Vec<tracker_core::accounts::Account>> {
-    let providers = enabled_providers(&state.settings.read().unwrap());
-    Ok(tracker_core::accounts::accounts(&state.db()).map_err(err)?.into_iter().filter(|a| providers.contains(&a.provider)).collect())
+pub async fn get_accounts(app: AppHandle) -> Res<Vec<tracker_core::accounts::Account>> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let providers = enabled_providers(&state.settings.read().unwrap());
+        Ok(tracker_core::accounts::accounts(&state.db()).map_err(err)?.into_iter().filter(|a| providers.contains(&a.provider)).collect())
+    })
+    .await
 }
 
 /// A known account, by which the unnamed ones are numbered per provider.
@@ -383,17 +419,10 @@ pub struct WidgetCache {
     more: usize,
 }
 
-fn widget_period(
-    store: &tracker_core::store::Store,
-    book: &PriceBook,
-    period: Period,
-    now: i64,
-    shown: &impl Fn(Tool) -> bool,
-) -> Res<WidgetPeriod> {
-    let range = analytics::period_range(period, &chrono::Local, now, None);
+fn widget_period(events: &[tracker_core::store::EventRow], book: &PriceBook, shown: &impl Fn(Tool) -> bool) -> WidgetPeriod {
     let mut out = WidgetPeriod::default();
     let mut per: std::collections::BTreeMap<&'static str, WidgetTool> = Default::default();
-    for e in store.events_between(range.from_ms, range.to_ms).map_err(err)? {
+    for e in events {
         if !shown(e.tool) {
             continue;
         }
@@ -416,90 +445,112 @@ fn widget_period(
         t.has_unpriced |= cost.is_none();
     }
     out.tools = per.into_values().collect();
-    Ok(out)
+    out
 }
 
 #[tauri::command]
-pub async fn get_widget_data(state: State<'_, AppState>) -> Res<WidgetData> {
-    let settings = state.settings.read().unwrap().clone();
-    let now = now_ms();
-    let caches = if settings.cache_widget { crate::caches::followed(&state, &settings, now) } else { Vec::new() };
-    let providers = enabled_providers(&settings);
-    let store = state.db();
-    let book = state.book.read().unwrap();
-    let limits = analytics::limits_view(&store, &book, now, &settings.thresholds)
-        .map_err(err)?
-        .into_iter()
-        .filter(|l| (l.active || l.account.is_some()) && providers.contains(&l.provider) && matches!(l.window.as_str(), "five_hour" | "seven_day" | "seven_day_fable"))
-        .map(|l| WidgetLimit {
-            provider: l.provider,
-            limit_id: l.limit_id,
-            window: l.window,
-            used_pct: l.used_pct,
-            state: l.state,
-            accuracy: l.accuracy,
-            resets_at: l.resets_at,
-            observed_ms: l.observed_ms,
-            account: l.account,
-            active: l.active,
-            blocked: l.blocked,
+pub async fn get_widget_data(app: AppHandle) -> Res<WidgetData> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let settings = state.settings.read().unwrap().clone();
+        let now = now_ms();
+        let caches = if settings.cache_widget { crate::caches::followed(&state, &settings, now) } else { Vec::new() };
+        let providers = enabled_providers(&settings);
+        let store = state.db();
+        let book = state.book.read().unwrap();
+        let limits = analytics::limits_view(&store, &book, now, &settings.thresholds)
+            .map_err(err)?
+            .into_iter()
+            .filter(|l| (l.active || l.account.is_some()) && providers.contains(&l.provider) && matches!(l.window.as_str(), "five_hour" | "seven_day" | "seven_day_fable"))
+            .map(|l| WidgetLimit {
+                provider: l.provider,
+                limit_id: l.limit_id,
+                window: l.window,
+                used_pct: l.used_pct,
+                state: l.state,
+                accuracy: l.accuracy,
+                resets_at: l.resets_at,
+                observed_ms: l.observed_ms,
+                account: l.account,
+                active: l.active,
+                blocked: l.blocked,
+            })
+            .collect();
+        let accounts = known_accounts(&store)?;
+        let opencode = settings.enabled_sources.contains(&SourceId::OpenCode);
+        let shown = |t: Tool| t.provider().map_or(opencode, |p| providers.contains(&p));
+        let mut provs: Vec<Provider> = providers.iter().copied().collect();
+        provs.sort_by_key(|p| p.as_str());
+        let tz = chrono::Local;
+        let month_range = analytics::period_range(Period::Month1, &tz, now, None);
+        let days7_from = analytics::period_range(Period::Days7, &tz, now, None).from_ms;
+        let today_from = analytics::period_range(Period::Today, &tz, now, None).from_ms;
+        let events = store.events_between(month_range.from_ms, month_range.to_ms).map_err(err)?;
+        let month1 = widget_period(&events, &book, &shown);
+        let days7 = widget_period(&events[events.partition_point(|e| e.ts_ms < days7_from)..], &book, &shown);
+        let today = widget_period(&events[events.partition_point(|e| e.ts_ms < today_from)..], &book, &shown);
+        Ok(WidgetData {
+            today,
+            days7,
+            opencode: month1.tools.iter().any(|t| t.tool == Tool::OpenCode && t.tokens > 0),
+            month1,
+            limits,
+            providers: provs,
+            accounts,
+            updated_ms: state.status.lock().unwrap().last_scan_ms.unwrap_or(now),
+            cache: caches.first().map(|c| WidgetCache { project: c.project.clone(), expires_ms: c.expires_ms, ttl_ms: c.ttl_ms, more: caches.len() - 1 }),
         })
-        .collect();
-    let accounts = known_accounts(&store)?;
-    let opencode = settings.enabled_sources.contains(&SourceId::OpenCode);
-    let shown = |t: Tool| t.provider().map_or(opencode, |p| providers.contains(&p));
-    let mut provs: Vec<Provider> = providers.iter().copied().collect();
-    provs.sort_by_key(|p| p.as_str());
-    let month1 = widget_period(&store, &book, Period::Month1, now, &shown)?;
-    Ok(WidgetData {
-        today: widget_period(&store, &book, Period::Today, now, &shown)?,
-        days7: widget_period(&store, &book, Period::Days7, now, &shown)?,
-        opencode: month1.tools.iter().any(|t| t.tool == Tool::OpenCode && t.tokens > 0),
-        month1,
-        limits,
-        providers: provs,
-        accounts,
-        updated_ms: state.status.lock().unwrap().last_scan_ms.unwrap_or(now),
-        cache: caches.first().map(|c| WidgetCache { project: c.project.clone(), expires_ms: c.expires_ms, ttl_ms: c.ttl_ms, more: caches.len() - 1 }),
     })
+    .await
 }
 
 #[tauri::command]
-pub async fn list_projects(state: State<'_, AppState>) -> Res<Vec<ProjectRow>> {
-    let hide = state.settings.read().unwrap().hide_project_names;
-    let mut v = state.db().projects().map_err(err)?;
-    for p in &mut v {
-        if hide || p.hidden {
-            p.name.clear();
-            p.path.clear();
-            p.hidden = true;
+pub async fn list_projects(app: AppHandle) -> Res<Vec<ProjectRow>> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let hide = state.settings.read().unwrap().hide_project_names;
+        let mut v = state.db().projects().map_err(err)?;
+        for p in &mut v {
+            if hide || p.hidden {
+                p.name.clear();
+                p.path.clear();
+                p.hidden = true;
+            }
         }
-    }
-    Ok(v)
+        Ok(v)
+    })
+    .await
 }
 
 /// Unmasked: the settings screen is where the user chooses what to hide.
 #[tauri::command]
-pub async fn list_projects_for_settings(window: WebviewWindow, state: State<'_, AppState>) -> Res<Vec<ProjectRow>> {
+pub async fn list_projects_for_settings(window: WebviewWindow, app: AppHandle) -> Res<Vec<ProjectRow>> {
     main_only(&window)?;
-    state.db().projects().map_err(err)
+    blocking(move || app.state::<AppState>().db().projects().map_err(err)).await
 }
 
 #[tauri::command]
-pub async fn set_project_hidden(window: WebviewWindow, app: AppHandle, state: State<'_, AppState>, id: i64, hidden: bool) -> Res<()> {
+pub async fn set_project_hidden(window: WebviewWindow, app: AppHandle, id: i64, hidden: bool) -> Res<()> {
     main_only(&window)?;
-    state.db().set_project_hidden(id, hidden).map_err(err)?;
-    crate::tray::refresh_soon();
-    let _ = app.emit("data-changed", ());
-    Ok(())
+    blocking(move || {
+        app.state::<AppState>().db().set_project_hidden(id, hidden).map_err(err)?;
+        crate::tray::refresh_soon();
+        let _ = app.emit("data-changed", ());
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn list_models(state: State<'_, AppState>) -> Res<Vec<String>> {
-    let store = state.db();
-    let mut st = store.conn().prepare("SELECT DISTINCT model FROM usage_event ORDER BY model").map_err(err)?;
-    let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(err)?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(err)
+pub async fn list_models(app: AppHandle) -> Res<Vec<String>> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let store = state.db();
+        let mut st = store.conn().prepare("SELECT DISTINCT model FROM usage_event ORDER BY model").map_err(err)?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(err)
+    })
+    .await
 }
 
 #[derive(Serialize)]
@@ -551,35 +602,43 @@ pub fn catalog_prices(state: State<AppState>, models: Vec<String>) -> Vec<tracke
 
 /// Keeps only what differs from the newest list, so every other price follows later lists.
 #[tauri::command]
-pub async fn save_pricing(window: WebviewWindow, app: AppHandle, state: State<'_, AppState>, file: PricingFile) -> Res<()> {
+pub async fn save_pricing(window: WebviewWindow, app: AppHandle, file: PricingFile) -> Res<()> {
     main_only(&window)?;
-    // held from reading the list underneath to taking the new book, as a price list being taken does
-    let mut held = state.book.write().unwrap();
-    let base = crate::state::price_base(&state.data_dir);
-    let json = serde_json::to_string_pretty(&tracker_core::pricing::user_changes(file, &base)).map_err(err)?;
-    let book = PriceBook::from_user_json(&json, &base).map_err(err)?.with_catalog(crate::state::opencode_catalog()); // validate before writing
-    export::write_atomically(&state.user_pricing_path(), |f| std::io::Write::write_all(f, json.as_bytes()).map_err(|e| e.to_string()))?;
-    *held = book;
-    *state.pricing_origin.write().unwrap() = "user".into();
-    drop(held);
-    let _ = app.emit("data-changed", ());
-    Ok(())
+    blocking(move || {
+        let state = app.state::<AppState>();
+        // held from reading the list underneath to taking the new book, as a price list being taken does
+        let mut held = state.book.write().unwrap();
+        let base = crate::state::price_base(&state.data_dir);
+        let json = serde_json::to_string_pretty(&tracker_core::pricing::user_changes(file, &base)).map_err(err)?;
+        let book = PriceBook::from_user_json(&json, &base).map_err(err)?.with_catalog(crate::state::opencode_catalog()); // validate before writing
+        export::write_atomically(&state.user_pricing_path(), |f| std::io::Write::write_all(f, json.as_bytes()).map_err(|e| e.to_string()))?;
+        *held = book;
+        *state.pricing_origin.write().unwrap() = "user".into();
+        drop(held);
+        let _ = app.emit("data-changed", ());
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn reset_pricing(window: WebviewWindow, app: AppHandle, state: State<'_, AppState>) -> Res<()> {
+pub async fn reset_pricing(window: WebviewWindow, app: AppHandle) -> Res<()> {
     main_only(&window)?;
-    let mut held = state.book.write().unwrap();
-    let p = state.user_pricing_path();
-    if p.exists() {
-        std::fs::remove_file(&p).map_err(err)?;
-    }
-    let (book, origin) = load_price_book(&state.data_dir);
-    *held = book;
-    *state.pricing_origin.write().unwrap() = origin;
-    drop(held);
-    let _ = app.emit("data-changed", ());
-    Ok(())
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let mut held = state.book.write().unwrap();
+        let p = state.user_pricing_path();
+        if p.exists() {
+            std::fs::remove_file(&p).map_err(err)?;
+        }
+        let (book, origin) = load_price_book(&state.data_dir);
+        *held = book;
+        *state.pricing_origin.write().unwrap() = origin;
+        drop(held);
+        let _ = app.emit("data-changed", ());
+        Ok(())
+    })
+    .await
 }
 
 pub const PLANS_JSON: &str = tracker_core::plans::DEFAULT_PLANS_JSON;
@@ -779,32 +838,40 @@ pub fn open_main(app: AppHandle) {
 }
 
 #[tauri::command]
-pub async fn set_widget_visible(window: WebviewWindow, app: AppHandle, state: State<'_, AppState>, visible: bool) -> Res<()> {
+pub async fn set_widget_visible(window: WebviewWindow, app: AppHandle, visible: bool) -> Res<()> {
     main_only(&window)?;
-    save_settings_inner(&app, &state, |old| {
-        let mut s = old.clone();
-        s.widget.visible = visible;
-        s
+    blocking(move || {
+        let state = app.state::<AppState>();
+        save_settings_inner(&app, &state, |old| {
+            let mut s = old.clone();
+            s.widget.visible = visible;
+            s
+        })
+        .map(|_| ())
     })
-    .map(|_| ())
+    .await
 }
 
 #[tauri::command]
 pub async fn list_fonts(app: AppHandle) -> Vec<String> {
-    crate::fonts::installed_families(&app)
+    tauri::async_runtime::spawn_blocking(move || crate::fonts::installed_families(&app)).await.unwrap_or_default()
 }
 
 /// `remember` makes `corner` the anchor the widget keeps while resizing.
 #[tauri::command]
-pub async fn place_widget(app: AppHandle, state: State<'_, AppState>, corner: String, remember: Option<bool>) -> Res<()> {
-    if let Some(w) = tauri::Manager::get_webview_window(&app, windows::WIDGET) {
-        windows::place_widget(&w, &corner);
-    }
-    if remember.unwrap_or(true) && (state.settings.read().unwrap().widget.anchor != corner || windows::drag_pending()) {
-        let s = state.update_settings(|s| windows::pick_corner(s, &corner))?;
-        let _ = app.emit("settings-changed", &s);
-    }
-    Ok(())
+pub async fn place_widget(app: AppHandle, corner: String, remember: Option<bool>) -> Res<()> {
+    blocking(move || {
+        if let Some(w) = tauri::Manager::get_webview_window(&app, windows::WIDGET) {
+            windows::place_widget(&w, &corner);
+        }
+        let state = app.state::<AppState>();
+        if remember.unwrap_or(true) && (state.settings.read().unwrap().widget.anchor != corner || windows::drag_pending()) {
+            let s = state.update_settings(|s| windows::pick_corner(s, &corner))?;
+            let _ = app.emit("settings-changed", &s);
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[derive(Serialize)]
@@ -835,46 +902,49 @@ pub struct TrayBadge {
 /// What the text next to the tray icon would show with `tray`, before it is saved.
 #[tauri::command]
 pub async fn tray_preview(app: AppHandle, tray: crate::settings::TraySettings) -> Res<TrayPreview> {
-    let mut tray = tray;
-    tray.normalize();
-    let s = app.state::<AppState>().settings.read().unwrap().clone();
-    let readings = crate::tray::readings(&app, &s).unwrap_or_default();
-    let icon = crate::tray::badge(&s, &tray, &crate::tray::current_limits(&readings)).map(|b| {
-        let hex = |c: [u8; 3]| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
-        let (bg, fg) = crate::tray::colors(&b);
-        let opacity = if b.behind { crate::tray::BEHIND_ALPHA } else { 1.0 };
-        match b.mark {
-            crate::tray::Mark::Number(text) => TrayBadge { text, logo: "", bg: hex(bg), fg: hex(fg), dial: None, opacity },
-            crate::tray::Mark::Logo(logo) => TrayBadge { text: String::new(), logo, bg: hex(bg), fg: hex(fg), dial: None, opacity },
-            crate::tray::Mark::Dial(used) => {
-                let tinted = crate::tray::is_template(&b);
-                TrayBadge {
-                    text: String::new(),
-                    logo: "",
-                    bg: if crate::tray::dial_on_square(&b) { hex(crate::tray::NAVY) } else { String::new() },
-                    fg: if tinted { String::new() } else { hex(crate::tray::arc_color(b.level)) },
-                    dial: Some(used),
-                    opacity,
+    blocking(move || {
+        let mut tray = tray;
+        tray.normalize();
+        let s = app.state::<AppState>().settings.read().unwrap().clone();
+        let readings = crate::tray::readings(&app, &s).unwrap_or_default();
+        let icon = crate::tray::badge(&s, &tray, &crate::tray::current_limits(&readings)).map(|b| {
+            let hex = |c: [u8; 3]| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
+            let (bg, fg) = crate::tray::colors(&b);
+            let opacity = if b.behind { crate::tray::BEHIND_ALPHA } else { 1.0 };
+            match b.mark {
+                crate::tray::Mark::Number(text) => TrayBadge { text, logo: "", bg: hex(bg), fg: hex(fg), dial: None, opacity },
+                crate::tray::Mark::Logo(logo) => TrayBadge { text: String::new(), logo, bg: hex(bg), fg: hex(fg), dial: None, opacity },
+                crate::tray::Mark::Dial(used) => {
+                    let tinted = crate::tray::is_template(&b);
+                    TrayBadge {
+                        text: String::new(),
+                        logo: "",
+                        bg: if crate::tray::dial_on_square(&b) { hex(crate::tray::NAVY) } else { String::new() },
+                        fg: if tinted { String::new() } else { hex(crate::tray::arc_color(b.level)) },
+                        dial: Some(used),
+                        opacity,
+                    }
                 }
             }
+        });
+        let mut data = crate::tray::data(&app, &s, &tray, readings);
+        // the catalog shows every kind's value
+        if data.usage.is_none() {
+            (data.usage, data.opencode) = crate::tray::usage(&app, &s).map_or((None, None), |(u, o)| (Some(u), o));
         }
-    });
-    let mut data = crate::tray::data(&app, &s, &tray, readings);
-    // the catalog shows every kind's value
-    if data.usage.is_none() {
-        (data.usage, data.opencode) = crate::tray::usage(&app, &s).map_or((None, None), |(u, o)| (Some(u), o));
-    }
-    let f = crate::tray::format(&s, &tray);
-    // catalog chips carry their own names
-    let bare = crate::settings::TraySettings { label: "none".into(), ..tray.clone() };
-    let g = crate::tray::format(&s, &bare);
-    Ok(TrayPreview {
-        // as in the menu bar, where Windows has no room for text
-        title: if cfg!(windows) { String::new() } else { crate::tray::with_cache(if tray.title { f.title(&data) } else { String::new() }, crate::tray::cache_title(&app, &s, now_ms()).as_deref()) },
-        parts: tray.items.iter().map(|i| f.part(i, &data).unwrap_or_default()).collect(),
-        catalog: crate::settings::tray_catalog().iter().map(|i| g.part(i, &data).unwrap_or_default()).collect(),
-        icon,
+        let f = crate::tray::format(&s, &tray);
+        // catalog chips carry their own names
+        let bare = crate::settings::TraySettings { label: "none".into(), ..tray.clone() };
+        let g = crate::tray::format(&s, &bare);
+        Ok(TrayPreview {
+            // as in the menu bar, where Windows has no room for text
+            title: if cfg!(windows) { String::new() } else { crate::tray::with_cache(if tray.title { f.title(&data) } else { String::new() }, crate::tray::cache_title(&app, &s, now_ms()).as_deref()) },
+            parts: tray.items.iter().map(|i| f.part(i, &data).unwrap_or_default()).collect(),
+            catalog: crate::settings::tray_catalog().iter().map(|i| g.part(i, &data).unwrap_or_default()).collect(),
+            icon,
+        })
     })
+    .await
 }
 
 #[tauri::command]
@@ -898,7 +968,7 @@ pub async fn set_capture(window: WebviewWindow, app: AppHandle, kind: String, en
 #[tauri::command]
 pub async fn set_read_interval(window: WebviewWindow, app: AppHandle, kind: String, minutes: u64) -> Res<Settings> {
     main_only(&window)?;
-    crate::capture::set_interval(&app, &kind, minutes)
+    blocking(move || crate::capture::set_interval(&app, &kind, minutes)).await
 }
 
 #[tauri::command]
@@ -926,51 +996,60 @@ fn range_for(store: &tracker_core::store::Store, period: Period) -> Res<analytic
 
 #[tauri::command]
 pub async fn get_sessions(app: AppHandle, period: Period, filter: Option<Filter>) -> Res<insights::Sessions> {
-    let state = app.state::<AppState>();
-    let hide_all = state.settings.read().unwrap().hide_project_names;
-    let store = state.db();
-    let book = state.book.read().unwrap();
-    let mut r = insights::sessions(&store, &book, range_for(&store, period)?, &filter.unwrap_or_default()).map_err(err)?;
-    for s in &mut r.sessions {
-        if hide_all || s.hidden {
-            s.project.clear();
-            s.hidden = true;
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let hide_all = state.settings.read().unwrap().hide_project_names;
+        let store = state.db();
+        let book = state.book.read().unwrap();
+        let mut r = insights::sessions(&store, &book, range_for(&store, period)?, &filter.unwrap_or_default()).map_err(err)?;
+        for s in &mut r.sessions {
+            if hide_all || s.hidden {
+                s.project.clear();
+                s.hidden = true;
+            }
         }
-    }
-    Ok(r)
+        Ok(r)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn starting_loads(app: AppHandle, period: Period, filter: Option<Filter>) -> Res<Vec<insights::StartingLoad>> {
-    let state = app.state::<AppState>();
-    let hide_all = state.settings.read().unwrap().hide_project_names;
-    let store = state.db();
-    let book = state.book.read().unwrap();
-    let mut loads = insights::starting_loads(&store, &book, range_for(&store, period)?, &filter.unwrap_or_default()).map_err(err)?;
-    for l in &mut loads {
-        if hide_all || l.hidden {
-            l.project.clear();
-            l.hidden = true;
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let hide_all = state.settings.read().unwrap().hide_project_names;
+        let store = state.db();
+        let book = state.book.read().unwrap();
+        let mut loads = insights::starting_loads(&store, &book, range_for(&store, period)?, &filter.unwrap_or_default()).map_err(err)?;
+        for l in &mut loads {
+            if hide_all || l.hidden {
+                l.project.clear();
+                l.hidden = true;
+            }
         }
-    }
-    Ok(loads)
+        Ok(loads)
+    })
+    .await
 }
 
 /// The turns that began in the period, each with what it set off and cost.
 #[tauri::command]
 pub async fn turn_costs(app: AppHandle, period: Period, filter: Option<Filter>) -> Res<tracker_core::turns::Turns> {
-    let state = app.state::<AppState>();
-    let hide_all = state.settings.read().unwrap().hide_project_names;
-    let store = state.db();
-    let book = state.book.read().unwrap();
-    let mut out = tracker_core::turns::turns(&store, &book, range_for(&store, period)?, &filter.unwrap_or_default()).map_err(err)?;
-    for t in &mut out.turns {
-        if hide_all || t.hidden {
-            t.project.clear();
-            t.hidden = true;
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let hide_all = state.settings.read().unwrap().hide_project_names;
+        let store = state.db();
+        let book = state.book.read().unwrap();
+        let mut out = tracker_core::turns::turns(&store, &book, range_for(&store, period)?, &filter.unwrap_or_default()).map_err(err)?;
+        for t in &mut out.turns {
+            if hide_all || t.hidden {
+                t.project.clear();
+                t.hidden = true;
+            }
         }
-    }
-    Ok(out)
+        Ok(out)
+    })
+    .await
 }
 
 /// A marker with the use before and after it.
@@ -995,91 +1074,106 @@ pub struct MarkerView {
 /// after, as far as they have passed.
 #[tauri::command]
 pub async fn experiments(app: AppHandle) -> Res<Vec<MarkerView>> {
-    let state = app.state::<AppState>();
-    let (markers, hide_all) = {
-        let s = state.settings.read().unwrap();
-        (s.markers.clone(), s.hide_project_names)
-    };
-    let projects = state.db().projects().map_err(err)?;
-    let now = now_ms();
-    markers
-        .into_iter()
-        .map(|m| {
-            // the archive is taken for one marker at a time, so other pages are not held up by a long list
-            let store = state.db();
-            let book = state.book.read().unwrap();
-            // the same folder however a tool spells it
-            let same = |a: &str, b: &str| tracker_core::store::normalize_project_path(a) == tracker_core::store::normalize_project_path(b);
-            let project = m.project_id.and_then(|id| projects.iter().find(|p| p.id == id && m.project_path.as_ref().is_none_or(|path| same(path, &p.path))));
-            let gone = m.project_id.is_some() && project.is_none();
-            let hidden = project.is_some_and(|p| hide_all || p.hidden);
-            // a project that is gone is narrowed to an id no request has
-            let projects_wanted = if gone { vec![i64::MIN] } else { m.project_id.into_iter().collect() };
-            let filter = Filter { tools: m.tool.as_deref().and_then(Tool::parse).into_iter().collect(), projects: projects_wanted, ..Default::default() };
-            let use_ = insights::experiment(&store, &book, m.at_ms, m.days, now, &filter, &chrono::Local).map_err(err)?;
-            Ok(MarkerView {
-                id: m.id,
-                at_ms: m.at_ms,
-                label: m.label,
-                project_id: m.project_id,
-                project: project.filter(|_| !hidden).map(|p| p.name.clone()).unwrap_or_default(),
-                project_hidden: hidden,
-                project_gone: gone,
-                tool: m.tool,
-                days: m.days,
-                use_,
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let (markers, hide_all) = {
+            let s = state.settings.read().unwrap();
+            (s.markers.clone(), s.hide_project_names)
+        };
+        let projects = state.db().projects().map_err(err)?;
+        let now = now_ms();
+        markers
+            .into_iter()
+            .map(|m| {
+                // the archive is taken for one marker at a time, so other pages are not held up by a long list
+                let store = state.db();
+                let book = state.book.read().unwrap();
+                // the same folder however a tool spells it
+                let same = |a: &str, b: &str| tracker_core::store::normalize_project_path(a) == tracker_core::store::normalize_project_path(b);
+                let project = m.project_id.and_then(|id| projects.iter().find(|p| p.id == id && m.project_path.as_ref().is_none_or(|path| same(path, &p.path))));
+                let gone = m.project_id.is_some() && project.is_none();
+                let hidden = project.is_some_and(|p| hide_all || p.hidden);
+                // a project that is gone is narrowed to an id no request has
+                let projects_wanted = if gone { vec![i64::MIN] } else { m.project_id.into_iter().collect() };
+                let filter = Filter { tools: m.tool.as_deref().and_then(Tool::parse).into_iter().collect(), projects: projects_wanted, ..Default::default() };
+                let use_ = insights::experiment(&store, &book, m.at_ms, m.days, now, &filter, &chrono::Local).map_err(err)?;
+                Ok(MarkerView {
+                    id: m.id,
+                    at_ms: m.at_ms,
+                    label: m.label,
+                    project_id: m.project_id,
+                    project: project.filter(|_| !hidden).map(|p| p.name.clone()).unwrap_or_default(),
+                    project_hidden: hidden,
+                    project_gone: gone,
+                    tool: m.tool,
+                    days: m.days,
+                    use_,
+                })
             })
-        })
-        .collect()
+            .collect()
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn compare_models(app: AppHandle, period: Period, filter: Option<Filter>) -> Res<insights::ModelCompare> {
-    let state = app.state::<AppState>();
-    let store = state.db();
-    let book = state.book.read().unwrap();
-    insights::compare_models(&store, &book, range_for(&store, period)?, &filter.unwrap_or_default()).map_err(err)
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let store = state.db();
+        let book = state.book.read().unwrap();
+        insights::compare_models(&store, &book, range_for(&store, period)?, &filter.unwrap_or_default()).map_err(err)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn context_stats(app: AppHandle, period: Period, filter: Option<Filter>) -> Res<insights::ContextStats> {
-    let state = app.state::<AppState>();
-    let store = state.db();
-    let book = state.book.read().unwrap();
-    insights::context_stats(&store, &book, range_for(&store, period)?, &filter.unwrap_or_default(), &chrono::Local).map_err(err)
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let store = state.db();
+        let book = state.book.read().unwrap();
+        insights::context_stats(&store, &book, range_for(&store, period)?, &filter.unwrap_or_default(), &chrono::Local).map_err(err)
+    })
+    .await
 }
 
 /// Without a period, the last 30 days. A period is cut to the days that have begun since the
 /// archive's first request, so a plan is not counted for days nothing could have been logged.
 #[tauri::command]
 pub async fn plan_value(app: AppHandle, period: Option<Period>) -> Res<insights::PlanValue> {
-    let state = app.state::<AppState>();
-    let store = state.db();
-    let book = state.book.read().unwrap();
-    let mut range = range_for(&store, period.unwrap_or(Period::Month1))?;
-    if period.is_some() {
-        let tz = chrono::Local;
-        let day_of = |ms: i64| analytics::start_of_day(&tz, analytics::local_date(&tz, ms));
-        let tomorrow = analytics::start_of_day(&tz, analytics::local_date(&tz, now_ms()) + chrono::Days::new(1));
-        if let Some(first) = store.first_event_ms().map_err(err)? {
-            range.from_ms = range.from_ms.max(day_of(first));
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let store = state.db();
+        let book = state.book.read().unwrap();
+        let mut range = range_for(&store, period.unwrap_or(Period::Month1))?;
+        if period.is_some() {
+            let tz = chrono::Local;
+            let day_of = |ms: i64| analytics::start_of_day(&tz, analytics::local_date(&tz, ms));
+            let tomorrow = analytics::start_of_day(&tz, analytics::local_date(&tz, now_ms()) + chrono::Days::new(1));
+            if let Some(first) = store.first_event_ms().map_err(err)? {
+                range.from_ms = range.from_ms.max(day_of(first));
+            }
+            range.to_ms = range.to_ms.min(tomorrow).max(range.from_ms);
         }
-        range.to_ms = range.to_ms.min(tomorrow).max(range.from_ms);
-    }
-    insights::plan_value(&store, &book, range, &chrono::Local).map_err(err)
+        insights::plan_value(&store, &book, range, &chrono::Local).map_err(err)
+    })
+    .await
 }
 
 /// Writes a summary card the page drew. Only PNG data to a `.png` path, so the page cannot
 /// write anything else.
 #[tauri::command]
-pub async fn save_image(window: WebviewWindow, state: State<'_, AppState>, path: PathBuf, bytes: Vec<u8>) -> Res<()> {
+pub async fn save_image(window: WebviewWindow, app: AppHandle, path: PathBuf, bytes: Vec<u8>) -> Res<()> {
     main_only(&window)?;
     if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err("not_png".into());
     }
-    export::write_atomically(&path, |f| std::io::Write::write_all(f, &bytes).map_err(err))?;
-    *state.last_image.lock().unwrap() = Some(path);
-    Ok(())
+    blocking(move || {
+        export::write_atomically(&path, |f| std::io::Write::write_all(f, &bytes).map_err(err))?;
+        *app.state::<AppState>().last_image.lock().unwrap() = Some(path);
+        Ok(())
+    })
+    .await
 }
 
 #[derive(serde::Deserialize)]
@@ -1091,18 +1185,24 @@ pub struct NamedImage {
 /// Writes several cards into `dir`. A name is a plain `.png` file name, and a file already there is
 /// kept: the new one gets a free name next to it. Returns the paths written.
 #[tauri::command]
-pub async fn save_images(window: WebviewWindow, state: State<'_, AppState>, dir: PathBuf, images: Vec<NamedImage>) -> Res<Vec<PathBuf>> {
+pub async fn save_images(window: WebviewWindow, app: AppHandle, dir: PathBuf, images: Vec<NamedImage>) -> Res<Vec<PathBuf>> {
     main_only(&window)?;
     let plain = |n: &str| std::path::Path::new(n).file_name().is_some_and(|f| f == n) && !n.starts_with('.') && n.to_ascii_lowercase().ends_with(".png");
-    if !dir.is_dir() || images.iter().any(|i| !plain(&i.name) || !i.bytes.starts_with(b"\x89PNG\r\n\x1a\n")) {
+    if images.iter().any(|i| !plain(&i.name) || !i.bytes.starts_with(b"\x89PNG\r\n\x1a\n")) {
         return Err("not_png".into());
     }
-    let mut written = Vec::new();
-    for i in images {
-        written.push(write_new(&dir, &i.name, &i.bytes)?);
-    }
-    *state.last_image.lock().unwrap() = written.first().cloned();
-    Ok(written)
+    blocking(move || {
+        if !dir.is_dir() {
+            return Err("not_png".into());
+        }
+        let mut written = Vec::new();
+        for i in images {
+            written.push(write_new(&dir, &i.name, &i.bytes)?);
+        }
+        *app.state::<AppState>().last_image.lock().unwrap() = written.first().cloned();
+        Ok(written)
+    })
+    .await
 }
 
 /// Writes `bytes` to `name` in `dir`, or to `name (2)`, `name (3)`… when that is taken. The name is
@@ -1157,14 +1257,17 @@ pub async fn copy_image(window: WebviewWindow, bytes: Vec<u8>) -> Res<()> {
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err("not_png".into());
     }
-    static CLIPBOARD: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
-    let image = tauri::image::Image::from_bytes(&bytes).map_err(err)?;
-    let mut slot = CLIPBOARD.lock().unwrap();
-    if slot.is_none() {
-        *slot = Some(arboard::Clipboard::new().map_err(err)?);
-    }
-    let data = arboard::ImageData { width: image.width() as usize, height: image.height() as usize, bytes: image.rgba().into() };
-    slot.as_mut().expect("set above").set_image(data).map_err(err)
+    blocking(move || {
+        static CLIPBOARD: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
+        let image = tauri::image::Image::from_bytes(&bytes).map_err(err)?;
+        let mut slot = CLIPBOARD.lock().unwrap();
+        if slot.is_none() {
+            *slot = Some(arboard::Clipboard::new().map_err(err)?);
+        }
+        let data = arboard::ImageData { width: image.width() as usize, height: image.height() as usize, bytes: image.rgba().into() };
+        slot.as_mut().expect("set above").set_image(data).map_err(err)
+    })
+    .await
 }
 
 #[derive(Serialize)]
@@ -1178,14 +1281,17 @@ pub struct Earlier {
 /// `current` that has passed, so a period still running compares with the same stretch before it.
 #[tauri::command]
 pub async fn earlier_totals(app: AppHandle, current: Period, previous: Period) -> Res<Earlier> {
-    let state = app.state::<AppState>();
-    let store = state.db();
-    let book = state.book.read().unwrap();
-    let tz = chrono::Local;
-    let (cur, prev) = (range_for(&store, current)?, range_for(&store, previous)?);
-    let range = cur.cut_like(prev, &tz, now_ms());
-    let covered = store.first_event_ms().map_err(err)?.is_some_and(|f| analytics::start_of_day(&tz, analytics::local_date(&tz, f)) <= prev.from_ms);
-    Ok(Earlier { totals: analytics::totals_in(&store, &book, range, &Filter::default()).map_err(err)?, covered })
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let store = state.db();
+        let book = state.book.read().unwrap();
+        let tz = chrono::Local;
+        let (cur, prev) = (range_for(&store, current)?, range_for(&store, previous)?);
+        let range = cur.cut_like(prev, &tz, now_ms());
+        let covered = store.first_event_ms().map_err(err)?.is_some_and(|f| analytics::start_of_day(&tz, analytics::local_date(&tz, f)) <= prev.from_ms);
+        Ok(Earlier { totals: analytics::totals_in(&store, &book, range, &Filter::default()).map_err(err)?, covered })
+    })
+    .await
 }
 
 /// Opens only the card this app saved last, never an arbitrary path.
@@ -1233,62 +1339,77 @@ pub fn open_last_report(window: WebviewWindow, state: State<AppState>) -> Res<()
 
 #[tauri::command]
 pub async fn get_branches(app: AppHandle, period: Period, filter: Option<Filter>) -> Res<insights::Branches> {
-    let state = app.state::<AppState>();
-    let hide_all = state.settings.read().unwrap().hide_project_names;
-    let store = state.db();
-    let book = state.book.read().unwrap();
-    let mut r = insights::branches(&store, &book, range_for(&store, period)?, &filter.unwrap_or_default()).map_err(err)?;
-    for b in &mut r.rows {
-        if hide_all || b.hidden {
-            b.project.clear();
-            b.hidden = true;
-            // a branch name can say as much as the project's (a client, a feature)
-            b.branch_hidden = b.branch.take().is_some();
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let hide_all = state.settings.read().unwrap().hide_project_names;
+        let store = state.db();
+        let book = state.book.read().unwrap();
+        let mut r = insights::branches(&store, &book, range_for(&store, period)?, &filter.unwrap_or_default()).map_err(err)?;
+        for b in &mut r.rows {
+            if hide_all || b.hidden {
+                b.project.clear();
+                b.hidden = true;
+                // a branch name can say as much as the project's (a client, a feature)
+                b.branch_hidden = b.branch.take().is_some();
+            }
         }
-    }
-    Ok(r)
+        Ok(r)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn get_agents_tools(app: AppHandle, period: Period, filter: Option<Filter>) -> Res<insights::AgentsTools> {
-    let state = app.state::<AppState>();
-    let store = state.db();
-    let book = state.book.read().unwrap();
-    insights::agents_tools(&store, &book, range_for(&store, period)?, &filter.unwrap_or_default()).map_err(err)
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let store = state.db();
+        let book = state.book.read().unwrap();
+        insights::agents_tools(&store, &book, range_for(&store, period)?, &filter.unwrap_or_default()).map_err(err)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn get_subagent_cache(app: AppHandle, period: Period, filter: Option<Filter>) -> Res<insights::SubagentCache> {
-    let state = app.state::<AppState>();
-    let store = state.db();
-    let book = state.book.read().unwrap();
-    insights::subagent_cache(&store, &book, range_for(&store, period)?, &filter.unwrap_or_default(), &chrono::Local).map_err(err)
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let store = state.db();
+        let book = state.book.read().unwrap();
+        insights::subagent_cache(&store, &book, range_for(&store, period)?, &filter.unwrap_or_default(), &chrono::Local).map_err(err)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn get_cache_misses(app: AppHandle, period: Period, filter: Option<Filter>) -> Res<insights::CacheMisses> {
-    let state = app.state::<AppState>();
-    let hide_all = state.settings.read().unwrap().hide_project_names;
-    let store = state.db();
-    let book = state.book.read().unwrap();
-    let mut r = insights::cache_misses(&store, &book, range_for(&store, period)?, &filter.unwrap_or_default(), &chrono::Local).map_err(err)?;
-    for p in &mut r.projects {
-        // a branch name can tell the project too
-        if hide_all || p.hidden {
-            p.project.clear();
-            p.hidden = true;
-            p.events.iter_mut().for_each(|e| e.branch = None);
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let hide_all = state.settings.read().unwrap().hide_project_names;
+        let store = state.db();
+        let book = state.book.read().unwrap();
+        let mut r = insights::cache_misses(&store, &book, range_for(&store, period)?, &filter.unwrap_or_default(), &chrono::Local).map_err(err)?;
+        for p in &mut r.projects {
+            // a branch name can tell the project too
+            if hide_all || p.hidden {
+                p.project.clear();
+                p.hidden = true;
+                p.events.iter_mut().for_each(|e| e.branch = None);
+            }
         }
-    }
-    Ok(r)
+        Ok(r)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn get_tips(app: AppHandle, period: Period, filter: Option<Filter>) -> Res<tracker_core::tips::Tips> {
-    let state = app.state::<AppState>();
-    let store = state.db();
-    let book = state.book.read().unwrap();
-    tracker_core::tips::tips(&store, &book, range_for(&store, period)?, &filter.unwrap_or_default()).map_err(err)
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let store = state.db();
+        let book = state.book.read().unwrap();
+        tracker_core::tips::tips(&store, &book, range_for(&store, period)?, &filter.unwrap_or_default()).map_err(err)
+    })
+    .await
 }
 
 #[derive(Serialize)]
@@ -1316,69 +1437,75 @@ fn detected_plan(store: &tracker_core::store::Store, provider: Provider, plans: 
 /// A Claude weekly window of the last two weeks that started again days early while one Claude account is known.
 #[tauri::command]
 pub async fn early_restart(app: AppHandle) -> Res<Option<tracker_core::history::EarlyRestart>> {
-    const DAYS: i64 = 14;
-    let state = app.state::<AppState>();
-    let store = state.db();
-    let now = now_ms();
-    let history = tracker_core::history::limit_history(&store, now, DAYS).map_err(err)?;
-    Ok(tracker_core::history::early_restart(&history, Provider::Anthropic, now - DAYS * 86_400_000))
+    blocking(move || {
+        const DAYS: i64 = 14;
+        let state = app.state::<AppState>();
+        let store = state.db();
+        let now = now_ms();
+        let history = tracker_core::history::limit_history(&store, now, DAYS).map_err(err)?;
+        Ok(tracker_core::history::early_restart(&history, Provider::Anthropic, now - DAYS * 86_400_000))
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn get_limit_history(app: AppHandle, days: Option<i64>) -> Res<LimitHistoryView> {
-    let state = app.state::<AppState>();
-    let settings = state.settings.read().unwrap().clone();
-    let providers = enabled_providers(&settings);
-    let store = state.db();
-    let book = state.book.read().unwrap();
-    let now = now_ms();
-    // "All history" (3650 days or more) reaches back to the first reading, however old
-    let days = match days.unwrap_or(56) {
-        d if d >= 3650 => 36_500,
-        d => d.clamp(1, 3660),
-    };
-    let accounts = tracker_core::accounts::accounts(&store).map_err(err)?;
-    let several = accounts.iter().map(|a| a.provider).collect();
-    let mut history = tracker_core::history::limit_history_with(&store, now, days, &several).map_err(err)?;
-    history.series.retain(|s| providers.contains(&s.provider));
-    // the advice reads its own period, which is the shown one unless another range was picked
-    let advice_history = if days == tracker_core::history::ADVICE_DAYS {
-        None
-    } else {
-        Some(tracker_core::history::limit_history_with(&store, now, tracker_core::history::ADVICE_DAYS, &several).map_err(err)?)
-    };
-    tracker_core::history::add_local_usage(&mut history, &store, &book).map_err(err)?;
-    let advice_history = advice_history.as_ref().unwrap_or(&history);
-    let plans = tracker_core::plans::PlansFile::bundled();
-    // a provider whose plans have no limit windows never reports readings to advise on
-    let mut ordered: Vec<Provider> =
-        providers.into_iter().filter(|p| plans.plans(*p).iter().any(|d| !d.windows.is_empty())).collect();
-    ordered.sort();
-    let mut advice = Vec::new();
-    for p in ordered {
-        let chosen = settings.plans.get(p.as_str()).filter(|id| !id.is_empty()).map(String::as_str);
-        let several: Vec<(&str, Option<&str>, bool)> =
-            accounts.iter().filter(|a| a.provider == p).filter_map(|a| Some((a.id.as_deref()?, a.read_plan.as_deref(), a.active))).collect();
-        if several.is_empty() {
-            let detected = if chosen.is_none() { detected_plan(&store, p, &plans) } else { None };
-            let mut a = tracker_core::history::plan_advice(advice_history, p, chosen.or(detected.as_deref()), &plans, now);
-            a.detected = detected.is_some();
-            advice.push(a);
-            continue;
-        }
-        for (id, read, active) in several {
-            let own = settings.account_plans.get(id).map(String::as_str).filter(|own| plans.find(p, own).is_some());
-            let plan = plans.account_plan(p, own, read, chosen);
-            let mut a = tracker_core::history::account_advice(advice_history, p, id, plan.as_deref(), &plans, now);
-            // another account not read in the advice period is not in use
-            if a.observed_days == 0 && !active {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let settings = state.settings.read().unwrap().clone();
+        let providers = enabled_providers(&settings);
+        let store = state.db();
+        let book = state.book.read().unwrap();
+        let now = now_ms();
+        // "All history" (3650 days or more) reaches back to the first reading, however old
+        let days = match days.unwrap_or(56) {
+            d if d >= 3650 => 36_500,
+            d => d.clamp(1, 3660),
+        };
+        let accounts = tracker_core::accounts::accounts(&store).map_err(err)?;
+        let several = accounts.iter().map(|a| a.provider).collect();
+        let mut history = tracker_core::history::limit_history_with(&store, now, days, &several).map_err(err)?;
+        history.series.retain(|s| providers.contains(&s.provider));
+        // the advice reads its own period, which is the shown one unless another range was picked
+        let advice_history = if days == tracker_core::history::ADVICE_DAYS {
+            None
+        } else {
+            Some(tracker_core::history::limit_history_with(&store, now, tracker_core::history::ADVICE_DAYS, &several).map_err(err)?)
+        };
+        tracker_core::history::add_local_usage(&mut history, &store, &book).map_err(err)?;
+        let advice_history = advice_history.as_ref().unwrap_or(&history);
+        let plans = tracker_core::plans::PlansFile::bundled();
+        // a provider whose plans have no limit windows never reports readings to advise on
+        let mut ordered: Vec<Provider> =
+            providers.into_iter().filter(|p| plans.plans(*p).iter().any(|d| !d.windows.is_empty())).collect();
+        ordered.sort();
+        let mut advice = Vec::new();
+        for p in ordered {
+            let chosen = settings.plans.get(p.as_str()).filter(|id| !id.is_empty()).map(String::as_str);
+            let several: Vec<(&str, Option<&str>, bool)> =
+                accounts.iter().filter(|a| a.provider == p).filter_map(|a| Some((a.id.as_deref()?, a.read_plan.as_deref(), a.active))).collect();
+            if several.is_empty() {
+                let detected = if chosen.is_none() { detected_plan(&store, p, &plans) } else { None };
+                let mut a = tracker_core::history::plan_advice(advice_history, p, chosen.or(detected.as_deref()), &plans, now);
+                a.detected = detected.is_some();
+                advice.push(a);
                 continue;
             }
-            a.detected = own.is_none() && plan.is_some() && plan.as_deref() != chosen;
-            advice.push(a);
+            for (id, read, active) in several {
+                let own = settings.account_plans.get(id).map(String::as_str).filter(|own| plans.find(p, own).is_some());
+                let plan = plans.account_plan(p, own, read, chosen);
+                let mut a = tracker_core::history::account_advice(advice_history, p, id, plan.as_deref(), &plans, now);
+                // another account not read in the advice period is not in use
+                if a.observed_days == 0 && !active {
+                    continue;
+                }
+                a.detected = own.is_none() && plan.is_some() && plan.as_deref() != chosen;
+                advice.push(a);
+            }
         }
-    }
-    Ok(LimitHistoryView { history, advice })
+        Ok(LimitHistoryView { history, advice })
+    })
+    .await
 }
 
 #[derive(Serialize)]
@@ -1402,24 +1529,27 @@ pub fn hotkey_status(state: State<AppState>) -> HotkeyStatus {
 #[tauri::command]
 pub async fn set_hotkey(window: WebviewWindow, app: AppHandle, hotkey: String) -> Res<HotkeyStatus> {
     main_only(&window)?;
-    let hotkey: String = hotkey.trim().chars().take(64).collect();
-    let state = app.state::<AppState>();
-    let old = state.settings.read().unwrap().widget.hotkey.clone();
-    if let Err(e) = crate::hotkey::apply(&app, &hotkey, true) {
-        let _ = crate::hotkey::apply(&app, &old, true);
-        return Err(e);
-    }
-    // the system has the new shortcut: a setting that could not be saved takes it back
-    let s = match state.update_settings(|s| s.widget.hotkey = hotkey) {
-        Ok(s) => s,
-        Err(e) => {
+    blocking(move || {
+        let hotkey: String = hotkey.trim().chars().take(64).collect();
+        let state = app.state::<AppState>();
+        let old = state.settings.read().unwrap().widget.hotkey.clone();
+        if let Err(e) = crate::hotkey::apply(&app, &hotkey, true) {
             let _ = crate::hotkey::apply(&app, &old, true);
             return Err(e);
         }
-    };
-    let _ = app.emit("settings-changed", &s);
-    crate::tray::refresh_soon();
-    Ok(hotkey_status(state))
+        // the system has the new shortcut: a setting that could not be saved takes it back
+        let s = match state.update_settings(|s| s.widget.hotkey = hotkey) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = crate::hotkey::apply(&app, &old, true);
+                return Err(e);
+            }
+        };
+        let _ = app.emit("settings-changed", &s);
+        crate::tray::refresh_soon();
+        Ok(hotkey_status(state))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1450,18 +1580,21 @@ pub async fn install_update(window: WebviewWindow, app: AppHandle) -> Res<()> {
 #[tauri::command]
 pub async fn get_day_detail(app: AppHandle, date: String, filter: Option<Filter>) -> Res<insights::DayDetail> {
     let date = chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").map_err(err)?;
-    let state = app.state::<AppState>();
-    let hide_all = state.settings.read().unwrap().hide_project_names;
-    let store = state.db();
-    let book = state.book.read().unwrap();
-    let mut d = insights::day_detail(&store, &book, date, &filter.unwrap_or_default(), &chrono::Local).map_err(err)?;
-    for g in &mut d.by_project {
-        if hide_all || g.hidden {
-            g.label.clear();
-            g.hidden = true;
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let hide_all = state.settings.read().unwrap().hide_project_names;
+        let store = state.db();
+        let book = state.book.read().unwrap();
+        let mut d = insights::day_detail(&store, &book, date, &filter.unwrap_or_default(), &chrono::Local).map_err(err)?;
+        for g in &mut d.by_project {
+            if hide_all || g.hidden {
+                g.label.clear();
+                g.hidden = true;
+            }
         }
-    }
-    Ok(d)
+        Ok(d)
+    })
+    .await
 }
 
 #[cfg(test)]
