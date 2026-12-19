@@ -63,7 +63,7 @@ pub struct Env {
     pub claude_config_dir: Option<String>,
     pub codex_home: Option<String>,
     pub antigravity_data_dir: Option<String>,
-    /// T3 Code's home folder (`T3CODE_HOME`), `~/.t3` when unset.
+    /// K2 Code / T3 Code home folder (`T3CODE_HOME`), `~/.k2` and `~/.t3` when unset.
     pub t3code_home: Option<String>,
     pub xdg_data_home: Option<String>,
     pub opencode_db: Option<String>,
@@ -116,7 +116,7 @@ pub struct DiscoveredFile {
 }
 
 /// Claude Code config roots: `CLAUDE_CONFIG_DIR` (comma/semicolon separated) or `~/.claude`,
-/// plus the legacy `~/.config/claude`, plus user extras.
+/// plus the legacy `~/.config/claude`, plus user extras and K2/T3 Code managed Claude homes.
 pub fn claude_config_roots(env: &Env, extra: &ExtraPaths) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = Vec::new();
     if let Some(list) = &env.claude_config_dir {
@@ -131,6 +131,7 @@ pub fn claude_config_roots(env: &Env, extra: &ExtraPaths) -> Vec<PathBuf> {
         v.push(h.join(".config").join("claude"));
     }
     v.extend(extra.claude_config_dirs.iter().cloned());
+    v.extend(t3_provider_dirs(env, "claudeAgent", "home").into_iter().filter(|p| p.is_dir()));
     unique(v)
 }
 
@@ -154,7 +155,25 @@ pub fn codex_homes(env: &Env, extra: &ExtraPaths) -> Vec<PathBuf> {
         v.push(h.join(".codex"));
     }
     v.extend(extra.codex_homes.iter().cloned());
-    unique(v)
+    let mut v = unique(v);
+    // K2/T3 Code's Codex shadow homes normally link `sessions` and `archived_sessions` into the
+    // shared Codex home; include one only when it holds a session folder not already covered.
+    let mut covered: HashSet<PathBuf> = v
+        .iter()
+        .flat_map(|h| ["sessions", "archived_sessions"].into_iter().filter_map(|sub| std::fs::canonicalize(h.join(sub)).ok()))
+        .collect();
+    for dir in t3_provider_dirs(env, "codex", "shadow") {
+        let targets: Vec<PathBuf> = ["sessions", "archived_sessions"]
+            .into_iter()
+            .filter_map(|sub| std::fs::canonicalize(dir.join(sub)).ok())
+            .filter(|p| p.is_dir())
+            .collect();
+        if targets.iter().any(|t| !covered.contains(t)) {
+            covered.extend(targets);
+            v.push(dir);
+        }
+    }
+    v
 }
 
 /// `%APPDATA%\Claude` and the MSIX-virtualised `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude`.
@@ -198,7 +217,7 @@ fn chatgpt_desktop_dirs(env: &Env) -> Vec<PathBuf> {
 }
 
 /// Data folders of the Antigravity 2.0 app, IDE and CLI under `~/.gemini`, of agy run over ACP by
-/// another app (`antigravity-acp`), of each Antigravity instance T3 Code runs, plus
+/// another app (`antigravity-acp`), of each Antigravity instance K2/T3 Code runs, plus
 /// `ANTIGRAVITY_APP_DATA_DIR`. Other `antigravity*` folders are left alone: Antigravity keeps
 /// backups there (`antigravity-backup`).
 pub fn antigravity_dirs(env: &Env) -> Vec<PathBuf> {
@@ -214,22 +233,35 @@ pub fn antigravity_dirs(env: &Env) -> Vec<PathBuf> {
             }
         }
     }
-    v.extend(t3_antigravity_dirs(env));
-    v
+    v.extend(t3_provider_dirs(env, "antigravity", "antigravity-acp"));
+    unique(v)
 }
 
-/// T3 Code runs agy with a home of its own for each Antigravity instance:
-/// `<T3 Code home>/userdata/providers/antigravity/<instance>/antigravity-acp`.
-fn t3_antigravity_dirs(env: &Env) -> Vec<PathBuf> {
-    let base = match (&env.t3code_home, &env.home) {
-        (Some(h), _) => PathBuf::from(h),
-        (None, Some(h)) => h.join(".t3"),
-        (None, None) => return Vec::new(),
-    };
-    let Ok(rd) = std::fs::read_dir(base.join("userdata").join("providers").join("antigravity")) else { return Vec::new() };
-    let mut v: Vec<PathBuf> = rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path().join("antigravity-acp")).collect();
+/// K2 Code and T3 Code homes: `T3CODE_HOME` when set, else `~/.k2` and `~/.t3`.
+fn t3code_homes(env: &Env) -> Vec<PathBuf> {
+    if let Some(h) = &env.t3code_home {
+        vec![PathBuf::from(h)]
+    } else if let Some(h) = &env.home {
+        vec![h.join(".k2"), h.join(".t3")]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Provider instance folders K2/T3 Code manages:
+/// `<home>/{userdata,dev}/providers/<driver>/<instance>/<leaf>`.
+fn t3_provider_dirs(env: &Env, driver: &str, leaf: &str) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    for base in t3code_homes(env) {
+        for state in ["userdata", "dev"] {
+            let Ok(rd) = std::fs::read_dir(base.join(state).join("providers").join(driver)) else { continue };
+            for e in rd.flatten().filter(|e| e.path().is_dir()) {
+                v.push(e.path().join(leaf));
+            }
+        }
+    }
     v.sort();
-    v
+    unique(v)
 }
 
 /// OpenCode's data folder: `$XDG_DATA_HOME/opencode`, else `~/.local/share/opencode` on every
@@ -580,5 +612,53 @@ mod tests {
                 ".codex/sessions/2026/09/01/rollout-2026-09-01T10-00-00-x.jsonl",
             ]
         );
+    }
+
+    #[test]
+    fn k2_and_t3_managed_claude_and_separate_codex_homes_are_discovered() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_owned();
+        let write = |p: PathBuf| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "{}\n").unwrap();
+        };
+        // managed Claude homes in both ~/.k2 (userdata & dev) and ~/.t3
+        let k2_claude = home.join(".k2/userdata/providers/claudeAgent/claudeAgent_1/home");
+        let k2_dev_claude = home.join(".k2/dev/providers/claudeAgent/claudeAgent_2/home");
+        let t3_claude = home.join(".t3/userdata/providers/claudeAgent/claudeAgent_3/home");
+        write(k2_claude.join("projects/-p/s1.jsonl"));
+        write(k2_dev_claude.join("projects/-p/s2.jsonl"));
+        write(t3_claude.join("projects/-p/s3.jsonl"));
+        // a Codex shadow home with its own sessions directory is discovered
+        let k2_codex = home.join(".k2/userdata/providers/codex/codex_1/shadow");
+        write(k2_codex.join("sessions/2026/12/20/rollout-2026-12-20T00-00-00-a.jsonl"));
+        #[cfg(unix)]
+        {
+            // a Codex shadow home linked to ~/.codex/sessions is already covered by ~/.codex
+            std::fs::create_dir_all(home.join(".codex/sessions")).unwrap();
+            let linked = home.join(".k2/userdata/providers/codex/codex_linked/shadow");
+            std::fs::create_dir_all(&linked).unwrap();
+            std::os::unix::fs::symlink(home.join(".codex/sessions"), linked.join("sessions")).unwrap();
+        }
+
+        let env = Env { home: Some(home.clone()), ..Default::default() };
+        let claude = claude_config_roots(&env, &ExtraPaths::default());
+        assert!(claude.contains(&k2_claude) && claude.contains(&k2_dev_claude) && claude.contains(&t3_claude), "{claude:?}");
+        let codex = codex_homes(&env, &ExtraPaths::default());
+        assert!(codex.contains(&k2_codex), "{codex:?}");
+        assert!(!codex.iter().any(|p| p.to_string_lossy().contains("codex_linked")), "linked shadow is already covered: {codex:?}");
+
+        let enabled: HashSet<SourceId> = [SourceId::ClaudeCode, SourceId::Codex].into_iter().collect();
+        let files = enumerate_files(&env, &ExtraPaths::default(), &enabled);
+        assert_eq!(files.len(), 4);
+
+        // T3CODE_HOME replaces both ~/.k2 and ~/.t3
+        let custom = dir.path().join("custom-k2");
+        let moved_claude = custom.join("userdata/providers/claudeAgent/claudeAgent_9/home");
+        write(moved_claude.join("projects/-p/s9.jsonl"));
+        let moved_env = Env { t3code_home: Some(custom.to_string_lossy().into_owned()), ..env };
+        let moved_roots = claude_config_roots(&moved_env, &ExtraPaths::default());
+        assert!(moved_roots.contains(&moved_claude));
+        assert!(!moved_roots.contains(&k2_claude) && !moved_roots.contains(&t3_claude));
     }
 }

@@ -1,8 +1,8 @@
 //! Google Antigravity conversation databases (`~/.gemini/<surface>/conversations/<id>.db`).
 //! The Antigravity 2.0 app, the IDE and the `agy` CLI run the same agent engine and each keeps
 //! its own data folder: `antigravity`, `antigravity-ide`, `antigravity-cli`, and `antigravity-acp`
-//! when another app runs agy over ACP. T3 Code gives each of its Antigravity instances a home of
-//! its own (`GEMINI_HOME`) under `~/.t3`.
+//! when another app runs agy over ACP. K2 Code and T3 Code give each of their Antigravity
+//! instances a home of its own (`GEMINI_HOME`) under `~/.k2` or `~/.t3`.
 //!
 //! Format notes (SQLite in WAL mode, protobuf blobs):
 //! * `gen_metadata(idx, data)`: one row per model generation. `data.1` holds `4` = usage summed
@@ -158,8 +158,9 @@ fn request_ids(usage: &[u8]) -> impl Iterator<Item = (u64, String)> + '_ {
     [11, 12, 7].into_iter().filter_map(|f| text(usage, f).map(|id| (f, id)))
 }
 
-/// `Gemini 4 Neon (XHigh)` → `gemini-4-neon-xhigh`, `Claude 4.6 Opus (Thinking)` →
-/// `claude-opus-4-6-thinking`; `None` for a label that names no model, like `Auto`.
+/// `Gemini 4 Neon (XHigh)` → `gemini-4-neon-xhigh`, `Gemini Neon (XHigh)` → `gemini-4-neon-xhigh`,
+/// `Claude 4.6 Opus (Thinking)` → `claude-opus-4-6-thinking`; `None` for a label that names no
+/// model, like `Auto`.
 fn label_model(label: &str) -> Option<String> {
     let mut s = label.trim().to_lowercase();
     if s.ends_with(')')
@@ -169,6 +170,13 @@ fn label_model(label: &str) -> Option<String> {
         s = format!("{}-{}", s[..open].trim_end(), &s[open + 1..s.len() - 1]);
     }
     let mut s = s.split_whitespace().collect::<Vec<_>>().join("-");
+    if let Some(rest) = s.strip_prefix("gemini-")
+        && ["neon", "carbon", "argon", "hydrogen", "helium"]
+            .into_iter()
+            .any(|e| rest == e || rest.strip_prefix(e).is_some_and(|t| t.starts_with('-')))
+    {
+        s = format!("gemini-4-{rest}");
+    }
     if let Some(rest) = s.strip_prefix("claude-") {
         let (version, family) = rest.split_once('-').unwrap_or((rest, ""));
         let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
@@ -349,10 +357,10 @@ impl Drop for Snapshot {
 /// The surface a data folder belongs to, used as the event's client.
 pub fn client_for(data_dir: &Path) -> String {
     let up = |n: usize| data_dir.ancestors().nth(n).and_then(Path::file_name).map(|n| n.to_string_lossy().to_ascii_lowercase());
-    // `<T3 Code home>/userdata/providers/antigravity/<instance>/antigravity-acp`, named like the
-    // entrypoint T3 Code gives Claude Code
+    // `<K2/T3 Code home>/{userdata,dev}/providers/antigravity/<instance>/antigravity-acp`, named
+    // like the entrypoint given to Claude Code
     if up(0).as_deref() == Some("antigravity-acp") && up(2).as_deref() == Some("antigravity") && up(3).as_deref() == Some("providers") {
-        return "t3-code".into();
+        return if up(5).as_deref() == Some(".k2") { "k2-code" } else { "t3-code" }.into();
     }
     let name = up(0).unwrap_or_default();
     if name.is_empty() { "antigravity".into() } else { name.replace('-', "_") }
@@ -712,6 +720,9 @@ mod tests {
     fn labels_become_model_ids() {
         for (label, id) in [
             ("Gemini 4 Neon (XHigh)", Some("gemini-4-neon-xhigh")),
+            ("Gemini Neon (XHigh)", Some("gemini-4-neon-xhigh")),
+            ("Gemini Neon (High)", Some("gemini-4-neon-high")),
+            ("Gemini Carbon (Medium)", Some("gemini-4-carbon-medium")),
             ("Gemini 3.5 Flash (Extra Low)", Some("gemini-3.5-flash-extra-low")),
             ("Claude 4.6 Opus (Thinking)", Some("claude-opus-4-6-thinking")),
             ("Claude Sonnet 4.6", Some("claude-sonnet-4-6")),
@@ -729,5 +740,8 @@ mod tests {
         assert_eq!(client_for(Path::new("/h/.gemini/antigravity")), "antigravity");
         assert_eq!(client_for(Path::new("/h/.gemini/antigravity-ide")), "antigravity_ide");
         assert_eq!(client_for(Path::new("/h/.gemini/antigravity-cli")), "antigravity_cli");
+        assert_eq!(client_for(Path::new("/h/.k2/userdata/providers/antigravity/abc/antigravity-acp")), "k2-code");
+        assert_eq!(client_for(Path::new("/h/.k2/dev/providers/antigravity/abc/antigravity-acp")), "k2-code");
+        assert_eq!(client_for(Path::new("/h/.t3/userdata/providers/antigravity/abc/antigravity-acp")), "t3-code");
     }
 }

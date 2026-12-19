@@ -175,11 +175,11 @@ Kurulumunuza uygun komutu ve tmux, SketchyBar, Raycast ve PowerShell için hazı
 
 | Kaynak | Okunan konum | Token | Limit | Not |
 |---|---|---|---|---|
-| **Claude Code** (CLI, VS Code, Claude masaüstü "Code") | `$CLAUDE_CONFIG_DIR` ya da `~/.claude/projects/**/*.jsonl` | **Kesin** | Yalnızca limit dolduğunda | Yardımcı arka plan çağrıları bu kayıtlarda yer almaz |
+| **Claude Code** (CLI, VS Code, Claude masaüstü "Code", K2/T3 Code) | `$CLAUDE_CONFIG_DIR` ya da `~/.claude/projects/**/*.jsonl`, ayrıca K2/T3 Code'un `~/.k2` ve `~/.t3` altındaki yönetilen Claude klasörleri (`userdata` ve `dev`) | **Kesin** | Yalnızca limit dolduğunda | Yardımcı arka plan çağrıları bu kayıtlarda yer almaz |
 | **Cowork işleri** (Claude masaüstü) | *Claude klasörü*`/local-agent-mode-sessions/**` | **Kesin** | **Kesin %** (5 sa / 7 gün) | Yalnızca bilgisayarınızda çalışan işler. Bulut işleri limitlerinize dahil edilir ama token sayıları bilgisayarınızda tutulmaz |
 | **Claude masaüstü: plan kullanımı** | *Claude klasörü*`/plan-usage-history.json` | Yok | **Kesin %** | Sohbet token'ları yerelde tutulmaz |
-| **Codex** (CLI ve masaüstü) | `$CODEX_HOME` ya da `~/.codex/{sessions,archived_sessions}` | **Kesin** | **Kesin %** (her istekte) | Sıkıştırılmış konuşmalar (`.jsonl.zst`) da okunur |
-| **Antigravity** (uygulama, IDE, `agy` CLI ve T3 Code) | `~/.gemini/{antigravity,antigravity-ide,antigravity-cli}/conversations/*.db` ya da `$ANTIGRAVITY_APP_DATA_DIR`, ayrıca T3 Code'un `~/.t3/userdata/providers/antigravity/*/antigravity-acp/conversations/*.db` klasörleri (`~/.t3` yerine `$T3CODE_HOME` de olabilir) | **Kesin** | **Yakalanan %** (`agy` ile) | Bir kopya okunur, Antigravity'nin dosyalarına dokunulmaz |
+| **Codex** (CLI, masaüstü ve K2/T3 Code) | `$CODEX_HOME` ya da `~/.codex/{sessions,archived_sessions}`, ayrıca ayrı K2/T3 Code gölge klasörleri | **Kesin** | **Kesin %** (her istekte) | Sıkıştırılmış konuşmalar (`.jsonl.zst`) da okunur |
+| **Antigravity** (uygulama, IDE, `agy` CLI ve K2/T3 Code) | `~/.gemini/{antigravity,antigravity-ide,antigravity-cli}/conversations/*.db` ya da `$ANTIGRAVITY_APP_DATA_DIR`, ayrıca K2/T3 Code'un `~/.k2` ve `~/.t3` altındaki `providers/antigravity/*/antigravity-acp/conversations/*.db` klasörleri (`~/.k2` ve `~/.t3` yerine `$T3CODE_HOME` de olabilir) | **Kesin** | **Yakalanan %** (`agy` ile) | Bir kopya okunur, Antigravity'nin dosyalarına dokunulmaz |
 | **OpenCode** | `$XDG_DATA_HOME/opencode` ya da `~/.local/share/opencode` (Windows'ta da): `opencode.db`, ya da `$OPENCODE_DB` | **Kesin** | Yok | Modeli yapan şirketin API fiyatıyla hesaplanır ve hiçbir planın değerine eklenmez. 1.3.16'dan eski sürümlerle yapılan konuşmalar sayılmaz |
 | ChatGPT masaüstü | Hiçbir şey | Yok | Yok | Yalnızca algılanır |
 

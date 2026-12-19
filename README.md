@@ -175,11 +175,11 @@ ai-usage-tracker --json | jq '.limits[] | select(.window == "five_hour") | .used
 
 | Source | What is read | Tokens | Limits | Notes |
 |---|---|---|---|---|
-| **Claude Code** (CLI, VS Code, Claude desktop "Code") | `$CLAUDE_CONFIG_DIR` or `~/.claude/projects/**/*.jsonl` | **Exact** | Only when a limit is hit | Background helper calls are not in these logs |
+| **Claude Code** (CLI, VS Code, Claude desktop "Code", K2/T3 Code) | `$CLAUDE_CONFIG_DIR` or `~/.claude/projects/**/*.jsonl`, plus K2/T3 Code's `~/.k2` and `~/.t3` managed Claude homes (`userdata` and `dev`) | **Exact** | Only when a limit is hit | Background helper calls are not in these logs |
 | **Cowork tasks** (Claude desktop) | *Claude folder*`/local-agent-mode-sessions/**` | **Exact** | **Exact %** (5 h / 7 d) | Only tasks that ran on your computer. Cloud tasks count toward your limits but leave no local token counts |
 | **Claude desktop: plan usage** | *Claude folder*`/plan-usage-history.json` | None | **Exact %** | Chat tokens are not stored locally |
-| **Codex** (CLI and desktop) | `$CODEX_HOME` or `~/.codex/{sessions,archived_sessions}` | **Exact** | **Exact %** (every request) | Compressed sessions (`.jsonl.zst`) are read too |
-| **Antigravity** (app, IDE, `agy` CLI and T3 Code) | `~/.gemini/{antigravity,antigravity-ide,antigravity-cli}/conversations/*.db` or `$ANTIGRAVITY_APP_DATA_DIR`, and T3 Code's `~/.t3/userdata/providers/antigravity/*/antigravity-acp/conversations/*.db` (`$T3CODE_HOME` in place of `~/.t3`) | **Exact** | **Captured %** (through `agy`) | A copy is read, so Antigravity's files are never touched |
+| **Codex** (CLI, desktop and K2/T3 Code) | `$CODEX_HOME` or `~/.codex/{sessions,archived_sessions}`, plus separate K2/T3 Code shadow homes | **Exact** | **Exact %** (every request) | Compressed sessions (`.jsonl.zst`) are read too |
+| **Antigravity** (app, IDE, `agy` CLI and K2/T3 Code) | `~/.gemini/{antigravity,antigravity-ide,antigravity-cli}/conversations/*.db` or `$ANTIGRAVITY_APP_DATA_DIR`, and K2/T3 Code's `~/.k2` and `~/.t3` `providers/antigravity/*/antigravity-acp/conversations/*.db` (`$T3CODE_HOME` in place of `~/.k2` and `~/.t3`) | **Exact** | **Captured %** (through `agy`) | A copy is read, so Antigravity's files are never touched |
 | **OpenCode** | `$XDG_DATA_HOME/opencode` or `~/.local/share/opencode` (also on Windows): `opencode.db`, or `$OPENCODE_DB` | **Exact** | None | Priced at the model maker's API price and not added to any plan's value. Sessions from versions before 1.3.16 are not counted |
 | ChatGPT desktop | Nothing | None | None | Detection only |
 
