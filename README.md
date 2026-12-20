@@ -29,7 +29,7 @@ The app reads your five-hour and weekly limits through the official interfaces o
 ![Limits page with the limit that fills before it resets, the next reset, a suggestion to continue with another account, and the five-hour and weekly windows of the Claude and Codex accounts in use, each with a forecast](assets/readme/limits-en.webp)
 
 - If you used a tool after its newest reading, the current value is unknown. The app then shows the last reading with its age (such as "3 hours ago 46%"), which the panel and menu bar mark with "~".
-- Percentages can read as **used** or **left** (**Settings → Appearance**). Warning colors follow the **Caution** and **Critical** levels in **Settings → Notifications and thresholds** (70% and 90% by default).
+- Percentages can read as **used** or **left** (**Settings → Appearance**). Every active limit bar across the overview, limits page, desktop widget and menu bar panel also marks how much of the window's time has elapsed, so you can see at a glance whether you are ahead of or behind pace. Warning colors follow the **Caution** and **Critical** levels in **Settings → Notifications and thresholds** (70% and 90% by default).
 - Without a real reading, you can set your own limit estimate per window on the **Plans and accounts** tab. The percentage is then marked **≈ Estimated**.
 - Each project gets an estimated share of the limit. Use from elsewhere, such as the web or a phone, shows separately as **Not in local logs**.
 - If your Claude plan has a weekly limit of its own for Fable, it shows as a separate window. Only requests made with Fable count toward it, and when it is full Claude Code asks you to switch to another model. You can add it to the widget, the menu bar text and the control panel from **Indicators**.
@@ -76,7 +76,7 @@ The **Tips** tab of **Efficiency** turns your own records into findings, such as
 
 ### Day by day
 
-The **Time** tab of **Usage** shows the period day by day, as columns or as a calendar, with your busiest day, your streaks and your weekend share. Pick a day to see its hours, tools, models, projects and highest limit readings.
+The **Time** tab of **Usage** shows the period day by day, as columns or as a calendar, with your busiest day, your streaks and your weekend share. Pick a day to see its hours, tools, models, projects and highest limit readings. Time-series, column, limit-history and session-timeline charts support zooming, panning, drag-to-zoom and switching between **From 0** and **Min–Max** Y-axis scaling.
 
 ![Usage Time tab with the tool, model, project and account filters, daily columns for Claude Code, Codex, Antigravity and OpenCode, the busiest-day and streak figures, and the day view](assets/readme/daily-en.webp)
 
