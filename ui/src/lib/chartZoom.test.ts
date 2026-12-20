@@ -1,6 +1,6 @@
 import { scaleLinear } from 'd3-scale'
 import { afterEach, describe, expect, it } from 'vitest'
-import { clampRange, computeYDomain, computeYTicks, isZoomed, panRange, zoomRange } from './chartZoom'
+import { brushDiscrete, clampDiscrete, clampRange, computeYDomain, computeYTicks, dataMidpointRatio, isZoomed, panDiscrete, panRange, zoomDiscrete, zoomRange } from './chartZoom'
 import { fmtInt, fmtPct, i18n } from './i18n.svelte'
 
 afterEach(() => {
@@ -88,5 +88,35 @@ describe('zoomRange and panRange', () => {
     const left = panRange([10, 14], full, -100)
     expect(left).toEqual([0, 4])
     expect(clampRange([5, 5.2], full, 2)[1] - clampRange([5, 5.2], full, 2)[0]).toBeCloseTo(2, 6)
+  })
+})
+
+describe('discrete zoom, brush, and pan helpers', () => {
+  it('snaps discrete point and slot ranges cleanly to integers without stalling on small series', () => {
+    const ptsFull: [number, number] = [0, 6]
+    // zooming in on a 7-point chart always reduces span by at least 1
+    const z1 = zoomDiscrete(ptsFull, ptsFull, 0.65, 0.75, 1)
+    expect(z1[1] - z1[0]).toBeLessThan(6)
+    expect(Number.isInteger(z1[0]) && Number.isInteger(z1[1])).toBe(true)
+
+    const zMin = zoomDiscrete([3, 4], ptsFull, 0.5, 0.5, 1)
+    expect(zMin).toEqual([3, 4])
+    const zOut = zoomDiscrete([3, 4], ptsFull, 1 / 0.65, 0.5, 1)
+    expect(zOut[1] - zOut[0]).toBeGreaterThan(1)
+
+    expect(panDiscrete([3, 5], ptsFull, 10)).toEqual([4, 6])
+    expect(panDiscrete([3, 5], ptsFull, -10)).toEqual([0, 2])
+    expect(clampDiscrete([2.2, 2.4], ptsFull, 1)).toEqual([2, 3])
+  })
+
+  it('maps brush drags accurately for point-indexed and slot-indexed charts and finds data midpoints', () => {
+    expect(brushDiscrete(2.85, 5.15, [0, 6], 1, 'points')).toEqual([3, 5])
+    expect(brushDiscrete(1.2, 3.8, [0, 6], 2, 'slots')).toEqual([1, 4])
+    // exact right edge of visible slot 4 must not pull in off-screen slot 5
+    expect(brushDiscrete(1.0, 4.0, [0, 6], 2, 'slots')).toEqual([1, 4])
+    expect(brushDiscrete(0, 4 + 1e-12, [0, 6], 2, 'slots')).toEqual([0, 4])
+    // data only on indices 3..6 -> midpoint is 4.5 -> ratio 4.5 / 6 = 0.75
+    expect(dataMidpointRatio([3, 4, 5, 6], [0, 6])).toBeCloseTo(0.75, 6)
+    expect(dataMidpointRatio([], [0, 6])).toBe(0.5)
   })
 })

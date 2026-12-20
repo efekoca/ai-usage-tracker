@@ -497,7 +497,7 @@
                   {#if p.source || p.advice.kind === 'no_plan'}
                     <div class="plan-links">
                       {#if p.source}
-                        <button type="button" class="inline-link pressable" onclick={() => api.openUrl(p.source!)}>
+                        <button type="button" class="inline-link pressable" onclick={() => Promise.resolve(api.openUrl(p.source!)).catch(() => {})}>
                           <Icon name="external" size={13} />
                           <span>{t('advice.source')}</span>
                         </button>

@@ -233,4 +233,32 @@ describe('the Live caches list', () => {
       vi.useRealTimers()
     }
   })
+
+  it('refreshes strip clock immediately when the first live cache arrives after idle time', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-20T10:00:00Z'))
+      mocks.liveCaches.mockResolvedValue([])
+      const target = document.body.appendChild(document.createElement('div'))
+      const c = mount(LiveCaches, { target, props: { strip: true } })
+      await vi.advanceTimersByTimeAsync(10)
+      flushSync()
+      expect(target.querySelector('.strip-item')).toBeNull()
+
+      // 30 minutes pass with no live caches, then a fresh 5-minute cache arrives
+      vi.setSystemTime(new Date('2026-12-20T10:30:00Z'))
+      const t1 = Date.now()
+      mocks.liveCaches.mockResolvedValue([cache({ project: 'fresh', ttl_ms: 300_000, expires_ms: t1 + 300_000, started_ms: t1 })])
+      mocks.handlers['data-changed']()
+      await Promise.resolve()
+      await Promise.resolve()
+      flushSync()
+      expect(target.querySelector('.strip-item .time')?.textContent).toBe('5:00')
+
+      unmount(c)
+      target.remove()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

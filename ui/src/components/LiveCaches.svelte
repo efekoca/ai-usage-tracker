@@ -41,10 +41,14 @@
     try {
       if (strip) {
         const list = await api.liveCaches()
-        if (mine === gen) caches = list
+        if (mine === gen) {
+          now = Date.now()
+          caches = list
+        }
       } else {
         const [list, gone] = await Promise.all([api.liveCaches(), api.droppedCaches(), loadRefreshInfo()])
         if (mine === gen) {
+          now = Date.now()
           caches = list
           dropped = gone
         }
@@ -77,6 +81,7 @@
   // the clock runs only while the card shows, and in strip mode only while a countdown is visible
   $effect(() => {
     if (!app.settings?.cache_timer || (strip && !anyLive)) return
+    now = Date.now()
     const id = setInterval(() => (now = Date.now()), 1000)
     return () => clearInterval(id)
   })

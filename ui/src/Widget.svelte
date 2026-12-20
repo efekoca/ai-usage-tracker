@@ -108,7 +108,7 @@
       down = null
       if (!settings?.widget.lock_position) {
         try {
-          void getCurrentWindow().startDragging()
+          void Promise.resolve(getCurrentWindow().startDragging()).catch(() => {})
         } catch {
           /* browser preview */
         }

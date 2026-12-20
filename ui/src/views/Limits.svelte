@@ -322,7 +322,7 @@
               </label>
             {/if}
             {#if pl.note}<span class="subtle small">{pl.note[i18n.lang]}</span>{/if}
-            <button class="btn ghost small" onclick={() => api.openUrl(pl.source)}><Icon name="external" size={13} />{t('settings.pricing.sources')}</button>
+            <button class="btn ghost small" onclick={() => Promise.resolve(api.openUrl(pl.source)).catch(() => {})}><Icon name="external" size={13} />{t('settings.pricing.sources')}</button>
             </div>
           {/if}
         </div>
@@ -330,7 +330,7 @@
     </section>
   {/if}
 
-  {#each (['anthropic', 'openai'] as const).filter((p) => app.accounts.some((a) => a.provider === p)) as p (p)}
+  {#each (['anthropic', 'openai', 'google'] as const).filter((p) => app.accounts.some((a) => a.provider === p)) as p (p)}
     <section class="card accounts">
       <h2>
         <BrandIcon provider={p} color={markTint(p)} />{t(`accounts.title.${p}`)}

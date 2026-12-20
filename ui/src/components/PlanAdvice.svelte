@@ -136,7 +136,7 @@
         {#if r.source}
           {@const source = r.source}
           <div class="src">
-            <button class="btn ghost small" aria-label={listText([t('advice.source'), r.who])} title={t('advice.source')} onclick={() => api.openUrl(source)}>
+            <button class="btn ghost small" aria-label={listText([t('advice.source'), r.who])} title={t('advice.source')} onclick={() => Promise.resolve(api.openUrl(source)).catch(() => {})}>
               <Icon name="external" size={13} /><span class="src-text">{t('advice.source')}</span>
             </button>
           </div>

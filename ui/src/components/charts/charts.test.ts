@@ -3,6 +3,7 @@ import { flushSync, mount, unmount, type Component } from 'svelte'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { WindowRecord } from '../../lib/api'
 import AreaChart from './AreaChart.svelte'
+import ChartNavigator from './ChartNavigator.svelte'
 import Columns from './Columns.svelte'
 import Histogram from './Histogram.svelte'
 import WindowHistory from './WindowHistory.svelte'
@@ -97,20 +98,57 @@ describe('a column chart', () => {
     // Plain click selects the bar under pointer
     hit.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1, clientX: 150, bubbles: true }))
     hit.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 1, clientX: 150, bubbles: true }))
+    hit.dispatchEvent(new MouseEvent('click', { button: 0, detail: 1, clientX: 150, bubbles: true }))
     flushSync()
     expect(onselect).toHaveBeenCalledTimes(1)
     expect(onselect).toHaveBeenCalledWith('2026-11-25')
 
-    // Drag-brush zooms in and never fires onselect
+    // Drag-brush zooms in, shows active range badge + minimap navigator, and never fires onselect even if click follows
     onselect.mockClear()
     hit.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 2, clientX: 200, bubbles: true }))
     hit.dispatchEvent(new PointerEvent('pointermove', { button: 0, pointerId: 2, clientX: 500, bubbles: true }))
     flushSync()
     expect(t.querySelector('rect.brush')).not.toBeNull()
+    expect(t.querySelector('.brush-tip')?.textContent).toMatch(/Nov 26.*Nov 28/)
     hit.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 2, clientX: 500, bubbles: true }))
+    hit.dispatchEvent(new MouseEvent('click', { button: 0, detail: 1, clientX: 500, bubbles: true }))
     flushSync()
     expect(onselect).not.toHaveBeenCalled()
     expect(t.querySelector('button[aria-label="Reset"]')).not.toBeNull()
+    expect(t.querySelector('.ctrls .range')?.textContent).toContain('(3/6)')
+    expect(t.querySelector('.nav .window')).not.toBeNull()
+
+    // While zoomed in, clicking still selects a bar AND dragging still brush-zooms deeper
+    hit.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 4, clientX: 250, bubbles: true }))
+    hit.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 4, clientX: 250, bubbles: true }))
+    hit.dispatchEvent(new MouseEvent('click', { button: 0, detail: 1, clientX: 250, bubbles: true }))
+    flushSync()
+    expect(onselect).toHaveBeenCalledTimes(1)
+
+    // Second click of a double-click does not call onselect again and dblclick resets zoom
+    onselect.mockClear()
+    hit.dispatchEvent(new MouseEvent('click', { button: 0, detail: 2, clientX: 250, bubbles: true }))
+    hit.dispatchEvent(new MouseEvent('dblclick', { button: 0, detail: 2, clientX: 250, bubbles: true }))
+    flushSync()
+    expect(onselect).not.toHaveBeenCalled()
+    expect(t.querySelector('button[aria-label="Reset"]')).toBeNull()
+
+    // Re-brush to 4 bars, then brush deeper inside the zoomed view
+    hit.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 6, clientX: 200, bubbles: true }))
+    hit.dispatchEvent(new PointerEvent('pointermove', { button: 0, pointerId: 6, clientX: 550, bubbles: true }))
+    hit.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 6, clientX: 550, bubbles: true }))
+    flushSync()
+    expect(t.querySelectorAll('g.col')).toHaveLength(4)
+
+    onselect.mockClear()
+    hit.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 5, clientX: 150, bubbles: true }))
+    hit.dispatchEvent(new PointerEvent('pointermove', { button: 0, pointerId: 5, clientX: 350, bubbles: true }))
+    flushSync()
+    expect(t.querySelector('rect.brush')).not.toBeNull()
+    hit.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 5, clientX: 350, bubbles: true }))
+    flushSync()
+    expect(onselect).not.toHaveBeenCalled()
+    expect(t.querySelectorAll('g.col').length).toBeLessThan(4)
 
     // Reset, then test pointercancel mid-brush does not zoom
     t.querySelector<HTMLButtonElement>('button[aria-label="Reset"]')!.click()
@@ -121,6 +159,33 @@ describe('a column chart', () => {
     flushSync()
     expect(t.querySelector('rect.brush')).toBeNull()
     expect(t.querySelector('button[aria-label="Reset"]')).toBeNull()
+  })
+
+  it('captures pointer when non-zoomable and keeps zoomed viewport when focusing off-screen selection', () => {
+    const capture = vi.fn()
+    const two = render(Columns, { dates: ['2026-11-28', '2026-11-29'], values: [{ a: 1 }, { a: 2 }], series, format: String, ariaLabel: 'Short' })
+    const hit2 = two.querySelector<SVGRectElement>('rect.hit')!
+    hit2.setPointerCapture = capture
+    hit2.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 9, clientX: 50, bubbles: true }))
+    expect(capture).toHaveBeenCalledWith(9)
+    hit2.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 9, clientX: 50, bubbles: true }))
+
+    const sixDates = ['2026-11-25', '2026-11-26', '2026-11-27', '2026-11-28', '2026-11-29', '2026-11-30']
+    const sixVals = [{ a: 10 }, { a: 20 }, { a: 30 }, { a: 40 }, { a: 50 }, { a: 60 }]
+    const onselect = vi.fn()
+    const t = render(Columns, { dates: sixDates, values: sixVals, series, format: String, ariaLabel: 'Days', selected: '2026-11-25', onselect })
+    const hit = t.querySelector<SVGRectElement>('rect.hit')!
+    vi.spyOn(hit, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 600, height: 150, right: 600, bottom: 150, x: 0, y: 0, toJSON: () => ({}) })
+    // Brush onto last 3 days (selected day 2026-11-25 is now off-screen)
+    hit.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1, clientX: 310, bubbles: true }))
+    hit.dispatchEvent(new PointerEvent('pointermove', { button: 0, pointerId: 1, clientX: 590, bubbles: true }))
+    hit.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 1, clientX: 590, bubbles: true }))
+    flushSync()
+    const before = t.querySelector('.ctrls .range')?.textContent
+    const list = t.querySelector('svg[role=listbox]')!
+    list.dispatchEvent(new FocusEvent('focus'))
+    flushSync()
+    expect(t.querySelector('.ctrls .range')?.textContent).toBe(before)
   })
 })
 
@@ -153,13 +218,48 @@ describe('an area chart', () => {
     const s = t.querySelector('svg[role=slider]')!
     press(s, '+')
     expect(t.querySelector('button[aria-label="Reset"]')).not.toBeNull()
-    press(s, '0')
-    expect(t.querySelector('button[aria-label="Reset"]')).toBeNull()
+    // Zooming focuses on the data-bearing dates (Dec 17–20) and shows the exact range badge + minimap
+    expect(t.querySelector('.ctrls .range')?.textContent).toMatch(/Dec.*–.*Dec.*\(\d+\/7\)/)
+    expect(t.querySelector('.nav .window')).not.toBeNull()
 
-    // Separate clip paths keep fills inside plot bounds while avoiding half-clipped 0%/100% strokes
+    // Clicking a point while zoomed pins it so the tooltip stays visible after pointer leave
+    const hit = t.querySelector<SVGRectElement>('rect.hit')!
+    vi.spyOn(hit, 'getBoundingClientRect').mockReturnValue({ left: 100, top: 0, width: 500, height: 150, right: 600, bottom: 150, x: 100, y: 0, toJSON: () => ({}) })
+    hit.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1, clientX: 350, bubbles: true }))
+    hit.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 1, clientX: 350, bubbles: true }))
+    hit.dispatchEvent(new MouseEvent('click', { button: 0, detail: 1, clientX: 350, bubbles: true }))
+    hit.dispatchEvent(new PointerEvent('pointerleave', { pointerId: 1, bubbles: true }))
+    flushSync()
+    expect(t.querySelector('.tip.pinned')).not.toBeNull()
+
+    // Tiny horizontal trackpad delta does not jump a whole day immediately
+    const beforeRange = t.querySelector('.ctrls .range')?.textContent
+    hit.dispatchEvent(new WheelEvent('wheel', { deltaX: 2, deltaY: 0, bubbles: true, cancelable: true }))
+    flushSync()
+    expect(t.querySelector('.ctrls .range')?.textContent).toBe(beforeRange)
+
+    // Dragging inside the zoomed view still brush-selects a tighter slice
+    hit.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 2, clientX: 200, bubbles: true }))
+    hit.dispatchEvent(new PointerEvent('pointermove', { button: 0, pointerId: 2, clientX: 450, bubbles: true }))
+    flushSync()
+    expect(t.querySelector('.brush-tip')).not.toBeNull()
+    hit.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 2, clientX: 450, bubbles: true }))
+    flushSync()
+
+    // Double-click resets zoom and restores the prior pinned state rather than leaving an unwanted pin
+    hit.dispatchEvent(new MouseEvent('click', { button: 0, detail: 1, clientX: 350, bubbles: true }))
+    hit.dispatchEvent(new MouseEvent('click', { button: 0, detail: 2, clientX: 350, bubbles: true }))
+    hit.dispatchEvent(new MouseEvent('dblclick', { button: 0, detail: 2, clientX: 350, bubbles: true }))
+    flushSync()
+    expect(t.querySelector('button[aria-label="Reset"]')).toBeNull()
+    expect(t.querySelector('.nav')).toBeNull()
+
+    // Separate clip paths keep lines strictly inside x=[0, iw] while giving isolated dots margin
     const clips = [...t.querySelectorAll('clipPath')]
     expect(clips.some((c) => c.id.endsWith('-area-clip'))).toBe(true)
-    expect(clips.some((c) => c.id.endsWith('-line-clip'))).toBe(true)
+    const lineClip = clips.find((c) => c.id.endsWith('-line-clip'))
+    expect(lineClip?.querySelector('rect')?.getAttribute('x')).toBe('0')
+    expect(clips.some((c) => c.id.endsWith('-dot-clip'))).toBe(true)
   })
 })
 
@@ -227,5 +327,67 @@ describe('a limit history chart', () => {
     zoomIn.click()
     flushSync()
     expect(t.querySelector('button[aria-label="Reset"]')).not.toBeNull()
+    expect(t.querySelector('.ctrls .range')?.textContent).toContain('–')
+    expect(t.querySelector('.nav .window')).not.toBeNull()
+  })
+})
+
+describe('a chart navigator minimap', () => {
+  it('pans, resizes, clicks to jump, and resets via keyboard', () => {
+    const onchange = vi.fn()
+    const onreset = vi.fn()
+    const t = render(ChartNavigator, {
+      full: [0, 10],
+      view: [2, 6],
+      minSpan: 2,
+      discrete: true,
+      kind: 'bars',
+      series: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+      startLabel: 'Dec 1',
+      endLabel: 'Dec 10',
+      viewLabel: 'Dec 3 – Dec 6 (4/10)',
+      onchange,
+      onreset,
+    })
+    expect(t.querySelector('.caps .mid')?.textContent).toBe('Dec 3 – Dec 6 (4/10)')
+
+    const track = t.querySelector<HTMLDivElement>('.track')!
+    vi.spyOn(track, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 200, height: 22, right: 200, bottom: 22, x: 0, y: 0, toJSON: () => ({}) })
+
+    // Click near the right end of the track to jump there
+    track.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1, clientX: 180, bubbles: true }))
+    track.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 1, clientX: 180, bubbles: true }))
+    expect(onchange).toHaveBeenLastCalledWith([6, 10])
+
+    // Drag the right handle to widen the range (must fire onchange once per pointermove, not 3x via bubbling)
+    onchange.mockClear()
+    const rightHandle = t.querySelector<HTMLSpanElement>('.handle.right')!
+    rightHandle.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 2, clientX: 120, bubbles: true }))
+    rightHandle.dispatchEvent(new PointerEvent('pointermove', { button: 0, pointerId: 2, clientX: 160, bubbles: true }))
+    rightHandle.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 2, clientX: 160, bubbles: true }))
+    expect(onchange).toHaveBeenCalledTimes(1)
+    expect(onchange).toHaveBeenLastCalledWith([2, 8])
+
+    // Keyboard pan and reset
+    const win = t.querySelector<HTMLDivElement>('.window')!
+    press(win, 'ArrowRight')
+    expect(onchange).toHaveBeenLastCalledWith([3, 7])
+    press(win, '0')
+    expect(onreset).toHaveBeenCalledTimes(1)
+  })
+
+  it('clamps narrow right-edge windows inside 100% so handles stay reachable', () => {
+    const t = render(ChartNavigator, {
+      full: [0, 100],
+      view: [99, 100],
+      minSpan: 1,
+      discrete: true,
+      onchange: vi.fn(),
+    })
+    const win = t.querySelector<HTMLDivElement>('.window')!
+    const left = parseFloat(win.style.left)
+    const width = parseFloat(win.style.width)
+    expect(left + width).toBeLessThanOrEqual(100.001)
+    expect(width).toBeGreaterThanOrEqual(6)
   })
 })

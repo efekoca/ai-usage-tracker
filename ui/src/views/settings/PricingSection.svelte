@@ -375,7 +375,7 @@
           <span class="src-title">{t('settings.pricing.sourcesTitle')}</span>
           <span class="src-grid">
             {#each Object.entries(pricing.sources ?? {}) as [prov, url] (prov)}
-              <button type="button" class="src" onclick={() => api.openUrl(url)}>{SOURCE_NAMES[prov] ?? prov}<Icon name="external" size={11} /></button>
+              <button type="button" class="src" onclick={() => Promise.resolve(api.openUrl(url)).catch(() => {})}>{SOURCE_NAMES[prov] ?? prov}<Icon name="external" size={11} /></button>
             {/each}
           </span>
         </Explain>

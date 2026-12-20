@@ -165,6 +165,94 @@ export function panRange(cur: Range, full: Range, delta: number): Range {
   return clampRange([cur[0] + delta, cur[1] + delta], full)
 }
 
+/** Clamps a discrete integer `[lo, hi]` range inside `full`, preserving integer boundaries. */
+export function clampDiscrete(range: Range, full: Range, minSpan = 1): Range {
+  const f0 = Math.round(full[0])
+  const f1 = Math.round(full[1])
+  const fullSpan = f1 - f0
+  if (fullSpan <= 0) return [f0, f1]
+  const loSpan = Math.min(Math.max(1, Math.round(minSpan)), fullSpan)
+  const rawSpan = Math.round(range[1]) - Math.round(range[0])
+  const span = Math.min(fullSpan, Math.max(loSpan, rawSpan))
+  if (span >= fullSpan) return [f0, f1]
+  let start = Math.round(range[0])
+  if (start < f0) start = f0
+  if (start + span > f1) start = f1 - span
+  return [start, start + span]
+}
+
+/**
+ * Zooms a discrete integer `[lo, hi]` range around `anchorRatio` (0..1), guaranteeing at least
+ * one discrete step of change when possible so `+` / `−` always respond cleanly on small series.
+ */
+export function zoomDiscrete(cur: Range, full: Range, factor: number, anchorRatio: number, minSpan: number): Range {
+  const f0 = Math.round(full[0])
+  const f1 = Math.round(full[1])
+  const fullSpan = f1 - f0
+  if (fullSpan <= 0) return [f0, f1]
+  const loSpan = Math.min(Math.max(1, Math.round(minSpan)), fullSpan)
+  const curC = clampDiscrete(cur, [f0, f1], loSpan)
+  const curSpan = curC[1] - curC[0]
+  const ratio = Math.max(0, Math.min(1, anchorRatio))
+  const anchor = curC[0] + curSpan * ratio
+
+  let nextSpan = Math.round(curSpan * factor)
+  if (factor < 1 && curSpan > loSpan) nextSpan = Math.min(curSpan - 1, nextSpan)
+  else if (factor > 1 && curSpan < fullSpan) nextSpan = Math.max(curSpan + 1, nextSpan)
+  nextSpan = Math.min(fullSpan, Math.max(loSpan, nextSpan))
+  if (nextSpan >= fullSpan) return [f0, f1]
+
+  const start = Math.round(anchor - nextSpan * ratio)
+  return clampDiscrete([start, start + nextSpan], [f0, f1], loSpan)
+}
+
+/** Shifts a discrete integer range by `delta` steps without changing its integer span. */
+export function panDiscrete(cur: Range, full: Range, delta: number): Range {
+  const f0 = Math.round(full[0])
+  const f1 = Math.round(full[1])
+  const span = Math.round(cur[1]) - Math.round(cur[0])
+  if (span >= f1 - f0) return [f0, f1]
+  const start = Math.max(f0, Math.min(f1 - span, Math.round(cur[0] + delta)))
+  return [start, start + span]
+}
+
+/**
+ * Converts a continuous brush selection `[a, b]` into a clean discrete integer range:
+ * - `mode: 'points'` (AreaChart, indices `0..n-1`): rounds endpoints to the selected points.
+ * - `mode: 'slots'` (Columns / SessionTimeline, slots `[i, i+1]`): includes every touched bar.
+ */
+export function brushDiscrete(a: number, b: number, full: Range, minSpan: number, mode: 'points' | 'slots'): Range {
+  const lo = Math.min(a, b)
+  const hi = Math.max(a, b)
+  const f0 = Math.round(full[0])
+  const f1 = Math.round(full[1])
+  const loSpan = Math.min(Math.max(1, Math.round(minSpan)), Math.max(1, f1 - f0))
+  let start = mode === 'points' ? Math.round(lo) : Math.floor(lo + 1e-9)
+  let end = mode === 'points' ? Math.round(hi) : Math.min(f1, hi > lo ? Math.floor(hi - 1e-9) + 1 : Math.floor(hi) + 1)
+  if (end - start < loSpan) {
+    const mid = (lo + hi) / 2
+    start = Math.round(mid - loSpan / 2)
+    end = start + loSpan
+  }
+  return clampDiscrete([start, end], [f0, f1], loSpan)
+}
+
+/** Returns the relative anchor ratio (0..1) of the midpoint of active data indices inside `vx`. */
+export function dataMidpointRatio(indices: number[], vx: Range): number {
+  const span = vx[1] - vx[0]
+  if (span <= 0) return 0.5
+  let first = Infinity
+  let last = -Infinity
+  for (const idx of indices) {
+    if (idx >= vx[0] && idx <= vx[1]) {
+      if (idx < first) first = idx
+      if (idx > last) last = idx
+    }
+  }
+  if (!Number.isFinite(first) || !Number.isFinite(last)) return 0.5
+  return Math.max(0, Math.min(1, ((first + last) / 2 - vx[0]) / span))
+}
+
 /** Converts a pinch or Ctrl/Cmd+wheel delta into a smooth zoom factor (`< 1` in, `> 1` out). */
 export function wheelZoomFactor(e: WheelEvent): number {
   const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 240 : 1

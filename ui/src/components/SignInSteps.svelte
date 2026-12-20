@@ -52,7 +52,7 @@
     {#if result}
       <span class="small" class:bad={!result.ok} class:good={result.ok} role={result.ok ? 'status' : 'alert'}>{result.text}</span>
       {#if result.link}
-        <button class="btn small" onclick={() => api.openUrl(result!.link!)}><Icon name="external" size={13} />{result.linkLabel ?? t('cap.err.openLink')}</button>
+        <button class="btn small" onclick={() => Promise.resolve(api.openUrl(result!.link!)).catch(() => {})}><Icon name="external" size={13} />{result.linkLabel ?? t('cap.err.openLink')}</button>
       {/if}
     {/if}
   </div>
