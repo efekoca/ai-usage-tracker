@@ -29,7 +29,7 @@ Windows, macOS ve Linux için, verilerinizi bilgisayarınızda tutan bir uygulam
 ![Limitler sayfası: sıfırlanmadan dolacak limit, sıradaki sıfırlanma, başka bir hesapla devam etme önerisi ve kullanımdaki Claude ve Codex hesaplarının dolma tahminli 5 saatlik ve haftalık pencereleri](assets/readme/limits-tr.webp)
 
 - Son okumadan sonra aracı kullandıysanız güncel değer bilinemez. Uygulama o zaman son okumayı zamanıyla birlikte gösterir ("3 saat önce %46" gibi), panel ve menü çubuğu da bu okumayı "~" ile işaretler.
-- Yüzdeleri **kullanılan** ya da **kalan** olarak görebilirsiniz (**Ayarlar → Görünüm**). Uyarı renkleri **Ayarlar → Bildirimler ve eşikler** bölümündeki **Dikkat** ve **Kritik** seviyelerine göre değişir (varsayılan %70 ve %90).
+- Yüzdeleri **kullanılan** ya da **kalan** olarak görebilirsiniz (**Ayarlar → Görünüm**). Genel bakış, limitler sayfası, masaüstü widget'ı ve menü çubuğu panelindeki aktif limit çubuklarında pencere süresinin ne kadarının geçtiğini gösteren bir işaret bulunur; böylece hızınızın pencere süresinin önünde mi gerisinde mi olduğunu tek bakışta görürsünüz. Uyarı renkleri **Ayarlar → Bildirimler ve eşikler** bölümündeki **Dikkat** ve **Kritik** seviyelerine göre değişir (varsayılan %70 ve %90).
 - Okuma yoksa **Plan ve hesaplar** sekmesinde her pencere için kendi limit tahmininizi belirleyebilirsiniz. Yüzde o zaman **≈ Tahmini** olarak gösterilir.
 - Her projenin limitten aldığı pay tahmin edilir. Web ya da telefon gibi başka yerlerdeki kullanımınız **Yerel kayıtlarda olmayan kullanım** satırında ayrı görünür.
 - Claude planınızda Fable için ayrı bir haftalık limit varsa ayrı bir pencere olarak görünür. Yalnızca Fable ile yapılan istekler sayılır ve limit dolarsa Claude Code başka bir modele geçmenizi ister. Bu limiti **Göstergeler** sayfasından widget'a, menü çubuğu metnine ve kontrol paneline ekleyebilirsiniz.
@@ -76,7 +76,7 @@ Windows, macOS ve Linux için, verilerinizi bilgisayarınızda tutan bir uygulam
 
 ### Kullanımınızı gün gün görün
 
-**Kullanım → Zaman** sekmesi dönemi gün gün, sütun ya da takvim olarak gösterir. En yoğun gününüzü, aktif gün serilerinizi ve hafta sonu payınızı da burada görürsünüz. Bir gün seçtiğinizde o günün saat saat kullanımı, araçları, modelleri, projeleri ve en yüksek limit okumaları açılır.
+**Kullanım → Zaman** sekmesi dönemi gün gün, sütun ya da takvim olarak gösterir. En yoğun gününüzü, aktif gün serilerinizi ve hafta sonu payınızı da burada görürsünüz. Bir gün seçtiğinizde o günün saat saat kullanımı, araçları, modelleri, projeleri ve en yüksek limit okumaları açılır. Zaman serisi, sütun, limit geçmişi ve konuşma zaman çizelgesi grafikleri yakınlaştırma, kaydırma, sürükleyerek aralık seçme ve **0'dan** / **En düşük–En yüksek** Y ekseni ölçekleme seçeneklerini destekler.
 
 ![Kullanım Zaman sekmesi: araç, model, proje ve hesap filtreleri, Claude Code, Codex, Antigravity ve OpenCode için günlük sütunlar, en yoğun gün ve aktif gün serileri ve gün görünümü](assets/readme/daily-tr.webp)
 
