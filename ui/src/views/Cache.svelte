@@ -104,7 +104,7 @@
       </div>
       <div class="part">
         <h2>{trendTitle}</h2>
-        <AreaChart {dates} {values} {series} format={(v) => fmtPct(v)} height={200} ariaLabel={trendTitle} {...hourly.length ? hourLabels : {}} />
+        <AreaChart {dates} {values} {series} format={(v) => fmtPct(v, 1)} maxBound={100} pct height={200} ariaLabel={trendTitle} {...hourly.length ? hourLabels : {}} />
       </div>
     </div>
   </section>

@@ -102,6 +102,7 @@ export interface PanelLimit {
   provider: Provider
   limit_id: string
   window: string
+  window_minutes?: number | null
   used_pct: number | null
   state: LimitState
   resets_at: number | null
@@ -302,7 +303,7 @@ export interface WidgetData {
   today: WidgetPeriod
   days7: WidgetPeriod
   month1: WidgetPeriod
-  limits: { provider: Provider; limit_id: string; window: string; used_pct: number | null; state: LimitState; accuracy: Accuracy; resets_at: number | null; observed_ms: number | null; account: string | null; active: boolean; blocked: boolean }[]
+  limits: { provider: Provider; limit_id: string; window: string; window_minutes?: number | null; used_pct: number | null; state: LimitState; accuracy: Accuracy; resets_at: number | null; observed_ms: number | null; account: string | null; active: boolean; blocked: boolean }[]
   providers: Provider[]
   /** OpenCode's source is on and it was used in the last 30 days. */
   opencode: boolean

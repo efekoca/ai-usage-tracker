@@ -150,7 +150,7 @@
               {/if}
             </div>
             {#if k === 'current' && r.fills}<span class="cap" class:start={left}></span>{/if}
-            {#if k === 'current' && r.mark !== null}<span class="mark" style:left="{r.mark}%"></span>{/if}
+            {#if k === 'current' && r.mark !== null}<span class="mark" style:left="{r.mark}%" title={r.ran || undefined}></span>{/if}
           </div>
         {/if}
         <div class="caption">

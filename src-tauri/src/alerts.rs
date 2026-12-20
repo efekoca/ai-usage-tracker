@@ -1064,7 +1064,8 @@ fn send_with(app: &AppHandle, tag: &str, title: &str, body: &str, buttons: &[(&s
             escape(body)
         )))?;
         let toast = ToastNotification::CreateToastNotification(&xml)?;
-        toast.SetTag(&HSTRING::from(tag))?;
+        let toast_tag = windows_toast_tag(tag);
+        toast.SetTag(&HSTRING::from(toast_tag.as_str()))?;
         let (clicked, page) = (app.clone(), tag.to_owned());
         toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(move |_, args| {
             // the body gives no arguments, a button its own
@@ -1083,6 +1084,28 @@ fn send_with(app: &AppHandle, tag: &str, title: &str, body: &str, buttons: &[(&s
             done(Sent::Failed);
         }
     }
+}
+
+#[cfg(any(windows, test))]
+fn windows_toast_tag(tag: &str) -> String {
+    const MAX_LEN: usize = 64;
+    if tag.encode_utf16().count() <= MAX_LEN {
+        return tag.to_owned();
+    }
+    let suffix = tracker_core::model::account_digest(tag);
+    // 16 hex chars + '-' = 17 UTF-16 code units, leaving 47 for a readable prefix
+    let budget = MAX_LEN - suffix.len() - 1;
+    let mut prefix = String::new();
+    let mut units = 0usize;
+    for ch in tag.chars() {
+        let w = ch.len_utf16();
+        if units + w > budget {
+            break;
+        }
+        prefix.push(ch);
+        units += w;
+    }
+    format!("{prefix}-{suffix}")
 }
 
 #[cfg(any(windows, test))]
@@ -1573,6 +1596,21 @@ mod tests {
         assert!(cache.get("cache-s4").is_none(), "next oldest unrefreshed tag is evicted");
         assert_eq!(cache.get("cache-s11"), Some(&11));
         assert!(cache.iter().any(|(k, v)| k == "cache-s11" && *v == 11));
+    }
+
+    #[test]
+    fn windows_toast_tag_caps_length_at_64_utf16_units_deterministically() {
+        assert_eq!(windows_toast_tag("cache-short"), "cache-short");
+        let exact = "a".repeat(64);
+        assert_eq!(windows_toast_tag(&exact), exact);
+        let long_a = format!("cache-{}-a", "x".repeat(70));
+        let long_b = format!("cache-{}-b", "x".repeat(70));
+        let tag_a = windows_toast_tag(&long_a);
+        let tag_b = windows_toast_tag(&long_b);
+        assert!(tag_a.encode_utf16().count() <= 64, "{tag_a}");
+        assert!(tag_b.encode_utf16().count() <= 64, "{tag_b}");
+        assert_ne!(tag_a, tag_b, "distinct long tags stay distinct after truncation");
+        assert!(tag_a.starts_with("cache-"));
     }
 
     #[test]

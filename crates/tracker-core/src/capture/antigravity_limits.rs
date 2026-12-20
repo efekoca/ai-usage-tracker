@@ -47,7 +47,7 @@ pub fn find_agy(env: &Env, configured: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// An Antigravity profile home to poll. `gemini_home: None` uses the CLI's default home
-/// (`~/.gemini` / inherited `GEMINI_HOME`).
+/// (`~/.gemini`, clearing any inherited `GEMINI_HOME`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
     pub gemini_home: Option<PathBuf>,
@@ -270,8 +270,13 @@ pub fn query(bin: &Path, work_dir: &Path, gemini_home: Option<&Path>, timeout: D
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(home) = gemini_home {
-        cmd.env("GEMINI_HOME", home);
+    match gemini_home {
+        Some(home) => {
+            cmd.env("GEMINI_HOME", home);
+        }
+        None => {
+            cmd.env_remove("GEMINI_HOME");
+        }
     }
     #[cfg(windows)]
     {

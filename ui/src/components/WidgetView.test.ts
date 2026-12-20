@@ -42,4 +42,30 @@ describe("Claude's Fable week on the widget", () => {
     expect(render(['limit_seven_day', 'limit_seven_day_fable'], [limit('anthropic', 'seven_day', 9)])).toEqual(['Week 9%'])
     expect(render(['limit_seven_day_fable'], [limit('anthropic', 'seven_day', 9)])).toEqual([])
   })
+
+  it('draws the elapsed-time pace marker on bar-style limit rows in both used and remaining modes', () => {
+    const kinds: WidgetItemKind[] = ['limit_five_hour', 'limit_seven_day']
+    const baseWs = { layout: 'horizontal', limit_style: 'bar', items: kinds.map((kind) => ({ kind, enabled: true })), providers: [], provider_order: ['anthropic'], antigravity_pool: 'fullest', accounts: [], show_labels: true, show_icons: false, show_reset_time: true, warn_at: 80, high_at: 95, scale: 1, opacity: 1, corner_radius: 14, text_scale: 1, number_scale: 1, number_weight: 700, tabular_nums: true, font_family: '', accent: '', primary_period: 'today', primary_metric: 'tokens' } as unknown as WidgetSettings
+    const five = { ...limit('anthropic', 'five_hour', 86), window_minutes: 300, resets_at: Math.round((now + 37 * 60_000) / 1000) }
+    const data: WidgetData = { today: period, days7: period, month1: period, limits: [five], providers: ['anthropic'], opencode: false, accounts: [], updated_ms: now, cache: null }
+
+    const mountBar = (mode: 'used' | 'remaining') => {
+      const target = document.body.appendChild(document.createElement('div'))
+      const c = mount(WidgetView, { target, props: { data, ws: baseWs, mode } })
+      flushSync()
+      done.push(() => {
+        unmount(c)
+        target.remove()
+      })
+      return target.querySelector<HTMLElement>('.bm')
+    }
+
+    const usedMark = mountBar('used')
+    expect(usedMark).not.toBeNull()
+    expect(Math.round(Number.parseFloat(usedMark!.style.left))).toBe(88)
+
+    const leftMark = mountBar('remaining')
+    expect(leftMark).not.toBeNull()
+    expect(Math.round(Number.parseFloat(leftMark!.style.left))).toBe(12)
+  })
 })

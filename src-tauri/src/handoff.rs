@@ -144,9 +144,22 @@ fn codex_hooks_files(homes: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
+/// All Codex homes whose `hooks.json` should carry the handoff hook: standard Codex homes plus
+/// existing K2/T3 Code Codex shadow homes (which may symlink `sessions` while holding their own
+/// `hooks.json`).
+fn codex_handoff_homes(env: &Env, extra: &tracker_core::discovery::ExtraPaths) -> Vec<PathBuf> {
+    let mut homes = tracker_core::discovery::codex_homes(env, extra);
+    for shadow in tracker_core::discovery::t3_provider_dirs(env, "codex", "shadow") {
+        if shadow.is_dir() {
+            homes.push(shadow);
+        }
+    }
+    homes
+}
+
 /// The Codex folder in use: the first that is there, else where Codex would make it.
 fn codex_home(s: &Settings) -> Option<PathBuf> {
-    let homes = tracker_core::discovery::codex_homes(&Env::from_system(), &s.extra_paths);
+    let homes = codex_handoff_homes(&Env::from_system(), &s.extra_paths);
     homes.iter().find(|h| h.is_dir()).or(homes.first()).cloned()
 }
 
@@ -221,7 +234,7 @@ pub fn install_codex(app: &AppHandle) -> Result<usize, String> {
     let _one_at_a_time = crate::capture::state_lock();
     let state = app.state::<AppState>();
     let s = state.settings.read().unwrap().clone();
-    let homes = tracker_core::discovery::codex_homes(&Env::from_system(), &s.extra_paths);
+    let homes = codex_handoff_homes(&Env::from_system(), &s.extra_paths);
     let files = codex_hooks_files(&homes);
     let command = crate::capture::codex_handoff_hook_command(&crate::app_path()?);
     let mut st = cs::read_state(&state.data_dir).map_err(crate::capture::code)?;
@@ -495,7 +508,7 @@ pub async fn open_handoff_note(window: WebviewWindow, app: AppHandle, id: String
     if window.label() != crate::windows::MAIN {
         return Err("not_allowed".into());
     }
-    open_note(&app, &id)
+    tauri::async_runtime::spawn_blocking(move || open_note(&app, &id)).await.map_err(|e| e.to_string())?
 }
 
 /// Starts Codex on the note in the project's folder.
@@ -718,6 +731,31 @@ mod tests {
         assert_eq!(super::uninstall_codex(&data, &mut st).unwrap(), 0);
         assert!(st.all_codex_handoff().is_empty());
         assert!(!ch::hooks_file(&h1).exists());
+    }
+
+    #[test]
+    fn codex_handoff_homes_includes_k2_shadow_home_even_when_sessions_are_shared() {
+        use tracker_core::capture::codex_hooks as ch;
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().to_path_buf();
+        let default_codex = home.join(".codex");
+        let shadow_own = home.join(".k2/userdata/providers/codex/inst-a/shadow");
+        let shadow_linked = home.join(".k2/userdata/providers/codex/inst-b/shadow");
+        std::fs::create_dir_all(default_codex.join("sessions")).unwrap();
+        std::fs::create_dir_all(&shadow_own).unwrap();
+        std::fs::create_dir_all(&shadow_linked).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(default_codex.join("sessions"), shadow_own.join("sessions")).unwrap();
+            std::os::unix::fs::symlink(ch::hooks_file(&default_codex), ch::hooks_file(&shadow_linked)).unwrap();
+        }
+        let env = tracker_core::discovery::Env { home: Some(home), ..Default::default() };
+        let homes = super::codex_handoff_homes(&env, &Default::default());
+        let files = super::codex_hooks_files(&homes);
+        assert!(files.contains(&ch::hooks_file(&default_codex)));
+        assert!(files.contains(&ch::hooks_file(&shadow_own)), "shadow home with own hooks.json is included: {files:?}");
+        #[cfg(unix)]
+        assert!(!files.contains(&ch::hooks_file(&shadow_linked)), "shadow home with symlinked hooks.json is deduplicated");
     }
 
     #[cfg(unix)]

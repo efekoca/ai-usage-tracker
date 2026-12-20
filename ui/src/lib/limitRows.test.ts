@@ -46,6 +46,12 @@ describe('how far a window has run', () => {
     expect(elapsedPct({ window_minutes: 300, resets_at: null }, now)).toBeNull()
     expect(elapsedPct({ window_minutes: 300, resets_at: (now - 60_000) / 1000 }, now)).toBeNull()
   })
+
+  it('infers standard window lengths from the window name only when window_minutes is omitted', () => {
+    expect(elapsedPct({ window: 'five_hour', resets_at: (now + 150 * 60_000) / 1000 }, now)).toBe(50)
+    expect(elapsedPct({ window: 'seven_day_fable', resets_at: (now + 3.5 * 86_400_000) / 1000 }, now)).toBe(50)
+    expect(elapsedPct({ window: 'five_hour', window_minutes: null, resets_at: (now + 150 * 60_000) / 1000 }, now)).toBeNull()
+  })
 })
 
 describe('limit cards', () => {

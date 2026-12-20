@@ -2,6 +2,8 @@
   import { scaleLinear } from 'd3-scale'
   import { fmtDate, t } from '../../lib/i18n.svelte'
   import { labelEvery, labelWidth, stepIndex } from '../../lib/axis'
+  import { clampRange, computeYDomain, computeYTicks, isZoomed, panRange, wheelZoomFactor, zoomRange, type Range, type ScaleMode } from '../../lib/chartZoom'
+  import ChartControls from './ChartControls.svelte'
 
   type Series = { key: string; label: string; color: string }
   let {
@@ -17,6 +19,9 @@
     labelStep = 0,
     legend = true,
     tipLabel = (k: string) => fmtDate(k, 'long'),
+    defaultScale = 'zero',
+    integerY = false,
+    interactive = true,
   }: {
     dates: string[]
     values: Record<string, number>[]
@@ -32,20 +37,59 @@
     labelStep?: number
     /** off where the colors are explained beside the chart already */
     legend?: boolean
+    defaultScale?: ScaleMode
+    integerY?: boolean
+    interactive?: boolean
   } = $props()
 
+  const uid = `col-${Math.random().toString(36).slice(2, 9)}`
   let width = $state(600)
   let hover: number | null = $state(null)
-  const hi = $derived(hover !== null && hover < dates.length && hover < values.length ? hover : null)
-  const m = { top: 12, right: 8, bottom: 26, left: 52 }
+  let scaleOverride = $state<ScaleMode | null>(null)
+  let zoomView = $state<Range | null>(null)
+  let drag = $state<
+    | { kind: 'brush'; x0: number; x1: number; clientX0: number; moved: boolean }
+    | { kind: 'pan'; startX: number; clientX0: number; range: Range; moved: boolean }
+    | null
+  >(null)
+
+  const scale = $derived<ScaleMode>(scaleOverride ?? defaultScale)
+  const n = $derived(Math.min(dates.length, values.length))
+  const fullX = $derived<Range>([0, Math.max(1, n)])
+  const minSpan = $derived(Math.min(2, fullX[1]))
+  const canZoom = $derived(interactive && n > 2)
+
+  let lastDataKey = ''
+  $effect(() => {
+    const k = `${n}:${dates[0] ?? ''}:${dates[n - 1] ?? ''}`
+    if (k !== lastDataKey) {
+      lastDataKey = k
+      zoomView = null
+      drag = null
+    }
+  })
+
+  const vx = $derived<Range>(zoomView ? clampRange(zoomView, fullX, minSpan) : fullX)
+  const zoomed = $derived(isZoomed(vx, fullX))
+  const canZoomIn = $derived(canZoom && vx[1] - vx[0] > minSpan + 1e-6)
+
+  const hi = $derived(hover !== null && hover < n ? hover : null)
+  const totals = $derived(values.slice(0, n).map((v) => series.reduce((a, s) => a + (v[s.key] ?? 0), 0)))
+  const visStart = $derived(Math.max(0, Math.floor(vx[0])))
+  const visEnd = $derived(Math.min(n - 1, Math.ceil(vx[1]) - 1))
+  const visTotals = $derived(visEnd >= visStart ? totals.slice(visStart, visEnd + 1) : [])
+
+  const ih = $derived(height - 12 - 26)
+  const yDomain = $derived(computeYDomain(visTotals, { mode: scale, minBound: 0 }))
+  const y = $derived(scaleLinear().domain(yDomain).range([ih, 0]))
+  const ticks = $derived(computeYTicks(y, format, { integerOnly: integerY }))
+  const leftMargin = $derived(Math.max(52, Math.max(0, ...ticks.map((tk) => labelWidth(tk.label))) + 14))
+  const m = $derived({ top: 12, right: 8, bottom: 26, left: leftMargin })
   const iw = $derived(Math.max(10, width - m.left - m.right))
-  const ih = $derived(height - m.top - m.bottom)
-  const totals = $derived(values.map((v) => series.reduce((a, s) => a + (v[s.key] ?? 0), 0)))
-  const y = $derived(scaleLinear().domain([0, Math.max(1e-9, ...totals)]).nice(4).range([ih, 0]))
-  const ticks = $derived(Math.max(0, ...totals) > 0 ? y.ticks(4) : [0])
-  const band = $derived(iw / Math.max(1, dates.length))
+  const x = $derived(scaleLinear().domain(vx).range([0, iw]))
+  const band = $derived(iw / Math.max(1e-9, vx[1] - vx[0]))
   // never wider than its own slot, or a long range draws one bar over the next
-  const bw = $derived(Math.min(band * 0.9, Math.max(3, Math.min(24, band * 0.62))))
+  const bw = $derived(Math.min(band * 0.9, Math.max(3, Math.min(28, band * 0.62))))
   const GAP = 2
 
   const stacks = $derived(
@@ -61,25 +105,123 @@
         .filter((seg) => seg.val > 0)
     }),
   )
-  // spaced by the widest label, so longer ones ("04:00 PM") never run into each other
-  const wide = $derived(Math.max(0, ...dates.map((d) => labelWidth(xLabel(d)))))
-  const every = $derived(labelEvery(dates.length, iw, wide, labelStep))
+  const visibleCount = $derived(Math.max(1, visEnd - visStart + 1))
+  // spaced by the widest label inside the visible slice
+  const wide = $derived(Math.max(0, ...dates.slice(visStart, visEnd + 1).map((d) => labelWidth(xLabel(d)))))
+  const every = $derived(labelEvery(visibleCount, iw, wide, labelStep))
+  const barCenter = (i: number) => x(i + 0.5)
   // a label under the last bars stays inside the chart
-  const labelX = (cx: number, text: string) => Math.min(cx, iw + m.right - labelWidth(text) / 2)
-  // the last bar gets a label too, unless it would touch the regular one before it where both are drawn
+  const labelX = (cx: number, text: string) => Math.max(labelWidth(text) / 2, Math.min(cx, iw + m.right - labelWidth(text) / 2))
+  // the last visible bar gets a label too, unless it would touch the regular one before it
   const lastLabel = $derived.by(() => {
-    const last = dates.length - 1
-    if (labelStep !== 0 || last < 1 || last % every === 0) return -1
-    const prev = last - (last % every)
-    const at = (i: number) => labelX(band * i + band / 2, xLabel(dates[i]))
+    const last = visEnd
+    if (labelStep !== 0 || last <= visStart || (last - visStart) % every === 0) return -1
+    const prev = last - ((last - visStart) % every)
+    const at = (i: number) => labelX(barCenter(i), xLabel(dates[i]))
     return at(last) - at(prev) >= (labelWidth(xLabel(dates[last])) + labelWidth(xLabel(dates[prev]))) / 2 + 8 ? last : -1
   })
 
-  const uid = `col-${Math.random().toString(36).slice(2, 9)}`
-  const n = $derived(Math.min(dates.length, values.length))
+  function anchorRatio(): number {
+    if (hi !== null && hi + 0.5 >= vx[0] && hi + 0.5 <= vx[1]) return (hi + 0.5 - vx[0]) / Math.max(1e-9, vx[1] - vx[0])
+    return 0.5
+  }
+  function doZoom(factor: number, ratio = anchorRatio()) {
+    if (!canZoom) return
+    const next = zoomRange(vx, fullX, factor, ratio, minSpan)
+    zoomView = isZoomed(next, fullX) ? next : null
+  }
+  function resetZoom() {
+    zoomView = null
+  }
+  function keepVisible(idx: number) {
+    if (!zoomed) return
+    if (idx < vx[0]) zoomView = panRange(vx, fullX, idx - vx[0])
+    else if (idx + 1 > vx[1]) zoomView = panRange(vx, fullX, idx + 1 - vx[1])
+  }
+
+  let hitRect: SVGRectElement | undefined = $state()
+  function localX(e: PointerEvent | WheelEvent): number {
+    const r = (hitRect ?? (e.currentTarget as Element)).getBoundingClientRect()
+    const rel = r.width > 0 ? ((e.clientX - r.left) / r.width) * iw : e.clientX - r.left
+    return Math.max(0, Math.min(iw, rel))
+  }
+  function barAtX(px: number): number | null {
+    if (visEnd < visStart) return null
+    const idx = Math.floor(x.invert(px))
+    return Math.max(visStart, Math.min(visEnd, idx))
+  }
+  function onDown(e: PointerEvent) {
+    if (e.button !== 0) return
+    const px = localX(e)
+    if (!canZoom) {
+      drag = { kind: 'brush', x0: px, x1: px, clientX0: e.clientX, moved: false }
+      return
+    }
+    ;(e.currentTarget as Element).setPointerCapture?.(e.pointerId)
+    drag = zoomed && !e.shiftKey ? { kind: 'pan', startX: px, clientX0: e.clientX, range: vx, moved: false } : { kind: 'brush', x0: px, x1: px, clientX0: e.clientX, moved: false }
+  }
+  function onMove(e: PointerEvent) {
+    const px = localX(e)
+    if (drag) {
+      if (!canZoom) return
+      if (drag.kind === 'brush') {
+        const moved = drag.moved || Math.abs(e.clientX - drag.clientX0) >= 6
+        drag = { ...drag, x1: px, moved }
+        if (moved) hover = null
+        return
+      }
+      const dx = px - drag.startX
+      const moved = drag.moved || Math.abs(e.clientX - drag.clientX0) >= 4
+      drag = { ...drag, moved }
+      if (moved) {
+        hover = null
+        const span = drag.range[1] - drag.range[0]
+        zoomView = panRange(drag.range, fullX, (-dx / iw) * span)
+        return
+      }
+    }
+    hover = barAtX(px)
+  }
+  function onUp(e: PointerEvent) {
+    if (!drag) return
+    const cur = drag
+    drag = null
+    const el = e.currentTarget as Element
+    if (el.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture(e.pointerId)
+    if (canZoom && cur.kind === 'brush' && cur.moved) {
+      const a = x.invert(Math.min(cur.x0, cur.x1))
+      const b = x.invert(Math.max(cur.x0, cur.x1))
+      if (b - a > 1e-6) {
+        const next = clampRange([a, b], fullX, minSpan)
+        zoomView = isZoomed(next, fullX) ? next : null
+      }
+      return
+    }
+    if (!cur.moved && onselect) {
+      const idx = barAtX(localX(e))
+      if (idx !== null) onselect(dates[idx])
+    }
+  }
+  function onCancel(e: PointerEvent) {
+    drag = null
+    const el = e.currentTarget as Element
+    if (el.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture(e.pointerId)
+  }
+  function onWheel(e: WheelEvent) {
+    if (!canZoom) return
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault()
+      doZoom(wheelZoomFactor(e), localX(e) / iw)
+    } else if (zoomed && Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+      e.preventDefault()
+      const span = vx[1] - vx[0]
+      zoomView = panRange(vx, fullX, (e.deltaX / iw) * span)
+    }
+  }
+
   const spoken = (i: number) =>
     [tipLabel(dates[i]), ...[...series].reverse().map((s) => `${s.label} ${format(values[i]?.[s.key] ?? 0)}`), ...(series.length > 1 ? [`${t('metric.total')} ${format(totals[i])}`] : [])].join(', ')
-  // the arrow keys move along the columns, and Enter or Space picks one where the chart picks
+  // the arrow keys move along the columns, Enter/Space picks one, and +/-/0 zoom
   function key(e: KeyboardEvent) {
     if (e.key === 'Escape' && hover !== null) {
       hover = null
@@ -90,74 +232,148 @@
       onselect(dates[hi])
       return
     }
+    if (canZoom && (e.key === '+' || e.key === '=')) {
+      e.preventDefault()
+      doZoom(0.65)
+      return
+    }
+    if (canZoom && e.key === '-') {
+      e.preventDefault()
+      doZoom(1 / 0.65)
+      return
+    }
+    if (canZoom && e.key === '0' && zoomed) {
+      e.preventDefault()
+      resetZoom()
+      return
+    }
     const i = stepIndex(e.key, hi ?? n - 1, n)
     if (i === null) return
     e.preventDefault()
     hover = i
+    keepVisible(i)
   }
   function start() {
     if (hover !== null || !n) return
     const at = selected ? dates.indexOf(selected) : -1
-    hover = at >= 0 && at < n ? at : n - 1
+    if (at >= 0 && at < n) {
+      hover = at
+      keepVisible(at)
+    } else {
+      hover = Math.min(n - 1, Math.max(0, visEnd))
+    }
   }
 
   function barPath(x0: number, top: number, bottom: number, w: number, round: boolean): string {
-    // a segment thinner than the gaps around it would otherwise turn upside down
+    // a segment thinner than the gaps around it or below the scaled baseline clips cleanly
+    bottom = Math.min(ih, bottom)
     top = Math.min(top, bottom)
     const h = bottom - top
+    if (h <= 0) return ''
     const r = round ? Math.min(4, w / 2, h) : 0
     return `M${x0},${bottom}V${top + r}${r ? `Q${x0},${top} ${x0 + r},${top}` : ''}H${x0 + w - r}${r ? `Q${x0 + w},${top} ${x0 + w},${top + r}` : ''}V${bottom}Z`
   }
+
+  const showLegend = $derived(legend && series.length > 1)
+  const showBar = $derived(showLegend || interactive)
 </script>
 
 <div class="wrap" bind:clientWidth={width}>
-  {#if legend && series.length > 1}
-    <div class="legend" aria-hidden="true">
-      {#each series as s (s.key)}<span><i style="background:{s.color}"></i>{s.label}</span>{/each}
+  {#if showBar}
+    <div class="bar">
+      {#if showLegend}
+        <div class="legend" aria-hidden="true">
+          {#each series as s (s.key)}<span><i style="background:{s.color}"></i>{s.label}</span>{/each}
+        </div>
+      {/if}
+      {#if interactive}
+        <ChartControls
+          scaleMode={scale}
+          onscale={(next) => (scaleOverride = next)}
+          {canZoom}
+          {zoomed}
+          {canZoomIn}
+          onzoomin={() => doZoom(0.65)}
+          onzoomout={() => doZoom(1 / 0.65)}
+          onreset={resetZoom}
+        />
+      {/if}
     </div>
   {/if}
   {#snippet plot()}
+    <defs>
+      <clipPath id="{uid}-clip">
+        <rect x="0" y="0" width={iw} height={ih} />
+      </clipPath>
+    </defs>
     <g transform="translate({m.left},{m.top})">
-      {#each ticks as tk (tk)}
-        <line class="grid" x1="0" x2={iw} y1={y(tk)} y2={y(tk)} />
-        <text class="axis" x="-8" y={y(tk)} dy="0.32em" text-anchor="end">{format(tk)}</text>
+      {#each ticks as tk (tk.value)}
+        <line class="grid" x1="0" x2={iw} y1={y(tk.value)} y2={y(tk.value)} />
+        <text class="axis" x="-8" y={y(tk.value)} dy="0.32em" text-anchor="end">{tk.label}</text>
       {/each}
-      {#each stacks as segs, i (dates[i])}
-        {@const cx = band * i + band / 2}
-        <g class="col" class:dim={hi !== null && hi !== i} class:sel={selected === dates[i]}>
-          {#each segs as seg, si (seg.key)}
-            {@const top = y(seg.y1) + (si < segs.length - 1 ? GAP / 2 : 0)}
-            {@const bottom = y(seg.y0) - (si > 0 ? GAP / 2 : 0)}
-            <path d={barPath(cx - bw / 2, top, bottom, bw, si === segs.length - 1)} fill={seg.color} />
-          {/each}
-        </g>
-        <!-- generous hit target: the whole band -->
-        {#if onselect}
-          <!-- keyboard access is on the list itself (arrow keys, Enter and Space) -->
-          <!-- the list holds the focus, so a click never moves it onto one item and leaves its tip behind -->
-          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_interactive_supports_focus -->
-          <rect
-            class="hit pick"
-            x={band * i}
-            y="0"
-            width={band}
-            height={ih}
-            id="{uid}-{i}"
-            role="option"
-            aria-selected={selected === dates[i]}
-            aria-label={spoken(i)}
-            onpointerenter={() => (hover = i)}
-            onpointerleave={() => (hover = null)}
-            onclick={() => onselect(dates[i])}
-          />
-        {:else}
-          <rect class="hit" x={band * i} y="0" width={band} height={ih} role="presentation" onpointerenter={() => (hover = i)} onpointerleave={() => (hover = null)} />
+      <g clip-path="url(#{uid}-clip)">
+        {#each stacks as segs, i (dates[i])}
+          {#if i >= visStart && i <= visEnd}
+            {@const cx = barCenter(i)}
+            <g class="col" class:dim={hi !== null && hi !== i} class:sel={selected === dates[i]}>
+              {#each segs as seg, si (seg.key)}
+                {@const top = y(seg.y1) + (si < segs.length - 1 ? GAP / 2 : 0)}
+                {@const bottom = y(seg.y0) - (si > 0 ? GAP / 2 : 0)}
+                {@const d = barPath(cx - bw / 2, top, bottom, bw, si === segs.length - 1)}
+                {#if d}<path {d} fill={seg.color} />{/if}
+              {/each}
+            </g>
+          {/if}
+        {/each}
+        {#if drag?.kind === 'brush' && drag.moved}
+          <rect class="brush" x={Math.min(drag.x0, drag.x1)} y="0" width={Math.abs(drag.x1 - drag.x0)} height={ih} />
         {/if}
-        {#if i % every === 0 || i === lastLabel}
-          <text class="axis" x={labelX(cx, xLabel(dates[i]))} y={ih + 18} text-anchor="middle">{xLabel(dates[i])}</text>
+      </g>
+      {#each stacks as _, i (dates[i])}
+        {#if i >= visStart && i <= visEnd}
+          {@const cx = barCenter(i)}
+          {#if onselect}
+            <!-- semantic option node for keyboard listbox navigation; pointer events live on the persistent overlay -->
+            <rect
+              class="opt-a11y"
+              x={Math.max(0, x(i))}
+              y="0"
+              width={Math.max(0, Math.min(iw, x(i + 1)) - Math.max(0, x(i)))}
+              height={ih}
+              id="{uid}-{i}"
+              role="option"
+              aria-selected={selected === dates[i]}
+              aria-label={spoken(i)}
+            />
+          {/if}
+          {#if (i - visStart) % every === 0 || i === lastLabel}
+            <text class="axis" x={labelX(cx, xLabel(dates[i]))} y={ih + 18} text-anchor="middle">{xLabel(dates[i])}</text>
+          {/if}
         {/if}
       {/each}
       <line class="base" x1="0" x2={iw} y1={ih} y2={ih} />
+      <rect
+        bind:this={hitRect}
+        class="hit"
+        class:pick={!!onselect && !zoomed}
+        class:can-zoom={!onselect && canZoom && !zoomed}
+        class:can-pan={canZoom && zoomed}
+        class:panning={drag?.kind === 'pan' && drag.moved}
+        x="0"
+        y="0"
+        width={iw}
+        height={ih}
+        role="presentation"
+        onpointerdown={onDown}
+        onpointermove={onMove}
+        onpointerup={onUp}
+        onpointercancel={onCancel}
+        onpointerleave={() => {
+          if (!drag) hover = null
+        }}
+        ondblclick={resetZoom}
+        onwheel={onWheel}
+      />
     </g>
   {/snippet}
   {#if onselect}
@@ -182,9 +398,9 @@
       {@render plot()}
     </svg>
   {/if}
-  {#if hi !== null}
-    {@const left = m.left + band * hi + band / 2}
-    <div class="tip" style="left:{Math.min(Math.max(left, 90), width - 90)}px">
+  {#if hi !== null && hi >= visStart && hi <= visEnd}
+    {@const left = m.left + barCenter(hi)}
+    <div class="tip" class:with-bar={showBar} style="left:{Math.min(Math.max(left, 90), width - 90)}px">
       <div class="tip-date">{tipLabel(dates[hi])}</div>
       {#each [...series].reverse() as s (s.key)}
         <div class="tip-row"><i style="background:{s.color}"></i><span>{s.label}</span><b class="num">{format(values[hi]?.[s.key] ?? 0)}</b></div>
@@ -201,9 +417,18 @@
     position: relative;
     width: 100%;
   }
+  .bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    margin-bottom: 6px;
+    min-height: 24px;
+  }
   svg {
     display: block;
     overflow: visible;
+    user-select: none;
   }
   svg:focus-visible {
     outline-offset: 4px;
@@ -229,15 +454,37 @@
     stroke: var(--ink);
     stroke-width: 1.5;
   }
+  .brush {
+    fill: color-mix(in srgb, var(--accent) 16%, transparent);
+    stroke: var(--accent);
+    stroke-width: 1;
+    pointer-events: none;
+  }
+  .opt-a11y {
+    fill: transparent;
+    pointer-events: none;
+  }
   .hit {
     fill: transparent;
   }
+  .hit.pick {
+    cursor: pointer;
+  }
+  .hit.can-zoom {
+    cursor: crosshair;
+  }
+  .hit.can-pan {
+    cursor: grab;
+  }
+  .hit.panning {
+    cursor: grabbing;
+  }
   .legend {
     display: flex;
+    flex-wrap: wrap;
     gap: 14px;
     font-size: 12px;
     color: var(--ink-2);
-    margin-bottom: 8px;
   }
   .legend span,
   .tip-row {
@@ -265,6 +512,9 @@
     font-size: 12px;
     min-width: 170px;
     z-index: 5;
+  }
+  .tip.with-bar {
+    top: 30px;
   }
   .tip-date {
     color: var(--ink-2);

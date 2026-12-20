@@ -1190,6 +1190,7 @@ fn read_antigravity_profiles(
                 }
                 all.extend(snaps);
             }
+            Err(e) if e == DISCARDED => return Err(DISCARDED.into()),
             Err(e) => {
                 let better = best_err.as_deref().is_none_or(|cur| antigravity_error_rank(&e) > antigravity_error_rank(cur));
                 if better {
@@ -1205,15 +1206,19 @@ fn read_antigravity_profiles(
 }
 
 /// Runs in an empty folder of the app's own, never in one of the user's projects.
-fn read_antigravity(state: &AppState, bin: &Path) -> Result<Vec<tracker_core::model::LimitSnapshot>, String> {
+fn read_antigravity(state: &AppState, bin: &Path, epoch: u64) -> Result<Vec<tracker_core::model::LimitSnapshot>, String> {
     let work = state.data_dir.join("antigravity-usage");
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let profiles = antigravity_limits::profiles(&Env::from_system());
     read_antigravity_profiles(&profiles, |home| {
-        if state.quitting.load(Ordering::SeqCst) {
+        if state.quitting.load(Ordering::SeqCst) || state.capture.wipes.load(Ordering::SeqCst) != epoch {
             return Err(DISCARDED.into());
         }
-        antigravity_limits::query(bin, &work, home, Duration::from_secs(30), now_ms())
+        let res = antigravity_limits::query(bin, &work, home, Duration::from_secs(30), now_ms());
+        if state.quitting.load(Ordering::SeqCst) || state.capture.wipes.load(Ordering::SeqCst) != epoch {
+            return Err(DISCARDED.into());
+        }
+        res
     })
 }
 
@@ -1234,6 +1239,7 @@ fn read_codex_homes(
     for home in homes {
         match run(home.as_deref()) {
             Ok(snaps) => all.extend(snaps),
+            Err(e) if e == DISCARDED => return Err(DISCARDED.into()),
             Err(e) => {
                 let better = best_err.as_deref().is_none_or(|cur| codex_error_rank(&e) > codex_error_rank(cur));
                 if better {
@@ -1248,13 +1254,17 @@ fn read_codex_homes(
     Err(best_err.unwrap_or_else(|| codex_limits::NO_PLAN_LIMITS.into()))
 }
 
-fn read_codex(state: &AppState, s: &Settings, bin: &Path) -> Result<Vec<tracker_core::model::LimitSnapshot>, String> {
+fn read_codex(state: &AppState, s: &Settings, bin: &Path, epoch: u64) -> Result<Vec<tracker_core::model::LimitSnapshot>, String> {
     let homes = codex_limits::poll_homes(&Env::from_system(), &s.extra_paths);
     read_codex_homes(&homes, |home| {
-        if state.quitting.load(Ordering::SeqCst) {
+        if state.quitting.load(Ordering::SeqCst) || state.capture.wipes.load(Ordering::SeqCst) != epoch {
             return Err(DISCARDED.into());
         }
-        codex_limits::query(bin, home, Duration::from_secs(20), now_ms())
+        let res = codex_limits::query(bin, home, Duration::from_secs(20), now_ms());
+        if state.quitting.load(Ordering::SeqCst) || state.capture.wipes.load(Ordering::SeqCst) != epoch {
+            return Err(DISCARDED.into());
+        }
+        res
     })
 }
 
@@ -1308,7 +1318,11 @@ fn load_claude_last_reads(state: &AppState, targets: &[claude_usage::PollTarget]
     }
 }
 
-fn save_claude_last_reads(state: &AppState, now: i64) {
+fn save_claude_last_reads(state: &AppState, epoch: u64, now: i64) {
+    let _writing = state.writers.read().unwrap_or_else(|e| e.into_inner());
+    if state.capture.wipes.load(Ordering::SeqCst) != epoch || !state.settings.read().unwrap().onboarded {
+        return;
+    }
     let snapshot: std::collections::HashMap<String, i64> = {
         let mut map = state.capture.claude_last_read_ms.lock().unwrap();
         map.retain(|_, &mut ts| ts <= now && now - ts < CLAUDE_MIN_GAP_MS * 2);
@@ -1326,7 +1340,7 @@ fn claude_error_rank(e: &str) -> u8 {
     }
 }
 
-fn read_claude(state: &AppState, s: &Settings, bin: &Path) -> Result<Vec<tracker_core::model::LimitSnapshot>, String> {
+fn read_claude(state: &AppState, s: &Settings, bin: &Path, epoch: u64) -> Result<Vec<tracker_core::model::LimitSnapshot>, String> {
     let work = state.data_dir.join("claude-usage");
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let env = Env::from_system();
@@ -1343,7 +1357,7 @@ fn read_claude(state: &AppState, s: &Settings, bin: &Path) -> Result<Vec<tracker
     let mut best_err: Option<String> = None;
 
     for target in &targets {
-        if state.quitting.load(Ordering::SeqCst) {
+        if state.quitting.load(Ordering::SeqCst) || state.capture.wipes.load(Ordering::SeqCst) != epoch {
             return Err(DISCARDED.into());
         }
         let now = now_ms();
@@ -1352,7 +1366,7 @@ fn read_claude(state: &AppState, s: &Settings, bin: &Path) -> Result<Vec<tracker
             any_busy = true;
             continue;
         }
-        save_claude_last_reads(state, now);
+        save_claude_last_reads(state, epoch, now);
 
         let file = claude_signin::config_file(&env, &target.root);
         let signed_in = || claude_signin::signed_in(&file).ok().flatten();
@@ -1361,7 +1375,11 @@ fn read_claude(state: &AppState, s: &Settings, bin: &Path) -> Result<Vec<tracker
         let mut docs = managed.clone();
         docs.extend(cs::read_settings(&cs::settings_path(&target.root)));
         let own = env_own || cs::own_sign_in(&docs);
-        match claude_usage::query(bin, &work, target.config_dir.as_deref(), Duration::from_secs(30), now_ms()) {
+        let res = claude_usage::query(bin, &work, target.config_dir.as_deref(), Duration::from_secs(30), now_ms());
+        if state.quitting.load(Ordering::SeqCst) || state.capture.wipes.load(Ordering::SeqCst) != epoch {
+            return Err(DISCARDED.into());
+        }
+        match res {
             Ok(mut snaps) => {
                 if !own && before.is_some() && before == signed_in() {
                     snaps.iter_mut().for_each(|l| l.account = before.clone());
@@ -1609,7 +1627,7 @@ pub fn set(app: &AppHandle, kind: &str, on: bool) -> Result<String, String> {
             let bin = codex_binary(&settings).ok_or("codex_not_found")?;
             state.capture.codex.lock().unwrap().binary = Some(bin.to_string_lossy().into_owned());
             let epoch = state.capture.wipes.load(Ordering::SeqCst);
-            let snaps = read_codex(&state, &settings, &bin)?;
+            let snaps = read_codex(&state, &settings, &bin, epoch)?;
             store_limits(&state, epoch, &snaps)?;
             *state.capture.codex.lock().unwrap() =
                 PollStatus { binary: Some(bin.to_string_lossy().into_owned()), last_ok_ms: Some(now_ms()), last_error: None };
@@ -1626,7 +1644,7 @@ pub fn set(app: &AppHandle, kind: &str, on: bool) -> Result<String, String> {
             let bin = agy_binary(&settings).ok_or("agy_not_found")?;
             state.capture.antigravity.lock().unwrap().binary = Some(bin.to_string_lossy().into_owned());
             let epoch = state.capture.wipes.load(Ordering::SeqCst);
-            let snaps = read_antigravity(&state, &bin)?;
+            let snaps = read_antigravity(&state, &bin, epoch)?;
             store_limits(&state, epoch, &snaps)?;
             *state.capture.antigravity.lock().unwrap() =
                 PollStatus { binary: Some(bin.to_string_lossy().into_owned()), last_ok_ms: Some(now_ms()), last_error: None };
@@ -1643,7 +1661,7 @@ pub fn set(app: &AppHandle, kind: &str, on: bool) -> Result<String, String> {
             let bin = claude_binary(&settings).ok_or("claude_not_found")?;
             state.capture.claude.lock().unwrap().binary = Some(bin.to_string_lossy().into_owned());
             let epoch = state.capture.wipes.load(Ordering::SeqCst);
-            let read = match read_claude(&state, &settings, &bin) {
+            let read = match read_claude(&state, &settings, &bin, epoch) {
                 Ok(snaps) => {
                     store_limits(&state, epoch, &snaps)?;
                     true
@@ -1675,6 +1693,7 @@ pub fn set(app: &AppHandle, kind: &str, on: bool) -> Result<String, String> {
                 // chaining the new command
                 if cstate.statusline.as_ref().is_some_and(cs::statusline_in_place) {
                     persist(app, |s| s.capture.statusline = true)?;
+                    state.worker.send(crate::worker::Msg::Reconfigure);
                     return Ok("already".into());
                 }
             }
@@ -1682,6 +1701,7 @@ pub fn set(app: &AppHandle, kind: &str, on: bool) -> Result<String, String> {
             let file = claude_settings_file(&settings);
             let ch = cs::install_statusline(&mut cstate, &data_dir, &file, &statusline_command(&exe), now_ms()).map_err(code)?;
             persist(app, |s| s.capture.statusline = true)?;
+            state.worker.send(crate::worker::Msg::Reconfigure);
             Ok(if ch.previous.is_some() { "enabled_chained".into() } else { "enabled".into() })
         }
         ("statusline", false) => {
@@ -1689,6 +1709,7 @@ pub fn set(app: &AppHandle, kind: &str, on: bool) -> Result<String, String> {
             // a failed revert keeps both the record and the setting, so it can be retried
             let note = outcome_text(cs::uninstall_statusline(&mut cstate, &data_dir).map_err(code)?);
             persist(app, |s| s.capture.statusline = false)?;
+            state.worker.send(crate::worker::Msg::Reconfigure);
             Ok(note.into())
         }
         ("otel", true) => {
@@ -2084,7 +2105,7 @@ fn start_antigravity_poller(app: &AppHandle) {
             // known before the read, so a failed one can still show where the CLI is
             state.capture.antigravity.lock().unwrap().binary = Some(bin.to_string_lossy().into_owned());
             let epoch = state.capture.wipes.load(Ordering::SeqCst);
-            match read_antigravity(&state, &bin).and_then(|snaps| store_limits(&state, epoch, &snaps)) {
+            match read_antigravity(&state, &bin, epoch).and_then(|snaps| store_limits(&state, epoch, &snaps)) {
                 Ok(()) => {
                     quick_retries = 0;
                     failures = 0;
@@ -2200,7 +2221,7 @@ fn start_claude_poller(app: &AppHandle) {
             // known before the read, so a failed one can still show where the CLI is
             state.capture.claude.lock().unwrap().binary = Some(bin.to_string_lossy().into_owned());
             let epoch = state.capture.wipes.load(Ordering::SeqCst);
-            match read_claude(&state, &s, &bin).and_then(|snaps| store_limits(&state, epoch, &snaps)) {
+            match read_claude(&state, &s, &bin, epoch).and_then(|snaps| store_limits(&state, epoch, &snaps)) {
                 Ok(()) => {
                     failures = 0;
                     let mut c = state.capture.claude.lock().unwrap();
@@ -2331,7 +2352,7 @@ pub fn start(app: &AppHandle) {
             // known before the read, so a failed one can still show where the CLI is
             state.capture.codex.lock().unwrap().binary = Some(bin.to_string_lossy().into_owned());
             let epoch = state.capture.wipes.load(Ordering::SeqCst);
-            match read_codex(&state, &s, &bin).and_then(|snaps| store_limits(&state, epoch, &snaps)) {
+            match read_codex(&state, &s, &bin, epoch).and_then(|snaps| store_limits(&state, epoch, &snaps)) {
                 Ok(()) => {
                     quick_retries = 0;
                     failures = 0;
@@ -2639,5 +2660,18 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(codex_err, codex_limits::NO_PLAN_LIMITS);
+
+        // DISCARDED aborts immediately even when an earlier profile succeeded or returned a higher-ranked error
+        let ag_discarded = read_antigravity_profiles(&profiles, |home| match home {
+            None => Ok(vec![snap(Provider::Google, Tool::Antigravity)]),
+            Some(_) => Err(DISCARDED.into()),
+        });
+        assert_eq!(ag_discarded.unwrap_err(), DISCARDED);
+
+        let codex_discarded = read_codex_homes(&homes, |home| match home {
+            None => Ok(vec![snap(Provider::OpenAI, Tool::Codex)]),
+            Some(_) => Err(DISCARDED.into()),
+        });
+        assert_eq!(codex_discarded.unwrap_err(), DISCARDED);
     }
 }

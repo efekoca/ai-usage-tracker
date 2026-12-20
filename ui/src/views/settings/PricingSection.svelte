@@ -806,7 +806,7 @@
     color: var(--accent-text);
   }
   /* a row's state and its Undo or Remove wrap below the name together */
-  .own {
+  .model .own {
     display: inline-flex;
     align-items: baseline;
     gap: 8px;
@@ -930,7 +930,7 @@
     font-size: 12px;
     color: var(--ink-3);
   }
-  .own {
+  .miss .own {
     display: flex;
     flex-wrap: wrap;
     gap: 10px;

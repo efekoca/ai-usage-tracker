@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tracker_core::capture::claude_settings as cs;
 use tracker_core::capture::refresh_hook as rh;
 use tracker_core::model::{LimitStop, Tool};
@@ -281,8 +281,8 @@ fn info(state: &AppState) -> ResumeInfo {
 }
 
 #[tauri::command]
-pub async fn limit_resume_info(state: State<'_, AppState>) -> Result<ResumeInfo, String> {
-    Ok(info(&state))
+pub async fn limit_resume_info(app: AppHandle) -> Result<ResumeInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || info(&app.state::<AppState>())).await.map_err(|e| e.to_string())
 }
 
 /// Adds our hook to Claude Code's settings, or brings one already there up to date. A record of a
@@ -313,26 +313,30 @@ pub async fn set_limit_resume(window: WebviewWindow, app: AppHandle, on: bool) -
     if window.label() != crate::windows::MAIN {
         return Err("not_allowed".into());
     }
-    let state = app.state::<AppState>();
-    if on {
-        install(&app)?;
-    } else {
-        let guard = crate::capture::state_lock();
-        let mut st = cs::read_state(&state.data_dir).map_err(crate::capture::code)?;
-        cs::uninstall_hook(&mut st, cs::Hook::Resume, &state.data_dir).map_err(crate::capture::code)?;
-        drop(guard);
-        // every hook goes, one not heard from lately too: it would be woken if the switch went on again
-        for dir in crate::refresh::hook_dirs(&state) {
-            for session in rh::limit_hooks(&dir) {
-                rh::retire_limit(&dir, &session);
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if on {
+            install(&app)?;
+        } else {
+            let guard = crate::capture::state_lock();
+            let mut st = cs::read_state(&state.data_dir).map_err(crate::capture::code)?;
+            cs::uninstall_hook(&mut st, cs::Hook::Resume, &state.data_dir).map_err(crate::capture::code)?;
+            drop(guard);
+            // every hook goes, one not heard from lately too: it would be woken if the switch went on again
+            for dir in crate::refresh::hook_dirs(&state) {
+                for session in rh::limit_hooks(&dir) {
+                    rh::retire_limit(&dir, &session);
+                }
             }
+            BOOK.lock().unwrap().signaled.clear();
         }
-        BOOK.lock().unwrap().signaled.clear();
-    }
-    let s = state.update_settings(|s| s.limit_resume = on)?;
-    let _ = app.emit("settings-changed", &s);
-    let _ = app.emit("data-changed", ());
-    Ok(info(&state))
+        let s = state.update_settings(|s| s.limit_resume = on)?;
+        let _ = app.emit("settings-changed", &s);
+        let _ = app.emit("data-changed", ());
+        Ok(info(&state))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Calls off one conversation: its hook goes, and it stays where the limit stopped it.
@@ -344,9 +348,12 @@ pub async fn cancel_limit_resume(window: WebviewWindow, app: AppHandle, session_
     if !rh::valid_session(&session_id) {
         return Err("not_waiting".into());
     }
-    call_off(&app.state::<AppState>(), &session_id);
-    let _ = app.emit("data-changed", ());
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        call_off(&app.state::<AppState>(), &session_id);
+        let _ = app.emit("data-changed", ());
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// The conversation's hook goes, and it stays where the limit stopped it.

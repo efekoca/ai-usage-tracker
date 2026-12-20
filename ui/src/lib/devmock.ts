@@ -993,7 +993,7 @@ function mockCaches(dropped = false) {
 function mockPanelData() {
   const usage = (tokens: number, cost: number, sessions: number, hit: number) => ({ tokens, cost_usd: cost, sessions, prompt: 1_000_000, cache_read: hit * 10_000 })
   return {
-    limits: limits().map((l) => ({ provider: l.provider, limit_id: l.limit_id, window: l.window, used_pct: l.used_pct, state: l.state, resets_at: l.resets_at, forecast: l.forecast, account: l.account, active: l.active, blocked: l.blocked })),
+    limits: limits().map((l) => ({ provider: l.provider, limit_id: l.limit_id, window: l.window, window_minutes: l.window_minutes, used_pct: l.used_pct, state: l.state, resets_at: l.resets_at, forecast: l.forecast, account: l.account, active: l.active, blocked: l.blocked })),
     usage: [usage(18_400_000, 12.84, 4, 81), usage(412_000_000, 286.1, 23, 84), usage(1_900_000_000, 1204, 96, 86)],
     opencode: ocMissing ? null : [usage(552_000, 0.26, 1, 64), usage(2_900_000, 1.43, 3, 71), usage(12_000_000, 5.76, 9, 73)],
     last_scan_ms: Date.now() - 42_000,
@@ -1173,7 +1173,7 @@ export function installMock() {
           return null
         case 'get_widget_data': {
           const per = (tok: number, cost: number) => ({ tokens: tok, cost_usd: cost, has_unpriced: false, tools: [{ tool: 'claude_code', tokens: tok * 0.75, cost_usd: cost * 0.83, has_unpriced: false }, { tool: 'codex', tokens: tok * 0.15, cost_usd: cost * 0.12, has_unpriced: false }, { tool: 'antigravity', tokens: tok * 0.07, cost_usd: cost * 0.03, has_unpriced: false }, ...(ocMissing ? [] : [{ tool: 'opencode', tokens: tok * 0.03, cost_usd: cost * 0.02, has_unpriced: false }])] })
-          return { today: per(18_400_000, 12.84), days7: per(96_000_000, 71.3), month1: per(402_000_000, 288.1), limits: limits().map((l) => ({ provider: l.provider, limit_id: l.limit_id, window: l.window, used_pct: l.used_pct, state: l.state, accuracy: l.accuracy, resets_at: l.resets_at, observed_ms: l.observed_ms, account: l.account, active: l.active, blocked: l.blocked })), providers: ['anthropic', 'openai', 'google'], opencode: !ocMissing, accounts: knownAccounts(), updated_ms: Date.now() - 60000, cache: settings.cache_widget ? (([c, ...more]) => (c ? { project: c.project, expires_ms: c.expires_ms, ttl_ms: c.ttl_ms, more: more.length } : null))(mockCaches()) : null }
+          return { today: per(18_400_000, 12.84), days7: per(96_000_000, 71.3), month1: per(402_000_000, 288.1), limits: limits().map((l) => ({ provider: l.provider, limit_id: l.limit_id, window: l.window, window_minutes: l.window_minutes, used_pct: l.used_pct, state: l.state, accuracy: l.accuracy, resets_at: l.resets_at, observed_ms: l.observed_ms, account: l.account, active: l.active, blocked: l.blocked })), providers: ['anthropic', 'openai', 'google'], opencode: !ocMissing, accounts: knownAccounts(), updated_ms: Date.now() - 60000, cache: settings.cache_widget ? (([c, ...more]) => (c ? { project: c.project, expires_ms: c.expires_ms, ttl_ms: c.ttl_ms, more: more.length } : null))(mockCaches()) : null }
         }
         case 'live_caches':
           return mockCaches()

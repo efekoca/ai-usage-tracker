@@ -130,4 +130,30 @@ describe('a provider tile', () => {
       vi.useRealTimers()
     }
   })
+
+  it('draws elapsed-time pace markers on horizontal and vertical limit bar tiles', () => {
+    const provBar = { ...tile, kind: 'provider', provider: 'anthropic', size: 'm', style: 'bar' } as PanelModule
+    const smallBar = { ...tile, kind: 'limit', provider: 'anthropic', window: 'five_hour', size: 's', style: 'bar' } as PanelModule
+    const five = { ...limit('anthropic', 'five_hour'), window_minutes: 300, used_pct: 87, resets_at: Math.round((now + 37 * 60_000) / 1000) }
+    const week = { ...limit('anthropic', 'seven_day'), window_minutes: 10080, used_pct: 61, resets_at: Math.round((now + 33 * 3600_000) / 1000) }
+
+    const renderMode = (limit_display: 'used' | 'remaining') => {
+      const target = document.body.appendChild(document.createElement('div'))
+      const s = { ...settings, limit_display, widget: { warn_at: 80, high_at: 95 }, panel: { value: 'app', modules: [provBar, smallBar] }, account_names: {} } as unknown as Settings
+      const c = mount(PanelGrid, { target, props: { modules: [provBar, smallBar], data: { limits: [five, week] } as unknown as PanelData, settings: s, now } })
+      flushSync()
+      done.push(() => {
+        unmount(c)
+        target.remove()
+      })
+      const vmarkVal = target.querySelector<HTMLElement>('.vmark')!.style.getPropertyValue('--mark')
+      return {
+        marks: [...target.querySelectorAll<HTMLElement>('.bar-wrap .mark')].map((el) => Math.round(Number.parseFloat(el.style.left))),
+        vmark: Math.round(Number.parseFloat(vmarkVal)),
+      }
+    }
+
+    expect(renderMode('used')).toEqual({ marks: [88, 80], vmark: 88 })
+    expect(renderMode('remaining')).toEqual({ marks: [12, 20], vmark: 12 })
+  })
 })

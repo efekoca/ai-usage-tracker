@@ -246,8 +246,13 @@ pub fn query(bin: &Path, codex_home: Option<&Path>, timeout: Duration, now_ms: i
     let mut cmd = Command::new(bin);
     // even when the user's config.toml turns analytics on
     cmd.args(["-c", "analytics.enabled=false", "app-server"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    if let Some(home) = codex_home {
-        cmd.env("CODEX_HOME", home);
+    match codex_home {
+        Some(home) => {
+            cmd.env("CODEX_HOME", home);
+        }
+        None => {
+            cmd.env_remove("CODEX_HOME");
+        }
     }
     #[cfg(windows)]
     {

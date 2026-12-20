@@ -138,7 +138,7 @@
             {#if daily}
               <div class="part">
                 <h3>{t('cachemiss.byDay')}</h3>
-                <Columns dates={daily.dates} values={daily.values} series={daily.series} format={fmtInt} height={190} legend={false} ariaLabel={t('cachemiss.byDay')} xLabel={(k) => fmtDate(k, 'short')} />
+                <Columns dates={daily.dates} values={daily.values} series={daily.series} format={fmtInt} integerY height={190} legend={false} ariaLabel={t('cachemiss.byDay')} xLabel={(k) => fmtDate(k, 'short')} />
               </div>
             {/if}
           </div>

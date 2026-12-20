@@ -22,6 +22,7 @@
   import { api, type LiveCache, type Settings } from '../../lib/api'
   import { fmtClock, fmtCompact, fmtInt, fmtMoney, fmtPct, fmtSpan, fmtTime, limitName, limitShown, named, t, toolLabel, windowLabel, type LimitMode } from '../../lib/i18n.svelte'
   import { nameAccount } from '../../lib/store.svelte'
+  import { elapsedPct } from '../../lib/limitRows'
   import { page } from '../../lib/page.svelte'
   import BrandIcon from '../BrandIcon.svelte'
   import Icon from '../Icon.svelte'
@@ -67,16 +68,20 @@
   )
   const short = (w: string) => t(`panel.window.${w}`)
 
-  type Shown = { value: number | null; used: number | null; text: string; sub: string; why: string; behind: boolean; locked: boolean }
+  type Shown = { value: number | null; used: number | null; mark: number | null; paceTitle: string; text: string; sub: string; why: string; behind: boolean; locked: boolean }
   function shown(l: PanelLimit | null): Shown {
     // its own percentage would read as room that a full week does not leave
-    if (live(l) && l.blocked) return { value: 0, used: null, text: '', sub: t('panel.why.locked'), why: t('panel.short.locked'), behind: false, locked: true }
+    if (live(l) && l.blocked) return { value: 0, used: null, mark: null, paceTitle: '', text: '', sub: t('panel.why.locked'), why: t('panel.short.locked'), behind: false, locked: true }
     if (live(l)) {
       const v = limitShown(l.used_pct, mode)
-      return { value: v, used: l.used_pct, text: fmtPct(v), sub: t(`panel.${mode}`), why: '', behind: l.state === 'behind', locked: false }
+      const current = l.state === 'fresh' || (l.state === 'behind' && l.used_pct >= 99.5)
+      const ran = current ? elapsedPct(l, now) : null
+      const mark = ran === null ? null : limitShown(ran, mode)
+      const paceTitle = mark === null ? '' : t(mode === 'remaining' ? 'limits.pace.remaining' : 'limits.pace.used', { time: fmtPct(mark), pct: fmtPct(v) })
+      return { value: v, used: l.used_pct, mark, paceTitle, text: fmtPct(v), sub: t(`panel.${mode}`), why: '', behind: l.state === 'behind', locked: false }
     }
     const k = !l ? 'none' : l.state === 'reset' ? 'reset' : 'stale'
-    return { value: null, used: null, text: '—', sub: t(`panel.why.${k}`), why: t(`panel.short.${k}`), behind: false, locked: false }
+    return { value: null, used: null, mark: null, paceTitle: '', text: '—', sub: t(`panel.why.${k}`), why: t(`panel.short.${k}`), behind: false, locked: false }
   }
   // a locked window says why where the others give their reset
   const note = (s: Shown, l: PanelLimit | null) => (s.locked ? s.why : resetLeft(l) ? `↻ ${resetLeft(l)}` : '')
@@ -201,7 +206,10 @@
 {#snippet val(s: Shown, size: number)}{#if s.locked}<Icon name="lock" {size} />{:else}{s.behind ? '~' : ''}{s.text}{/if}{/snippet}
 
 {#snippet bar(s: Shown, p: string)}
-  <span class="track"><span class="fill" style:width="{s.value ?? 0}%" style:background={color(s.used, p)}></span></span>
+  <span class="bar-wrap">
+    <span class="track"><span class="fill" style:width="{s.value ?? 0}%" style:background={color(s.used, p)}></span></span>
+    {#if s.mark !== null}<span class="mark" style:left="{s.mark}%" title={s.paceTitle || undefined}></span>{/if}
+  </span>
 {/snippet}
 
 {#if m.kind === 'action'}
@@ -223,6 +231,7 @@
     {#if m.size === 's'}
       {#if m.style === 'bar'}
         <span class="vfill" style:height="{s.value ?? 0}%" style:background={color(s.used, m.provider)}></span>
+        {#if s.mark !== null}<span class="vmark" style:--mark="{s.mark}%" title={s.paceTitle || undefined}></span>{/if}
         <span class="stack">
           <b class="num">{@render val(s, 14)}</b>
           <span class="tiny">{fable ? t('widget.fable') : short(m.window)}</span>
@@ -740,8 +749,13 @@
     }
   }
 
-  .forecast .track {
+  .forecast .bar-wrap {
     margin-top: 5px;
+  }
+  .bar-wrap {
+    position: relative;
+    display: block;
+    width: 100%;
   }
   .track {
     display: block;
@@ -757,6 +771,16 @@
     border-radius: 3px;
     transition: width 600ms var(--ease);
   }
+  .mark {
+    position: absolute;
+    top: -2px;
+    bottom: -2px;
+    width: 2px;
+    margin-left: -1px;
+    border-radius: 1px;
+    background: var(--ink);
+    box-shadow: 0 0 0 1px var(--surface);
+  }
   .vfill {
     position: absolute;
     left: 0;
@@ -764,6 +788,32 @@
     bottom: 0;
     opacity: 0.9;
     transition: height 600ms var(--ease);
+  }
+  .vmark {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: clamp(10px, var(--mark), calc(100% - 10px));
+    height: 2px;
+    margin-bottom: -1px;
+    pointer-events: none;
+  }
+  .vmark::before,
+  .vmark::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 8px;
+    border-radius: 1px;
+    background: var(--ink);
+    box-shadow: 0 0 0 1px var(--surface);
+  }
+  .vmark::before {
+    left: 3px;
+  }
+  .vmark::after {
+    right: 3px;
   }
   .stack {
     position: relative;

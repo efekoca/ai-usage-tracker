@@ -49,7 +49,10 @@ pub fn start(app: AppHandle) {
 /// Fetches the shared list and takes it when it is newer; `Ok(true)` when prices changed.
 pub async fn check(app: &AppHandle) -> Result<bool, String> {
     let result = match fetch().await {
-        Ok(text) => take(app, &text),
+        Ok(text) => {
+            let worker = app.clone();
+            tauri::async_runtime::spawn_blocking(move || take(&worker, &text)).await.map_err(|e| e.to_string())?
+        }
         Err(e) => Err(e),
     };
     let state = app.state::<AppState>();

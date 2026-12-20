@@ -57,6 +57,71 @@ describe('a column chart', () => {
     expect(s.getAttribute('aria-valuetext')).toMatch(/28.*Claude Code 1/)
     expect(t.querySelector('[role=option]')).toBeNull()
   })
+
+  it('supports min-max scaling, zoom controls, and omits controls when non-interactive', () => {
+    const sixDates = ['2026-11-25', '2026-11-26', '2026-11-27', '2026-11-28', '2026-11-29', '2026-11-30']
+    const sixVals = [{ a: 90 }, { a: 92 }, { a: 94 }, { a: 96 }, { a: 98 }, { a: 100 }]
+    const t = render(Columns, { dates: sixDates, values: sixVals, series, format: String, ariaLabel: 'Days' })
+    const yLabels = () => [...t.querySelectorAll('text.axis[x="-8"]')].map((e) => e.textContent)
+    expect(yLabels()[0]).toBe('0')
+
+    const fitBtn = [...t.querySelectorAll('.ctrls button')].find((b) => b.textContent?.trim() === 'Min–Max') as HTMLButtonElement
+    fitBtn.click()
+    flushSync()
+    expect(Number(yLabels()[0])).toBeGreaterThan(80)
+
+    const zoomIn = t.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!
+    zoomIn.click()
+    flushSync()
+    const reset = t.querySelector<HTMLButtonElement>('button[aria-label="Reset"]')
+    expect(reset).not.toBeNull()
+    expect(t.querySelectorAll('g.col').length).toBeLessThan(6)
+
+    reset!.click()
+    flushSync()
+    expect(t.querySelector('button[aria-label="Reset"]')).toBeNull()
+    expect(t.querySelectorAll('g.col')).toHaveLength(6)
+
+    const staticChart = render(Columns, { dates: sixDates, values: sixVals, series, format: String, ariaLabel: 'PDF', interactive: false })
+    expect(staticChart.querySelector('.ctrls')).toBeNull()
+  })
+
+  it('distinguishes click selection from brush zoom and aborts brush on pointercancel', () => {
+    const sixDates = ['2026-11-25', '2026-11-26', '2026-11-27', '2026-11-28', '2026-11-29', '2026-11-30']
+    const sixVals = [{ a: 10 }, { a: 20 }, { a: 30 }, { a: 40 }, { a: 50 }, { a: 60 }]
+    const onselect = vi.fn()
+    const t = render(Columns, { dates: sixDates, values: sixVals, series, format: String, ariaLabel: 'Days', onselect })
+    const hit = t.querySelector<SVGRectElement>('rect.hit')!
+    vi.spyOn(hit, 'getBoundingClientRect').mockReturnValue({ left: 100, top: 0, width: 600, height: 150, right: 700, bottom: 150, x: 100, y: 0, toJSON: () => ({}) })
+
+    // Plain click selects the bar under pointer
+    hit.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1, clientX: 150, bubbles: true }))
+    hit.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 1, clientX: 150, bubbles: true }))
+    flushSync()
+    expect(onselect).toHaveBeenCalledTimes(1)
+    expect(onselect).toHaveBeenCalledWith('2026-11-25')
+
+    // Drag-brush zooms in and never fires onselect
+    onselect.mockClear()
+    hit.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 2, clientX: 200, bubbles: true }))
+    hit.dispatchEvent(new PointerEvent('pointermove', { button: 0, pointerId: 2, clientX: 500, bubbles: true }))
+    flushSync()
+    expect(t.querySelector('rect.brush')).not.toBeNull()
+    hit.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 2, clientX: 500, bubbles: true }))
+    flushSync()
+    expect(onselect).not.toHaveBeenCalled()
+    expect(t.querySelector('button[aria-label="Reset"]')).not.toBeNull()
+
+    // Reset, then test pointercancel mid-brush does not zoom
+    t.querySelector<HTMLButtonElement>('button[aria-label="Reset"]')!.click()
+    flushSync()
+    hit.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 3, clientX: 200, bubbles: true }))
+    hit.dispatchEvent(new PointerEvent('pointermove', { button: 0, pointerId: 3, clientX: 500, bubbles: true }))
+    hit.dispatchEvent(new PointerEvent('pointercancel', { button: 0, pointerId: 3, clientX: 500, bubbles: true }))
+    flushSync()
+    expect(t.querySelector('rect.brush')).toBeNull()
+    expect(t.querySelector('button[aria-label="Reset"]')).toBeNull()
+  })
 })
 
 describe('an area chart', () => {
@@ -68,6 +133,33 @@ describe('an area chart', () => {
     press(s, 'ArrowLeft')
     expect(s.getAttribute('aria-valuetext')).toMatch(/Codex —, Claude Code 2, Total 2$/)
     expect(t.querySelector('.tip-row.total b')?.textContent).toBe('2')
+  })
+
+  it('auto-scales tight hit-rate series by min-max, toggles back to zero, and zooms in and out', () => {
+    const sevenDates = ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20']
+    const vals = [{ a: NaN }, { a: NaN }, { a: NaN }, { a: 98.4 }, { a: 98.1 }, { a: 99.0 }, { a: 98.8 }]
+    const t = render(AreaChart, { dates: sevenDates, values: vals, series, format: (v: number) => `${v.toFixed(1)}%`, maxBound: 100, pct: true, ariaLabel: 'Daily hit rate' })
+    const yLabels = () => [...t.querySelectorAll('text.axis[x="-8"]')].map((e) => e.textContent ?? '')
+    // default Min–Max fit expands around 98–99% instead of 0–100%
+    expect(yLabels().every((l) => !l.startsWith('0%'))).toBe(true)
+    expect(yLabels().some((l) => l.includes('98'))).toBe(true)
+
+    const zeroBtn = [...t.querySelectorAll('.ctrls button')].find((b) => b.textContent?.trim() === 'From 0') as HTMLButtonElement
+    zeroBtn.click()
+    flushSync()
+    expect(yLabels()[0]).toBe('0%')
+    expect(yLabels().at(-1)).toBe('100%')
+
+    const s = t.querySelector('svg[role=slider]')!
+    press(s, '+')
+    expect(t.querySelector('button[aria-label="Reset"]')).not.toBeNull()
+    press(s, '0')
+    expect(t.querySelector('button[aria-label="Reset"]')).toBeNull()
+
+    // Separate clip paths keep fills inside plot bounds while avoiding half-clipped 0%/100% strokes
+    const clips = [...t.querySelectorAll('clipPath')]
+    expect(clips.some((c) => c.id.endsWith('-area-clip'))).toBe(true)
+    expect(clips.some((c) => c.id.endsWith('-line-clip'))).toBe(true)
   })
 })
 
@@ -117,5 +209,23 @@ describe('a limit history chart', () => {
     press(s, 'End')
     expect(s.getAttribute('aria-valuemax')).toBe('1')
     expect(s.getAttribute('aria-valuetext')).toMatch(/ to .*Highest: 40%/)
+  })
+
+  it('toggles Y axis to min-max scale and zooms in on the time range', () => {
+    const w1 = { ...win(to - 10 * day, to - 9 * day, to - 9 * day), peak_pct: 72 }
+    const w2 = { ...win(to - 2 * day, to - 1 * day, to - 1 * day), peak_pct: 84 }
+    const t = render(WindowHistory, { windows: [w1, w2], fromMs: from, toMs: to, ariaLabel: 'Weekly' })
+    const yLabels = () => [...t.querySelectorAll('text.axis[x="-6"]')].map((e) => e.textContent)
+    expect(yLabels()).toEqual(['0%', '50%', '100%'])
+
+    const fitBtn = [...t.querySelectorAll('.ctrls button')].find((b) => b.textContent?.trim() === 'Min–Max') as HTMLButtonElement
+    fitBtn.click()
+    flushSync()
+    expect(yLabels()[0]).not.toBe('0%')
+
+    const zoomIn = t.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!
+    zoomIn.click()
+    flushSync()
+    expect(t.querySelector('button[aria-label="Reset"]')).not.toBeNull()
   })
 })
