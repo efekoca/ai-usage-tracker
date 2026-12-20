@@ -157,6 +157,7 @@
         values={colValues}
         series={colSeries}
         format={metric === 'tokens' ? fmtCompact : metric === 'cost' ? (v) => fmtMoney(v, { compact: true }) : fmtInt}
+        integerY={metric === 'events'}
         ariaLabel={t('daily.calendar')}
         {selected}
         onselect={(d) => (picked = d)}
@@ -202,6 +203,7 @@
               series={hourSeries}
               height={170}
               format={metric === 'tokens' ? fmtCompact : metric === 'cost' ? (v) => fmtMoney(v, { compact: true }) : fmtInt}
+              integerY={metric === 'events'}
               ariaLabel={t('days.hourly')}
               xLabel={(k) => fmtHour(Number(k))}
               labelStep={3}

@@ -2,7 +2,7 @@
   import { accountOf, app, latest, markTint, navigate, tint, toolColor } from '../lib/store.svelte'
   import { api, type Accuracy, type LimitView, type Provider, type Tips } from '../lib/api'
   import { fmtCompact, fmtDuration, fmtHour, fmtLimit, fmtMoney, fmtPct, fmtTime, fmtWhen, hourLabels, limitName, limitShown, limitWindow, listText, t, toolLabel, weekdayNames, windowLabel } from '../lib/i18n.svelte'
-  import { groupLimits, kindAt, pickHeadline } from '../lib/limitRows'
+  import { elapsedPct, groupLimits, kindAt, pickHeadline } from '../lib/limitRows'
   import { formatTip } from '../lib/tips'
   import StatTile from '../components/StatTile.svelte'
   import Segmented from '../components/Segmented.svelte'
@@ -152,8 +152,19 @@
             {/if}
           </div>
           {#if k === 'current' || k === 'estimate' || k === 'outdated'}
-            <div class="track" role="meter" aria-label={limitWindow(limitName(g.provider, g.limit_id, accountOf(main)), main.window)} aria-valuemin="0" aria-valuemax="100" aria-valuenow={limitShown(used, mode)} aria-valuetext={fmtLimit(used, mode)}>
-              <span class="fill {k === 'outdated' ? 'old' : level(used)}" style:width="{limitShown(used, mode)}%" style:--fill={color}></span>
+            {@const ran = k === 'current' ? elapsedPct(main, now) : null}
+            {@const mark = ran === null ? null : limitShown(ran, mode)}
+            <div class="bar-wrap">
+              <div class="track" role="meter" aria-label={limitWindow(limitName(g.provider, g.limit_id, accountOf(main)), main.window)} aria-valuemin="0" aria-valuemax="100" aria-valuenow={limitShown(used, mode)} aria-valuetext={fmtLimit(used, mode)}>
+                <span class="fill {k === 'outdated' ? 'old' : level(used)}" style:width="{limitShown(used, mode)}%" style:--fill={color}></span>
+              </div>
+              {#if mark !== null}
+                <span
+                  class="pace-mark"
+                  style:left="{mark}%"
+                  title={t(mode === 'remaining' ? 'limits.pace.remaining' : 'limits.pace.used', { time: fmtPct(mark), pct: fmtPct(limitShown(used, mode)) })}
+                ></span>
+              {/if}
             </div>
           {/if}
           {#if pick.rest.length || fill}
@@ -331,11 +342,24 @@
     font-size: 12px;
     color: var(--ink-3);
   }
+  .bar-wrap {
+    position: relative;
+  }
   .track {
     height: 6px;
     border-radius: 3px;
     background: var(--surface-hover);
     overflow: hidden;
+  }
+  .bar-wrap .pace-mark {
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    width: 2px;
+    margin-left: -1px;
+    border-radius: 1px;
+    background: var(--ink);
+    box-shadow: 0 0 0 1.5px var(--surface);
   }
   .fill {
     display: block;
@@ -404,7 +428,7 @@
     align-items: center;
     gap: 14px 18px;
   }
-  .mark {
+  .tip-card .mark {
     display: grid;
     place-items: center;
     width: 36px;

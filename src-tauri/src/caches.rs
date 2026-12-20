@@ -7,7 +7,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tracker_core::insights;
 use tracker_core::model::Tool;
 
@@ -179,9 +179,14 @@ pub fn label(c: &Cache, tr: bool) -> Option<String> {
 }
 
 #[tauri::command]
-pub async fn live_caches(state: State<'_, AppState>) -> Result<Vec<Cache>, String> {
-    let s = state.settings.read().unwrap().clone();
-    Ok(followed(&state, &s, chrono::Utc::now().timestamp_millis()))
+pub async fn live_caches(app: AppHandle) -> Result<Vec<Cache>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let s = state.settings.read().unwrap().clone();
+        followed(&state, &s, chrono::Utc::now().timestamp_millis())
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Stops following one conversation; the others and new ones are still followed.
@@ -202,13 +207,18 @@ pub async fn drop_cache(window: WebviewWindow, app: AppHandle, session_id: Strin
 
 /// The live caches the user stopped following, to offer them back one by one.
 #[tauri::command]
-pub async fn dropped_caches(state: State<'_, AppState>) -> Result<Vec<Cache>, String> {
-    let s = state.settings.read().unwrap().clone();
-    let dropped = DROPPED.lock().unwrap().clone();
-    if !s.cache_timer || dropped.is_empty() {
-        return Ok(Vec::new());
-    }
-    Ok(listed(&state, &s, chrono::Utc::now().timestamp_millis(), |id| dropped.iter().any(|d| d == id)))
+pub async fn dropped_caches(app: AppHandle) -> Result<Vec<Cache>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let s = state.settings.read().unwrap().clone();
+        let dropped = DROPPED.lock().unwrap().clone();
+        if !s.cache_timer || dropped.is_empty() {
+            return Vec::new();
+        }
+        listed(&state, &s, chrono::Utc::now().timestamp_millis(), |id| dropped.iter().any(|d| d == id))
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Follows one conversation again after the user stopped following it.
@@ -235,28 +245,33 @@ pub struct ProjectChoice {
 /// The projects to pick from: those Claude Code was used in over the last 30 days, the most recent
 /// first, then any picked earlier.
 #[tauri::command]
-pub async fn cache_project_choices(window: WebviewWindow, state: State<'_, AppState>) -> Result<Vec<ProjectChoice>, String> {
+pub async fn cache_project_choices(window: WebviewWindow, app: AppHandle) -> Result<Vec<ProjectChoice>, String> {
     if window.label() != crate::windows::MAIN {
         return Err("not_allowed".into());
     }
-    let (picked, hide_all) = {
-        let s = state.settings.read().unwrap();
-        (s.cache_picked.clone(), s.hide_project_names)
-    };
-    let store = state.db();
-    let recent = store.projects_used_since(Tool::ClaudeCode, chrono::Utc::now().timestamp_millis() - MONTH_MS).map_err(|e| e.to_string())?;
-    let projects: HashMap<i64, _> = store.projects().map_err(|e| e.to_string())?.into_iter().map(|p| (p.id, p)).collect();
-    let choice = |p: &tracker_core::store::ProjectRow| {
-        let hidden = hide_all || p.hidden;
-        ProjectChoice { id: p.id, path: p.path.clone(), name: if hidden { String::new() } else { p.name.clone() }, hidden }
-    };
-    let mut out: Vec<ProjectChoice> = recent.iter().filter_map(|id| projects.get(id)).map(choice).collect();
-    for p in projects.values() {
-        if picked.contains(&p.path) && !out.iter().any(|o| o.path == p.path) {
-            out.push(choice(p));
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let (picked, hide_all) = {
+            let s = state.settings.read().unwrap();
+            (s.cache_picked.clone(), s.hide_project_names)
+        };
+        let store = state.db();
+        let recent = store.projects_used_since(Tool::ClaudeCode, chrono::Utc::now().timestamp_millis() - MONTH_MS).map_err(|e| e.to_string())?;
+        let projects: HashMap<i64, _> = store.projects().map_err(|e| e.to_string())?.into_iter().map(|p| (p.id, p)).collect();
+        let choice = |p: &tracker_core::store::ProjectRow| {
+            let hidden = hide_all || p.hidden;
+            ProjectChoice { id: p.id, path: p.path.clone(), name: if hidden { String::new() } else { p.name.clone() }, hidden }
+        };
+        let mut out: Vec<ProjectChoice> = recent.iter().filter_map(|id| projects.get(id)).map(choice).collect();
+        for p in projects.values() {
+            if picked.contains(&p.path) && !out.iter().any(|o| o.path == p.path) {
+                out.push(choice(p));
+            }
         }
-    }
-    Ok(out)
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

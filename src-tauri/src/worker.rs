@@ -79,21 +79,27 @@ fn run(app: AppHandle, db_path: PathBuf, rx: std::sync::mpsc::Receiver<Msg>, tx:
     let mut watched = WatchPlan::default();
     let mut pending = true;
     let mut rewatch = true;
+    let mut watch_broken = false;
     let mut last_watch = Instant::now();
-    let refresh_watcher = |watcher: &mut Option<notify::RecommendedWatcher>, watched: &mut WatchPlan, last_watch: &mut Instant| {
-        let settings = app.state::<AppState>().settings.read().unwrap().clone();
+    let refresh_watcher = |watcher: &mut Option<notify::RecommendedWatcher>, watched: &mut WatchPlan, watch_broken: &mut bool, last_watch: &mut Instant| {
+        let state = app.state::<AppState>();
+        let settings = state.settings.read().unwrap().clone();
         let env = Env::from_system();
-        let want = watch_plan(&env, &settings);
-        if want != *watched || watcher.is_none() {
+        let want = watch_plan(&env, &settings, &state.data_dir);
+        if needs_watcher_rebuild(want != *watched, watcher.is_some(), *watch_broken, last_watch.elapsed()) {
+            if *watch_broken && watcher.is_some() {
+                log::warn!("file watcher reported an error; rebuilding it");
+            }
             *watcher = make_watcher(&want, tx.clone());
             *watched = want;
             *last_watch = Instant::now();
+            *watch_broken = false;
         }
     };
 
     loop {
         if watcher.is_none() || (rewatch && !pending) {
-            refresh_watcher(&mut watcher, &mut watched, &mut last_watch);
+            refresh_watcher(&mut watcher, &mut watched, &mut watch_broken, &mut last_watch);
             rewatch = false;
         }
         if pending {
@@ -102,13 +108,13 @@ fn run(app: AppHandle, db_path: PathBuf, rx: std::sync::mpsc::Receiver<Msg>, tx:
                 match rx.recv_timeout(left) {
                     Ok(Msg::Shutdown) => return,
                     Ok(Msg::Reconfigure) => rewatch = true,
-                    Ok(Msg::WatchFailed) => watch_failed(&mut watcher, &mut rewatch, &last_watch),
+                    Ok(Msg::WatchFailed) => watch_failed(&mut watcher, &mut rewatch, &mut watch_broken, &last_watch),
                     Ok(Msg::Scan) | Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
             }
             if rewatch || watcher.is_none() {
-                refresh_watcher(&mut watcher, &mut watched, &mut last_watch);
+                refresh_watcher(&mut watcher, &mut watched, &mut watch_broken, &mut last_watch);
                 rewatch = false;
             }
             // one bad file or bug must not end scanning for the rest of the session
@@ -125,7 +131,7 @@ fn run(app: AppHandle, db_path: PathBuf, rx: std::sync::mpsc::Receiver<Msg>, tx:
         match rx.recv_timeout(SAFETY_RESCAN) {
             Ok(Msg::Scan) => pending = true,
             Ok(Msg::WatchFailed) => {
-                watch_failed(&mut watcher, &mut rewatch, &last_watch);
+                watch_failed(&mut watcher, &mut rewatch, &mut watch_broken, &last_watch);
                 pending = true;
             }
             Ok(Msg::Reconfigure) => {
@@ -231,6 +237,9 @@ struct WatchPlan {
     provider_parents: HashMap<PathBuf, HashSet<OsString>>,
     /// Custom OpenCode database filenames and their `-wal` siblings.
     opencode_names: Vec<OsString>,
+    /// The app's own data directories (and MSIX copies) when awaited for `capture/`: direct
+    /// writes there (such as `tracker.db` / `tracker.db-wal`) must never trigger scans.
+    own_data_dirs: HashSet<PathBuf>,
 }
 
 fn norm_dir(p: &Path) -> PathBuf {
@@ -273,6 +282,16 @@ impl WatchPlan {
         }
         false
     }
+
+    fn is_relevant_event(&self, p: &Path) -> bool {
+        if !self.own_data_dirs.is_empty()
+            && let Some(parent) = p.parent()
+            && self.own_data_dirs.contains(&norm_dir(parent))
+        {
+            return false;
+        }
+        is_relevant(p, &self.opencode_names)
+    }
 }
 
 fn watch_or_await(raw_watches: &mut Vec<(PathBuf, bool)>, awaited_paths: &mut Vec<PathBuf>, dir: PathBuf, recursive: bool) {
@@ -310,11 +329,12 @@ fn watch_t3_driver(env: &Env, driver: &str, leaf: &str, provider_parent_dirs: &m
     }
 }
 
-fn watch_plan(env: &Env, s: &Settings) -> WatchPlan {
+fn watch_plan(env: &Env, s: &Settings, data_dir: &Path) -> WatchPlan {
     let on = |id| s.enabled_sources.contains(&id);
     let mut raw_watches: Vec<(PathBuf, bool)> = Vec::new();
     let mut awaited_paths: Vec<PathBuf> = Vec::new();
     let mut provider_parent_dirs: Vec<PathBuf> = Vec::new();
+    let mut own_data_dirs: HashSet<PathBuf> = HashSet::new();
 
     if on(SourceId::ClaudeCode) {
         for r in discovery::claude_config_roots(env, &s.extra_paths) {
@@ -333,8 +353,15 @@ fn watch_plan(env: &Env, s: &Settings) -> WatchPlan {
             watch_or_await(&mut raw_watches, &mut awaited_paths, d.join("claude-code-sessions"), true);
         }
     }
-    raw_watches.push((statusline::capture_dir(&crate_data_dir()), false));
-    raw_watches.extend(crate::capture::package_data_dirs(&crate_data_dir()).iter().map(|d| (statusline::capture_dir(d), false)));
+    if on(SourceId::ClaudeCode) && s.capture.statusline {
+        for d in std::iter::once(data_dir.to_path_buf()).chain(crate::capture::package_data_dirs(data_dir)) {
+            let cap = statusline::capture_dir(&d);
+            if !cap.is_dir() && d.is_dir() {
+                own_data_dirs.insert(norm_dir(&d));
+            }
+            watch_or_await(&mut raw_watches, &mut awaited_paths, cap, false);
+        }
+    }
     if on(SourceId::Codex) {
         for h in discovery::codex_homes(env, &s.extra_paths) {
             watch_or_await(&mut raw_watches, &mut awaited_paths, h.join("sessions"), true);
@@ -410,16 +437,12 @@ fn watch_plan(env: &Env, s: &Settings) -> WatchPlan {
     let mut watches: Vec<(PathBuf, bool)> = merged.into_iter().collect();
     watches.sort();
 
-    WatchPlan { watches, awaited, provider_parents, opencode_names: opencode_names(env) }
+    WatchPlan { watches, awaited, provider_parents, opencode_names: opencode_names(env), own_data_dirs }
 }
 
 #[cfg(test)]
 fn watch_roots(env: &Env, s: &Settings) -> Vec<(PathBuf, bool)> {
-    watch_plan(env, s).watches
-}
-
-fn crate_data_dir() -> PathBuf {
-    tracker_core::store::default_data_dir().unwrap_or_default()
+    watch_plan(env, s, Path::new("")).watches
 }
 
 /// The custom OpenCode database and its WAL by name: they need not end in `.db`.
@@ -450,7 +473,7 @@ fn make_watcher(plan: &WatchPlan, tx: Sender<Msg>) -> Option<notify::Recommended
         Ok(ev) => {
             if ev.paths.iter().any(|p| cb_plan.should_reconfigure(p)) {
                 let _ = tx.send(Msg::Reconfigure);
-            } else if ev.paths.iter().any(|p| is_relevant(p, &cb_plan.opencode_names)) {
+            } else if ev.paths.iter().any(|p| cb_plan.is_relevant_event(p)) {
                 let _ = tx.send(Msg::Scan);
             }
         }
@@ -469,8 +492,14 @@ fn make_watcher(plan: &WatchPlan, tx: Sender<Msg>) -> Option<notify::Recommended
     Some(w)
 }
 
-/// Rebuilt at most once per [`REWATCH_GAP`], so a persistent error cannot spin.
-fn watch_failed(watcher: &mut Option<notify::RecommendedWatcher>, rewatch: &mut bool, last_watch: &Instant) {
+fn needs_watcher_rebuild(want_changed: bool, has_watcher: bool, watch_broken: bool, elapsed: Duration) -> bool {
+    want_changed || !has_watcher || (watch_broken && elapsed >= REWATCH_GAP)
+}
+
+/// Rebuilt at most once per [`REWATCH_GAP`], so a persistent error cannot spin. If an error
+/// arrives inside the gap, `watch_broken` ensures the next refresh after the gap still rebuilds it.
+fn watch_failed(watcher: &mut Option<notify::RecommendedWatcher>, rewatch: &mut bool, watch_broken: &mut bool, last_watch: &Instant) {
+    *watch_broken = true;
     if last_watch.elapsed() >= REWATCH_GAP && watcher.take().is_some() {
         log::warn!("file watcher reported an error; rebuilding it");
         *rewatch = true;
@@ -534,7 +563,7 @@ mod tests {
             enabled_sources: vec![SourceId::ClaudeCode, SourceId::Codex, SourceId::Antigravity, SourceId::ClaudeDesktop],
             ..Default::default()
         };
-        let plan = watch_plan(&env, &s);
+        let plan = watch_plan(&env, &s, Path::new(""));
 
         // Parent watches are present for tool roots, ~/.gemini, and K2 provider parents.
         for expected in [&claude_root, &codex_root, &gemini, &ag_surface, &desktop, &k2_claude_parent, &k2_codex_parent, &k2_ag_parent, &existing_inst] {
@@ -568,12 +597,47 @@ mod tests {
         assert!(plan.should_reconfigure(&claude_root));
 
         // Recomputing the plan moves existing folders into data watches and clears them from awaited.
-        let updated = watch_plan(&env, &s);
+        let updated = watch_plan(&env, &s, Path::new(""));
         assert!(updated.watches.contains(&(claude_root.join("projects"), true)));
         assert!(updated.watches.contains(&(codex_root.join("sessions"), true)));
         assert!(updated.watches.contains(&(ag_surface.join("conversations"), false)));
         assert!(updated.watches.contains(&(desktop.join("claude-code-sessions"), true)));
         assert!(!updated.should_reconfigure(&claude_root.join("projects")));
         assert!(!updated.should_reconfigure(&k2_claude_parent.join("claudeAgent_new")));
+    }
+
+    #[test]
+    fn statusline_capture_dir_is_awaited_without_scanning_own_database_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("app-data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let env = Env::default();
+        let mut s = Settings { enabled_sources: vec![SourceId::ClaudeCode], ..Default::default() };
+        s.capture.statusline = true;
+
+        // Before `capture/` exists, `data_dir` is watched only to await `capture/`, and own DB writes are ignored.
+        let before = watch_plan(&env, &s, &data_dir);
+        assert!(before.watches.contains(&(data_dir.clone(), false)));
+        assert!(!before.is_relevant_event(&data_dir.join("tracker.db-wal")));
+        assert!(!before.is_relevant_event(&data_dir.join("tracker.db")));
+
+        let cap = statusline::capture_dir(&data_dir);
+        std::fs::create_dir_all(&cap).unwrap();
+        assert!(before.should_reconfigure(&cap));
+
+        // Once `capture/` exists, the watch moves to `capture/` and `data_dir` is no longer watched.
+        let after = watch_plan(&env, &s, &data_dir);
+        assert!(after.watches.contains(&(cap.clone(), false)));
+        assert!(!after.watches.contains(&(data_dir.clone(), false)));
+        assert!(after.is_relevant_event(&cap.join("statusline.jsonl")));
+    }
+
+    #[test]
+    fn watcher_failure_inside_gap_still_triggers_rebuild_once_gap_passes() {
+        assert!(!needs_watcher_rebuild(false, true, false, REWATCH_GAP));
+        assert!(!needs_watcher_rebuild(false, true, true, REWATCH_GAP.saturating_sub(Duration::from_secs(1))));
+        assert!(needs_watcher_rebuild(false, true, true, REWATCH_GAP));
+        assert!(needs_watcher_rebuild(false, false, false, Duration::ZERO));
+        assert!(needs_watcher_rebuild(true, true, false, Duration::ZERO));
     }
 }

@@ -215,6 +215,7 @@ pub struct PanelLimit {
     provider: Provider,
     limit_id: String,
     window: String,
+    window_minutes: Option<i64>,
     used_pct: Option<f64>,
     state: LimitState,
     resets_at: Option<i64>,
@@ -250,59 +251,70 @@ pub struct PanelData {
 /// Everything the panel's modules show; the Menu bar page's preview reads it too.
 #[tauri::command]
 pub async fn panel_data(app: AppHandle) -> Result<PanelData, String> {
-    let state = app.state::<AppState>();
-    let s = state.settings.read().unwrap().clone();
-    let providers = crate::commands::enabled_providers(&s);
-    let caches = crate::caches::followed(&state, &s, now_ms());
-    let (limits, accounts) = {
-        let store = state.db();
-        let book = state.book.read().unwrap();
-        // another account's limits show only in modules the user added for it
-        let limits = analytics::limits_view(&store, &book, now_ms(), &s.thresholds).map_err(|e| e.to_string())?.into_iter().filter(|l| l.active || l.account.is_some()).collect::<Vec<_>>();
-        (limits, crate::commands::known_accounts(&store)?)
-    };
-    let live = |p: Provider| {
-        let recent = |t: i64| now_ms() - t < analytics::LIVE_READING_MS;
-        limits.iter().any(|l| l.active && l.provider == p && l.used_pct.is_some() && matches!(l.state, LimitState::Fresh | LimitState::Behind) && l.observed_ms.is_some_and(recent))
-    };
-    let signed_out: Vec<Provider> = crate::capture::sign_ins(&app, &s).into_iter().filter(|&(p, st)| st == crate::capture::SignIn::Out && !live(p)).map(|(p, _)| p).collect();
-    let limits = limits
-        .into_iter()
-        .filter(|l| providers.contains(&l.provider) && tile_window(&l.window))
-        .map(|l| PanelLimit {
-            provider: l.provider,
-            limit_id: l.limit_id,
-            window: l.window,
-            used_pct: l.used_pct,
-            state: l.state,
-            resets_at: l.resets_at,
-            forecast: l.forecast,
-            account: l.account,
-            active: l.active,
-            blocked: l.blocked,
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let s = state.settings.read().unwrap().clone();
+        let providers = crate::commands::enabled_providers(&s);
+        let caches = crate::caches::followed(&state, &s, now_ms());
+        let (limits, accounts) = {
+            let store = state.db();
+            let book = state.book.read().unwrap();
+            // another account's limits show only in modules the user added for it
+            let limits = analytics::limits_view(&store, &book, now_ms(), &s.thresholds)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .filter(|l| l.active || l.account.is_some())
+                .collect::<Vec<_>>();
+            (limits, crate::commands::known_accounts(&store)?)
+        };
+        let live = |p: Provider| {
+            let recent = |t: i64| now_ms() - t < analytics::LIVE_READING_MS;
+            limits
+                .iter()
+                .any(|l| l.active && l.provider == p && l.used_pct.is_some() && matches!(l.state, LimitState::Fresh | LimitState::Behind) && l.observed_ms.is_some_and(recent))
+        };
+        let signed_out: Vec<Provider> = crate::capture::sign_ins(&app, &s).into_iter().filter(|&(p, st)| st == crate::capture::SignIn::Out && !live(p)).map(|(p, _)| p).collect();
+        let limits = limits
+            .into_iter()
+            .filter(|l| providers.contains(&l.provider) && tile_window(&l.window))
+            .map(|l| PanelLimit {
+                provider: l.provider,
+                limit_id: l.limit_id,
+                window: l.window,
+                window_minutes: l.window_minutes,
+                used_pct: l.used_pct,
+                state: l.state,
+                resets_at: l.resets_at,
+                forecast: l.forecast,
+                account: l.account,
+                active: l.active,
+                blocked: l.blocked,
+            })
+            .collect();
+        let (last_scan_ms, scanning) = {
+            let st = state.status.lock().unwrap();
+            (st.last_scan_ms, st.running)
+        };
+        let mut order: Vec<Provider> = providers.into_iter().collect();
+        order.sort_by_key(|p| p.as_str());
+        let (usage, opencode) = crate::tray::usage(&app, &s).map_or((None, None), |(u, o)| (Some(u), o));
+        Ok(PanelData {
+            limits,
+            usage,
+            opencode,
+            last_scan_ms,
+            scanning,
+            widget_visible: s.widget.visible,
+            update: state.updates.lock().unwrap().available.as_ref().map(|a| a.version.clone()),
+            providers: order,
+            signed_out,
+            accounts,
+            caches,
+            cache_refresh: crate::refresh::installed(&state),
         })
-        .collect();
-    let (last_scan_ms, scanning) = {
-        let st = state.status.lock().unwrap();
-        (st.last_scan_ms, st.running)
-    };
-    let mut order: Vec<Provider> = providers.into_iter().collect();
-    order.sort_by_key(|p| p.as_str());
-    let (usage, opencode) = crate::tray::usage(&app, &s).map_or((None, None), |(u, o)| (Some(u), o));
-    Ok(PanelData {
-        limits,
-        usage,
-        opencode,
-        last_scan_ms,
-        scanning,
-        widget_visible: s.widget.visible,
-        update: state.updates.lock().unwrap().available.as_ref().map(|a| a.version.clone()),
-        providers: order,
-        signed_out,
-        accounts,
-        caches,
-        cache_refresh: crate::refresh::installed(&state),
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// A module's button. Opening another window closes the panel; switches and rescans keep it.

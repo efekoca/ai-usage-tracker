@@ -248,4 +248,25 @@ describe('the Overview page', () => {
     expect(tile4.querySelector('.value')?.textContent).toBe('$25.00')
     expect(tile4.querySelector('.delta')).not.toBeNull()
   })
+
+  it('draws the elapsed-time marker on current limit bars and flips it in remaining mode', async () => {
+    const now = Date.now()
+    app.limits = [
+      limit({ window: 'five_hour', window_minutes: 300, used_pct: 86, resets_at: Math.round((now + 45 * 60_000) / 1000) }),
+      limit({ provider: 'openai', limit_id: 'codex', state: 'behind', used_pct: 46, resets_at: Math.round((now + 60 * 60_000) / 1000) }),
+    ]
+    const usedView = await render()
+    const usedRows = [...usedView.querySelectorAll('.lrow')]
+    const usedMark = usedRows[0].querySelector<HTMLElement>('.pace-mark')
+    expect(usedMark).not.toBeNull()
+    expect(usedMark!.classList.contains('mark')).toBe(false)
+    expect(Math.round(Number.parseFloat(usedMark!.style.left))).toBe(85)
+    expect(usedRows[1].querySelector('.pace-mark')).toBeNull()
+
+    app.settings = settings({ limit_display: 'remaining' })
+    const leftView = await render()
+    const leftMark = leftView.querySelector<HTMLElement>('.lrow .pace-mark')
+    expect(leftMark).not.toBeNull()
+    expect(Math.round(Number.parseFloat(leftMark!.style.left))).toBe(15)
+  })
 })

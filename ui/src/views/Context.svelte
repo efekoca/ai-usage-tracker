@@ -94,11 +94,13 @@
 
   <!-- the two charts share their heading row and plot frame, so their axes line up side by side -->
   <div class="grid2">
-    <section class="card">
+    <section class="card chart-card">
       <div class="chart-head"><h2>{t('context.dist')}</h2></div>
-      <Histogram {bars} bind:frame format={fmtInt} ariaLabel="{t('context.dist')}: {bars.map((b) => `${b.label} ${b.value}`).join(', ')}" />
+      <div class="chart-body">
+        <Histogram {bars} bind:frame format={fmtInt} ariaLabel="{t('context.dist')}: {bars.map((b) => `${b.label} ${b.value}`).join(', ')}" />
+      </div>
     </section>
-    <section class="card">
+    <section class="card chart-card">
       <div class="chart-head">
         <h2>{t('context.trend')}</h2>
         <span class="keys" aria-hidden="true">
@@ -106,7 +108,9 @@
         </span>
       </div>
       {#if c.daily.length > 0}
-        <AreaChart dates={trend.dates} values={trend.values} {series} sum={false} legend={false} {frame} format={fmtCompact} ariaLabel={t('context.trend')} />
+        <div class="chart-body">
+          <AreaChart dates={trend.dates} values={trend.values} {series} sum={false} legend={false} {frame} format={fmtCompact} ariaLabel={t('context.trend')} />
+        </div>
       {:else}
         <p class="muted small">{t('common.empty')}</p>
       {/if}
@@ -279,6 +283,13 @@
   }
   .grid2 > section {
     min-width: 0;
+  }
+  .chart-card {
+    display: flex;
+    flex-direction: column;
+  }
+  .chart-body {
+    margin-top: auto;
   }
   h2 {
     margin-bottom: 12px;

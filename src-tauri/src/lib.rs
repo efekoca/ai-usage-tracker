@@ -159,20 +159,33 @@ fn relaunched_outside_package() -> bool {
     std::process::Command::new(system_exe("explorer.exe")).arg(exe).spawn().is_ok()
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const RELAUNCH_FLAGS: &str = ".relaunch-flags";
+
+#[cfg(any(windows, test))]
+fn read_relaunch_flags(dirs: &[std::path::PathBuf], max_age: std::time::Duration) -> Vec<String> {
+    let mut best: Option<(std::time::Duration, String)> = None;
+    for dir in dirs {
+        let file = dir.join(RELAUNCH_FLAGS);
+        let age = std::fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        let text = std::fs::read_to_string(&file).ok();
+        let _ = std::fs::remove_file(&file);
+        if let (Some(age), Some(text)) = (age, text)
+            && age < max_age
+            && best.as_ref().is_none_or(|(cur, _)| age < *cur)
+        {
+            best = Some((age, text));
+        }
+    }
+    best.map(|(_, text)| text.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect()).unwrap_or_default()
+}
 
 /// The flags of a start that relaunched itself through Explorer moments ago; read once.
 fn relaunch_flags(data_dir: &std::path::Path) -> Vec<String> {
     #[cfg(windows)]
     {
-        let file = data_dir.join(RELAUNCH_FLAGS);
-        let fresh = std::fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a < std::time::Duration::from_secs(30));
-        let text = std::fs::read_to_string(&file).unwrap_or_default();
-        let _ = std::fs::remove_file(&file);
-        if fresh {
-            return text.lines().map(str::to_owned).collect();
-        }
+        let dirs: Vec<std::path::PathBuf> = std::iter::once(data_dir.to_owned()).chain(crate::capture::package_data_dirs(data_dir)).collect();
+        return read_relaunch_flags(&dirs, std::time::Duration::from_secs(30));
     }
     let _ = data_dir;
     Vec::new()
@@ -641,5 +654,19 @@ mod tests {
         // the sealed system volume is mounted read-only, like a disk image
         assert!(temporary_location(Path::new("/System/Applications/Calculator.app/Contents/MacOS/Calculator")));
         assert!(!temporary_location(&std::env::temp_dir()));
+    }
+
+    #[test]
+    fn relaunch_flags_reads_from_package_dirs_and_clears_all_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        let pkg = dir.path().join("pkg");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(pkg.join(super::RELAUNCH_FLAGS), "--autostart\n--toggle-widget\n").unwrap();
+        let got = super::read_relaunch_flags(&[real.clone(), pkg.clone()], std::time::Duration::from_secs(30));
+        assert_eq!(got, vec!["--autostart", "--toggle-widget"]);
+        assert!(!pkg.join(super::RELAUNCH_FLAGS).exists(), "consumed once");
+        assert!(super::read_relaunch_flags(&[real, pkg], std::time::Duration::from_secs(30)).is_empty());
     }
 }

@@ -266,6 +266,16 @@ fn may_run(s: &Settings) -> bool {
     s.window_opener.enabled && crate::capture::reads_allowed(s, &[SourceId::ClaudeCode])
 }
 
+struct RunningGuard(bool);
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            BOOK.lock().unwrap_or_else(|e| e.into_inner()).running = false;
+        }
+    }
+}
+
 /// One run at a time; its outcome is kept and the limits are read again.
 fn run_and_keep(app: &AppHandle, day: Option<String>) -> Option<Run> {
     let state = app.state::<AppState>();
@@ -280,10 +290,12 @@ fn run_and_keep(app: &AppHandle, day: Option<String>) -> Option<Run> {
         b.running = true;
         b.runs.clone()
     };
+    let mut running = RunningGuard(true);
     let done = run(app, day, &earlier, wipes);
     let _writing = state.writers.read().unwrap_or_else(|e| e.into_inner());
     let mut b = BOOK.lock().unwrap();
     b.running = false;
+    running.0 = false;
     let Some(done) = done else {
         log::info!("window opener: called off before the request");
         return None;
@@ -366,9 +378,12 @@ pub async fn open_window_now(window: WebviewWindow, app: AppHandle) -> Result<Op
     if window.label() != crate::windows::MAIN {
         return Err("not_allowed".into());
     }
-    let worker = app.clone();
-    tauri::async_runtime::spawn_blocking(move || run_and_keep(&worker, None)).await.map_err(|e| e.to_string())?.ok_or("running")?;
-    Ok(info(&app.state::<AppState>()))
+    tauri::async_runtime::spawn_blocking(move || {
+        run_and_keep(&app, None).ok_or_else(|| "running".to_owned())?;
+        Ok(info(&app.state::<AppState>()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// "Delete all data" takes the record of runs too.

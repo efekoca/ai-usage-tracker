@@ -3,6 +3,7 @@
   import { fmtCompact, fmtDec, fmtDuration, fmtMoney, fmtPct, fmtSpan, fmtTime, has, limitShown, lower, t, toolLabel, type LimitMode } from '../lib/i18n.svelte'
   import { nameAccount, toolColor } from '../lib/store.svelte'
   import { poolRank } from '../lib/pools'
+  import { elapsedPct } from '../lib/limitRows'
   import { page } from '../lib/page.svelte'
   import BrandIcon from './BrandIcon.svelte'
   import Icon from './Icon.svelte'
@@ -77,7 +78,9 @@
     const pct = known ? Math.max(0, Math.min(100, l.used_pct as number)) : null
     // a window that has reset keeps its past reset time
     const resets = !locked && l.resets_at !== null && l.resets_at * 1000 > now ? l.resets_at : null
-    return { pct, val: pct === null ? null : limitShown(pct, mode), last, locked, resets, estimated: l.accuracy === 'estimated', captured: l.accuracy === 'captured' }
+    const ran = known ? elapsedPct(l, now) : null
+    const mark = ran === null ? null : limitShown(ran, mode)
+    return { pct, val: pct === null ? null : limitShown(pct, mode), mark, last, locked, resets, estimated: l.accuracy === 'estimated', captured: l.accuracy === 'captured' }
   }
   // a tool's own color only for the calm range; warnings keep their colors
   const level = (pct: number, p: Provider) => (pct >= ws.high_at ? 'var(--critical)' : pct >= ws.warn_at ? 'var(--serious)' : colors?.[p] || 'var(--w-accent)')
@@ -250,7 +253,10 @@
             <span class="sub">{winShort(r.k)}{ws.show_reset_time && r.l.resets ? ` · ${fmtSpan(r.l.resets * 1000 - now)}` : ''}</span>
             <span class="pv num">{#if r.l.locked}<Icon name="lock" size={12} />{:else}{r.l.val !== null ? fmtPct(r.l.val) : r.l.last ? '?' : '—'}{r.l.estimated ? ' ≈' : ''}{/if}</span>
           </div>
-          <div class="bt"><span style="width:{r.l.val ?? 0}%;background:{r.l.pct !== null ? level(r.l.pct, p) : 'transparent'}"></span></div>
+          <div class="bt-wrap">
+            <div class="bt"><span style="width:{r.l.val ?? 0}%;background:{r.l.pct !== null ? level(r.l.pct, p) : 'transparent'}"></span></div>
+            {#if r.l.mark !== null}<span class="bm" style:left="{r.l.mark}%"></span>{/if}
+          </div>
         {/each}
       </div>
     {:else}
@@ -540,6 +546,9 @@
     font-size: calc(12px * var(--ts));
     font-weight: var(--nw);
   }
+  .bt-wrap {
+    position: relative;
+  }
   .bt {
     height: 5px;
     border-radius: 3px;
@@ -551,6 +560,17 @@
     height: 100%;
     border-radius: 3px;
     transition: width 600ms var(--ease);
+  }
+  .bm {
+    position: absolute;
+    top: -2px;
+    bottom: -2px;
+    width: 2px;
+    margin-left: -1px;
+    border-radius: 1px;
+    background: var(--ink);
+    box-shadow: 0 0 0 1px var(--surface);
+    pointer-events: none;
   }
   .textlimit {
     display: inline-flex;

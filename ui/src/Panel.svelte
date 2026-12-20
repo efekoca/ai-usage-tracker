@@ -99,6 +99,14 @@
     const clock = setInterval(() => (now = Date.now()), 15_000)
     return () => clearInterval(clock)
   })
+  // advance `now` right when the soonest active cache expires so PanelGrid shrinks its row span in sync
+  $effect(() => {
+    if (!page.visible || !data?.caches.length) return
+    const next = data.caches.map((c) => c.expires_ms).filter((t) => t > now).sort((a, b) => a - b)[0]
+    if (!next) return
+    const id = setTimeout(() => (now = Date.now()), Math.max(0, next - Date.now()) + 50)
+    return () => clearTimeout(id)
+  })
 
   const act = (a: string) => (a === 'rescan' ? rescan() : api.panelAction(a).catch(() => {}))
 

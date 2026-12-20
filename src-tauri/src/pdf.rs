@@ -124,11 +124,22 @@ pub fn start_weekly(app: AppHandle) {
                     let file = dir.join(format!("AI-Usage_{from}_{to}.pdf"));
                     let saved = state.db().setting(LAST_WEEK_SAVED).ok().flatten().is_some_and(|w| w == from.to_string());
                     if !saved && !file.exists() {
+                        let epoch = state.capture.wipes.load(std::sync::atomic::Ordering::SeqCst);
                         let r = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| render(&app, &from.to_string(), &to.to_string(), &file));
                         match r {
                             Ok(()) => {
-                                let _ = state.db().set_setting(LAST_WEEK_SAVED, &from.to_string());
-                                log::info!("weekly summary saved");
+                                let _writing = state.writers.read().unwrap_or_else(|e| e.into_inner());
+                                let keep = {
+                                    let current = state.settings.read().unwrap();
+                                    state.capture.wipes.load(std::sync::atomic::Ordering::SeqCst) == epoch && current.onboarded && current.weekly_report_auto
+                                };
+                                if keep {
+                                    let _ = state.db().set_setting(LAST_WEEK_SAVED, &from.to_string());
+                                    log::info!("weekly summary saved");
+                                } else {
+                                    let _ = std::fs::remove_file(&file);
+                                    log::info!("weekly summary discarded after data wipe or disable");
+                                }
                             }
                             Err(e) => log::warn!("weekly summary failed: {e}"),
                         }

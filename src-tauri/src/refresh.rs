@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tracker_core::capture::claude_settings as cs;
 use tracker_core::capture::refresh_hook as rh;
 
@@ -270,7 +270,7 @@ pub async fn refresh_cache(window: WebviewWindow, app: AppHandle, session_id: St
     if window.label() != crate::windows::MAIN && window.label() != crate::panel::PANEL {
         return Err("not_allowed".into());
     }
-    refresh_now(&app, &session_id)
+    tauri::async_runtime::spawn_blocking(move || refresh_now(&app, &session_id)).await.map_err(|e| e.to_string())?
 }
 
 /// Switches one conversation's automatic refresh, over the setting, until the app restarts.
@@ -316,8 +316,8 @@ fn info(state: &AppState) -> RefreshInfo {
 }
 
 #[tauri::command]
-pub async fn cache_refresh_info(state: State<'_, AppState>) -> Result<RefreshInfo, String> {
-    Ok(info(&state))
+pub async fn cache_refresh_info(app: AppHandle) -> Result<RefreshInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || info(&app.state::<AppState>())).await.map_err(|e| e.to_string())
 }
 
 /// Adds our hook to Claude Code's settings, or brings one already there up to date. A record of a
@@ -348,24 +348,28 @@ pub async fn set_cache_refresh(window: WebviewWindow, app: AppHandle, on: bool) 
     if window.label() != crate::windows::MAIN {
         return Err("not_allowed".into());
     }
-    let state = app.state::<AppState>();
-    if on {
-        install(&app)?;
-    } else {
-        let guard = crate::capture::state_lock();
-        let mut st = cs::read_state(&state.data_dir).map_err(crate::capture::code)?;
-        cs::uninstall_refresh_hook(&mut st, &state.data_dir).map_err(crate::capture::code)?;
-        drop(guard);
-        // switched by hand for one conversation: gone with the hook too
-        BOOK.lock().unwrap().auto.clear();
-        if state.settings.read().unwrap().cache_auto {
-            let s = state.update_settings(|s| s.cache_auto = false)?;
-            let _ = app.emit("settings-changed", &s);
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if on {
+            install(&app)?;
+        } else {
+            let guard = crate::capture::state_lock();
+            let mut st = cs::read_state(&state.data_dir).map_err(crate::capture::code)?;
+            cs::uninstall_refresh_hook(&mut st, &state.data_dir).map_err(crate::capture::code)?;
+            drop(guard);
+            // switched by hand for one conversation: gone with the hook too
+            BOOK.lock().unwrap().auto.clear();
+            if state.settings.read().unwrap().cache_auto {
+                let s = state.update_settings(|s| s.cache_auto = false)?;
+                let _ = app.emit("settings-changed", &s);
+            }
         }
-    }
-    crate::tray::refresh_soon();
-    let _ = app.emit("data-changed", ());
-    Ok(info(&state))
+        crate::tray::refresh_soon();
+        let _ = app.emit("data-changed", ());
+        Ok(info(&state))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// "Delete all data" takes the refresh log and the prompt times the hooks kept too.

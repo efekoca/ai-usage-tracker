@@ -175,6 +175,7 @@
           {series}
           format={fmtCompact}
           height={190}
+          interactive={false}
           ariaLabel={t(monthly ? 'rep.monthly' : 'rep.daily')}
           xLabel={monthly ? (k) => fmtDate(k, 'month') : undefined}
           tipLabel={monthly ? (k) => fmtDate(k, 'monthLong') : undefined}

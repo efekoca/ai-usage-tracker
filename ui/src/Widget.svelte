@@ -63,12 +63,18 @@
   })
 
   onMount(() => {
+    let alive = true
     ;(async () => {
-      const [i, s] = await Promise.all([api.appInfo(), api.getSettings()])
-      info = i
-      settings = s
-      apply(s)
-      await load()
+      try {
+        const [i, s] = await Promise.all([api.appInfo(), api.getSettings()])
+        if (!alive) return
+        info = i
+        settings = s
+        apply(s)
+        await load()
+      } catch {
+        /* retry on next settings-changed or timer tick */
+      }
     })()
     const subs = [
       on('data-changed', update),
@@ -84,6 +90,7 @@
     const ro = new ResizeObserver(() => fit())
     if (host) ro.observe(host)
     return () => {
+      alive = false
       ro.disconnect()
       clearInterval(id)
       document.removeEventListener('visibilitychange', update)
@@ -109,12 +116,12 @@
     }
   }
   function pointerup() {
-    if (down && settings?.widget.click_action !== 'none') api.openMain()
+    if (down && settings?.widget.click_action !== 'none') api.openMain().catch(() => {})
     down = null
   }
   function menu(e: MouseEvent) {
     e.preventDefault()
-    api.widgetMenu()
+    api.widgetMenu().catch(() => {})
   }
 </script>
 

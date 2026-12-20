@@ -1,7 +1,10 @@
 <script lang="ts">
+  import { scaleLinear } from 'd3-scale'
   import { api, type SessionRow, type SessionTimeline, type TimelineRequest } from '../lib/api'
   import { app } from '../lib/store.svelte'
   import { agentLabel, fmtClock, fmtCompact, fmtDuration, fmtInt, fmtMoney, fmtPct, t } from '../lib/i18n.svelte'
+  import { clampRange, computeYDomain, computeYTicks, isZoomed, panRange, wheelZoomFactor, zoomRange, type Range, type ScaleMode } from '../lib/chartZoom'
+  import ChartControls from './charts/ChartControls.svelte'
 
   let { session }: { session: SessionRow } = $props()
 
@@ -35,19 +38,49 @@
   let width = $state(0)
   let hover = $state<number | null>(null)
   let tipH = $state(0)
+  let scaleMode = $state<ScaleMode>('zero')
+  let zoomView = $state<Range | null>(null)
+  let drag = $state<
+    | { kind: 'brush'; x0: number; x1: number; moved: boolean }
+    | { kind: 'pan'; startX: number; range: Range; moved: boolean }
+    | null
+  >(null)
 
   const reqs = $derived(data?.requests ?? [])
   const calls = $derived(data?.calls ?? [])
   const n = $derived(reqs.length)
 
-  const scale = $derived.by(() => {
-    const top = Math.max(1, ...reqs.map((r) => r.context))
-    const raw = top / 3
-    const mag = 10 ** Math.floor(Math.log10(raw))
-    const step = Math.max(1, [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw) ?? raw)
-    return { step, max: step * 3 }
+  const fullX = $derived<Range>([0, Math.max(1, n)])
+  const minSpan = $derived(Math.min(4, fullX[1]))
+  const canZoom = $derived(n > 4)
+
+  let lastTimelineKey = ''
+  $effect(() => {
+    const k = `${session.session_id}:${n}`
+    if (k !== lastTimelineKey) {
+      lastTimelineKey = k
+      zoomView = null
+      drag = null
+    }
   })
-  const hgt = (v: number) => Math.round((PLOT * v) / scale.max)
+
+  const vx = $derived<Range>(zoomView ? clampRange(zoomView, fullX, minSpan) : fullX)
+  const zoomed = $derived(isZoomed(vx, fullX))
+  const canZoomIn = $derived(canZoom && vx[1] - vx[0] > minSpan + 1e-6)
+  const visStart = $derived(Math.max(0, Math.floor(vx[0])))
+  const visEnd = $derived(Math.min(n - 1, Math.ceil(vx[1]) - 1))
+  const vReqs = $derived(visEnd >= visStart ? reqs.slice(visStart, visEnd + 1) : [])
+  const vn = $derived(vReqs.length)
+  const vHover = $derived(hover !== null && hover >= visStart && hover <= visEnd ? hover - visStart : null)
+
+  const yDomain = $derived(
+    computeYDomain(
+      vReqs.map((r) => r.context),
+      { mode: scaleMode, minBound: 0 },
+    ),
+  )
+  const yScale = $derived(scaleLinear().domain(yDomain).range([BASE, TOP]))
+  const barTop = (v: number) => Math.max(TOP, Math.min(BASE - 1, Math.round(yScale(v))))
   /** A subagent may have no name, but always has its own thread. */
   const sub = (r: TimelineRequest) => !!r.agent || !!r.thread
   const agentOf = (r: TimelineRequest) => r.agent ?? 'subagent'
@@ -65,15 +98,15 @@
   }
 
   const geo = $derived.by(() => {
-    const pauses = new Set(reqs.map((r, i) => (i > 0 && r.ts_ms - reqs[i - 1].ts_ms >= PAUSE_MS ? i : -1)).filter((i) => i > 0))
+    const pauses = new Set(vReqs.map((r, i) => (i > 0 && r.ts_ms - vReqs[i - 1].ts_ms >= PAUSE_MS ? i : -1)).filter((i) => i > 0))
     const plotW = Math.max(0, width - L)
     const gap = pauses.size ? Math.min(36, (plotW * 0.2) / pauses.size) : 0
-    const step = n ? (plotW - gap * pauses.size) / n : 0
+    const step = vn ? (plotW - gap * pauses.size) / vn : 0
     const pad = step >= 8 ? 4 : step >= 4 ? 2 : step >= 2 ? 1 : 0
     const bw = Math.max(1, Math.floor(step - pad))
     const xs: number[] = []
     let shift = 0
-    for (let i = 0; i < n; i++) {
+    for (let i = 0; i < vn; i++) {
       if (pauses.has(i)) shift += gap
       xs.push(Math.round(L + shift + step * i + pad / 2))
     }
@@ -88,16 +121,21 @@
   }
 
   const bars = $derived(
-    reqs.map((r, i) => {
+    vReqs.map((r, i) => {
       const x = geo.xs[i]
-      const top = BASE - Math.max(1, hgt(r.context))
+      const top = barTop(r.context)
       if (r.rewritten <= 0) return { body: column(x, top, BASE), cap: '', agent: sub(r) }
-      const split = Math.min(BASE - 2, top + Math.max(2, hgt(r.rewritten)))
+      if (top >= BASE - 2) return { body: '', cap: column(x, top, BASE), agent: sub(r) }
+      const split = Math.min(BASE - 2, Math.max(top + 2, Math.round(yScale(Math.max(yDomain[0], r.context - r.rewritten)))))
       return { body: `M${x} ${BASE}V${split + 1}H${x + geo.bw}V${BASE}Z`, cap: column(x, top, split), agent: sub(r) }
     }),
   )
 
-  const grid = $derived([1, 2, 3].map((k) => ({ y: BASE - hgt(scale.step * k) + 0.5, label: fmtCompact(scale.step * k) })))
+  const grid = $derived(
+    computeYTicks(yScale, fmtCompact, { count: 3 })
+      .filter((tk) => tk.value > yDomain[0] + 1e-9 || scaleMode === 'fit')
+      .map((tk) => ({ y: Math.round(yScale(tk.value)) + 0.5, label: tk.label })),
+  )
 
   /** A pause's length sits in the time row under its gap, which is too narrow to hold it. */
   const breaks = $derived.by(() => {
@@ -105,7 +143,7 @@
     return geo.pauses.map((i) => {
       const from = geo.xs[i - 1] + geo.bw
       const cx = (from + geo.xs[i]) / 2
-      let label = geo.gap >= 30 ? fmtDuration(reqs[i].ts_ms - reqs[i - 1].ts_ms) : ''
+      let label = geo.gap >= 30 ? fmtDuration(vReqs[i].ts_ms - vReqs[i - 1].ts_ms) : ''
       const half = label ? textW(label, 400) / 2 : 0
       const x = Math.min(Math.max(cx, L + half), width - half)
       if (label && x - half < end + 8) label = ''
@@ -115,13 +153,13 @@
   })
 
   const ticks = $derived.by(() => {
-    if (!n) return []
+    if (!vn) return []
     const taken = breaks.filter((b) => b.label).map((b) => [b.cx - b.half - 8, b.cx + b.half + 8])
     const out: { x: number; label: string }[] = []
-    for (const i of [...new Set([0, 1, 2, 3, 4, 5].map((k) => Math.round((k * (n - 1)) / 5)))]) {
+    for (const i of [...new Set([0, 1, 2, 3, 4, 5].map((k) => Math.round((k * (vn - 1)) / 5)))]) {
       const x = geo.xs[i] + geo.bw / 2
       if (out.length && x - out[out.length - 1].x < 64) continue
-      const label = fmtClock(reqs[i].ts_ms)
+      const label = fmtClock(vReqs[i].ts_ms)
       const half = textW(label, 400) / 2
       if (taken.some(([a, b]) => x + half > a && x - half < b)) continue
       out.push({ x, label })
@@ -131,22 +169,22 @@
 
   const notes = $derived.by(() => {
     const out: { x: number; top: number; text: string; cls: string; anchor: string }[] = []
-    reqs.forEach((r, i) => {
+    vReqs.forEach((r, i) => {
       const text = r.rewritten > 0 ? t('timeline.note.rewrite') : r.compacted ? t('timeline.note.compact') : ''
       if (!text) return
       const x = geo.xs[i] + geo.bw / 2
       if (out.length && x - out[out.length - 1].x < NOTE_GAP) return
       const anchor = x < L + 80 ? 'start' : x > width - 80 ? 'end' : 'middle'
-      out.push({ x, top: BASE - Math.max(1, hgt(r.context)), text, cls: r.rewritten > 0 ? 'rewrite' : 'compact', anchor })
+      out.push({ x, top: barTop(r.context), text, cls: r.rewritten > 0 ? 'rewrite' : 'compact', anchor })
     })
     return out
   })
 
   /** Each subagent run: the requests of its thread, which can interleave with others; without a thread, one agent's requests in a row. */
-  const runs = $derived.by(() => {
+  function collectRuns(list: TimelineRequest[]) {
     const out: { agent: string; thread: string | null; idx: number[] }[] = []
     const byThread = new Map<string, (typeof out)[number]>()
-    reqs.forEach((r, i) => {
+    list.forEach((r, i) => {
       if (!sub(r)) return
       const known = r.thread ? byThread.get(r.thread) : undefined
       if (known) return known.idx.push(i)
@@ -157,10 +195,12 @@
       out.push(run)
     })
     return out
-  })
+  }
+  const runs = $derived(collectRuns(reqs))
+  const visRuns = $derived(collectRuns(vReqs))
   /** Runs that overlap share one bracket: subagents working at once interleave their requests. */
   const groups = $derived.by(() => {
-    const spans = runs
+    const spans = visRuns
       .map((run) => ({ a: geo.xs[run.idx[0]], b: geo.xs[run.idx[run.idx.length - 1]] + geo.bw, runs: 1, n: run.idx.length }))
       .sort((p, q) => p.a - q.a)
     const out: typeof spans = []
@@ -191,7 +231,7 @@
       for (let x = p; x <= q; x++) sky[x] = Math.min(sky[x], y)
     }
     const CAP = 11
-    reqs.forEach((r, i) => raise(geo.xs[i], geo.xs[i] + geo.bw, BASE - Math.max(1, hgt(r.context))))
+    vReqs.forEach((r, i) => raise(geo.xs[i], geo.xs[i] + geo.bw, barTop(r.context)))
     // a note points at one column, so it goes nearest to it
     const placedNotes = notes.map((note) => {
       const lw = textW(note.text, 500)
@@ -226,7 +266,12 @@
     }
     return lo
   }
-  const strip = $derived(calls.map((c) => ({ x: geo.xs[slotOf(c.ts_ms)] + geo.bw / 2, failed: c.failed === true })))
+  const strip = $derived(
+    calls
+      .map((c) => ({ slot: slotOf(c.ts_ms), failed: c.failed === true }))
+      .filter((c) => c.slot >= visStart && c.slot <= visEnd)
+      .map((c) => ({ x: geo.xs[c.slot - visStart] + geo.bw / 2, failed: c.failed })),
+  )
   const failedCalls = $derived(calls.filter((c) => c.failed === true))
 
   const prompt = $derived(reqs.reduce((a, r) => a + r.cache_read + r.cache_write + fresh(r), 0))
@@ -293,11 +338,11 @@
   })
   let allEvents = $state(false)
 
-  const hr = $derived(hover === null ? null : reqs[hover])
+  const hr = $derived(vHover === null ? null : vReqs[vHover])
   const tip = $derived.by(() => {
-    if (hover === null || !hr) return null
-    const cx = geo.xs[hover] + geo.bw / 2
-    const top = BASE - Math.max(1, hgt(hr.context)) + layout.lift
+    if (vHover === null || !hr) return null
+    const cx = geo.xs[vHover] + geo.bw / 2
+    const top = barTop(hr.context) + layout.lift
     const above = top - 14 - tipH
     // above the column when it fits, else beside it
     const left = Math.max(0, above >= 0 ? Math.min(cx - 106, width - 212) : cx + 16 + 212 <= width ? cx + 16 : cx - 16 - 212)
@@ -305,25 +350,121 @@
     return { left, top: above >= 0 ? above : 4, note, cls: hr.rewritten > 0 ? 'rewrite' : sub(hr) ? 'agent' : '' }
   })
 
-  function move(e: PointerEvent) {
+  const plotW = $derived(Math.max(10, width - L))
+  function anchorRatio(): number {
+    if (vHover !== null && vn > 0) return (vHover + 0.5) / vn
+    return 0.5
+  }
+  function doZoom(factor: number, ratio = anchorRatio()) {
+    if (!canZoom) return
+    const next = zoomRange(vx, fullX, factor, ratio, minSpan)
+    zoomView = isZoomed(next, fullX) ? next : null
+  }
+  function resetZoom() {
+    zoomView = null
+  }
+  function keepVisible(idx: number) {
+    if (!zoomed) return
+    if (idx < vx[0]) zoomView = panRange(vx, fullX, idx - vx[0])
+    else if (idx + 1 > vx[1]) zoomView = panRange(vx, fullX, idx + 1 - vx[1])
+  }
+  function hitX(e: PointerEvent | WheelEvent): number {
     const box = (e.currentTarget as SVGElement).getBoundingClientRect()
-    const px = L + e.clientX - box.left
+    const rel = box.width > 0 ? ((e.clientX - box.left) / box.width) * plotW : e.clientX - box.left
+    return Math.max(0, Math.min(plotW, rel))
+  }
+  function indexAtX(relX: number): number {
+    const px = L + relX
     let lo = 0
-    let hi = n - 1
+    let hi = vn - 1
     while (lo < hi) {
       const mid = Math.floor((lo + hi) / 2)
       if (geo.xs[mid] + geo.bw / 2 < px) lo = mid + 1
       else hi = mid
     }
-    const i = lo > 0 && Math.abs(geo.xs[lo - 1] + geo.bw / 2 - px) < Math.abs(geo.xs[lo] + geo.bw / 2 - px) ? lo - 1 : lo
-    if (i !== hover) hover = i
+    return lo > 0 && Math.abs(geo.xs[lo - 1] + geo.bw / 2 - px) < Math.abs(geo.xs[lo] + geo.bw / 2 - px) ? lo - 1 : lo
+  }
+  function onDown(e: PointerEvent) {
+    if (!canZoom || e.button !== 0) return
+    const px = hitX(e)
+    ;(e.currentTarget as Element).setPointerCapture?.(e.pointerId)
+    drag = zoomed && !e.shiftKey ? { kind: 'pan', startX: px, range: vx, moved: false } : { kind: 'brush', x0: px, x1: px, moved: false }
+  }
+  function move(e: PointerEvent) {
+    const relX = hitX(e)
+    if (drag) {
+      if (drag.kind === 'brush') {
+        const moved = drag.moved || Math.abs(relX - drag.x0) >= 6
+        drag = { ...drag, x1: relX, moved }
+        if (moved) hover = null
+        return
+      }
+      const dx = relX - drag.startX
+      const moved = drag.moved || Math.abs(dx) >= 4
+      drag = { ...drag, moved }
+      if (moved) {
+        hover = null
+        const span = drag.range[1] - drag.range[0]
+        zoomView = panRange(drag.range, fullX, (-dx / plotW) * span)
+        return
+      }
+    }
+    if (!vn) return
+    const global = visStart + indexAtX(relX)
+    if (global !== hover) hover = global
+  }
+  function onUp(e: PointerEvent) {
+    if (!drag) return
+    const cur = drag
+    drag = null
+    const el = e.currentTarget as Element
+    if (el.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture(e.pointerId)
+    if (cur.kind === 'brush' && cur.moved && vn > 0) {
+      const a = visStart + indexAtX(Math.min(cur.x0, cur.x1))
+      const b = visStart + indexAtX(Math.max(cur.x0, cur.x1)) + 1
+      if (b - a > 1e-6) {
+        const next = clampRange([a, b], fullX, minSpan)
+        zoomView = isZoomed(next, fullX) ? next : null
+      }
+    }
+  }
+  function onCancel(e: PointerEvent) {
+    drag = null
+    const el = e.currentTarget as Element
+    if (el.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture(e.pointerId)
+  }
+  function onWheel(e: WheelEvent) {
+    if (!canZoom) return
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault()
+      doZoom(wheelZoomFactor(e), hitX(e) / plotW)
+    } else if (zoomed && Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+      e.preventDefault()
+      const span = vx[1] - vx[0]
+      zoomView = panRange(vx, fullX, (e.deltaX / plotW) * span)
+    }
   }
 
-  // the arrow keys move through the requests, and a screen reader hears each one
+  // the arrow keys move through the requests, and +/-/0 zoom
   const STEPS: Record<string, number> = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 10, PageDown: -10 }
   function key(e: KeyboardEvent) {
     if (!n) return
-    const at = hover ?? n - 1
+    if (canZoom && (e.key === '+' || e.key === '=')) {
+      e.preventDefault()
+      doZoom(0.65)
+      return
+    }
+    if (canZoom && e.key === '-') {
+      e.preventDefault()
+      doZoom(1 / 0.65)
+      return
+    }
+    if (canZoom && e.key === '0' && zoomed) {
+      e.preventDefault()
+      resetZoom()
+      return
+    }
+    const at = hover ?? Math.min(n - 1, Math.max(0, visEnd))
     let i: number
     if (e.key in STEPS) i = Math.min(n - 1, Math.max(0, at + STEPS[e.key]))
     else if (e.key === 'Home') i = 0
@@ -334,6 +475,7 @@
     }
     e.preventDefault()
     hover = i
+    keepVisible(i)
   }
   const spoken = $derived.by(() => {
     const r = reqs[hover ?? n - 1]
@@ -357,6 +499,16 @@
         <span>{t('timeline.stat.max')} <b>{fmtCompact(maxContext)}</b></span>
         <span>{t('timeline.stat.hit')} <b>{fmtPct(hit, 1)}</b></span>
       </span>
+      <ChartControls
+        {scaleMode}
+        onscale={(next) => (scaleMode = next)}
+        {canZoom}
+        {zoomed}
+        {canZoomIn}
+        onzoomin={() => doZoom(0.65)}
+        onzoomout={() => doZoom(1 / 0.65)}
+        onreset={resetZoom}
+      />
     {/if}
   </div>
   {#if failed}
@@ -380,7 +532,7 @@
       aria-valuenow={(hover ?? n - 1) + 1}
       aria-valuetext={spoken}
       onkeydown={key}
-      onfocus={() => hover === null && (hover = n - 1)}
+      onfocus={() => hover === null && (hover = Math.min(n - 1, Math.max(0, visEnd)))}
       onblur={() => (hover = null)}
     >
       {#if width}
@@ -395,11 +547,14 @@
             {#if b.label}<text class="bracket-label" x={b.x} y={b.y} text-anchor="middle">{b.label}</text>{/if}
           {/each}
           {#each bars as b, i (i)}
-            <g class:dim={hover !== null && hover !== i}>
-              <path class={b.agent ? 'agent' : 'read'} d={b.body} />
+            <g class:dim={vHover !== null && vHover !== i}>
+              {#if b.body}<path class={b.agent ? 'agent' : 'read'} d={b.body} />{/if}
               {#if b.cap}<path class="write" d={b.cap} />{/if}
             </g>
           {/each}
+          {#if drag?.kind === 'brush' && drag.moved}
+            <rect class="brush" x={L + Math.min(drag.x0, drag.x1)} y={TOP} width={Math.abs(drag.x1 - drag.x0)} height={PLOT} />
+          {/if}
           {#each layout.notes as note (note.x)}
             <line class="note-line {note.cls}" x1={note.x} x2={note.x} y1={note.y + 6} y2={note.top - 4} />
             <text class="note {note.cls}" x={note.x} y={note.y} text-anchor={note.anchor}>{note.text}</text>
@@ -418,7 +573,26 @@
               <rect class="call" class:failed={c.failed} x={c.x - (c.failed ? 1.5 : 1)} y={BASE + (c.failed ? 36 : 39)} width={c.failed ? 3 : 2} height={c.failed ? 14 : 8} rx="1" />
             {/each}
           {/if}
-          <rect class="hit" x={L} y="0" width={Math.max(0, width - L)} height={BASE} role="presentation" onpointermove={move} onpointerleave={() => (hover = null)} />
+          <rect
+            class="hit"
+            class:can-zoom={canZoom && !zoomed}
+            class:can-pan={canZoom && zoomed}
+            class:panning={drag?.kind === 'pan' && drag.moved}
+            x={L}
+            y="0"
+            width={Math.max(0, width - L)}
+            height={BASE}
+            role="presentation"
+            onpointerdown={onDown}
+            onpointermove={move}
+            onpointerup={onUp}
+            onpointercancel={onCancel}
+            onpointerleave={() => {
+              if (!drag) hover = null
+            }}
+            ondblclick={resetZoom}
+            onwheel={onWheel}
+          />
           </g>
         </svg>
         {#if tip && hr}
@@ -483,7 +657,10 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 8px 20px;
+    gap: 8px 16px;
+  }
+  .head :global(.ctrls) {
+    margin-left: 0;
   }
   h3 {
     margin: 0;
@@ -606,8 +783,23 @@
     fill: var(--critical);
     opacity: 1;
   }
+  .brush {
+    fill: color-mix(in srgb, var(--accent) 16%, transparent);
+    stroke: var(--accent);
+    stroke-width: 1;
+    pointer-events: none;
+  }
   .hit {
     fill: transparent;
+  }
+  .hit.can-zoom {
+    cursor: crosshair;
+  }
+  .hit.can-pan {
+    cursor: grab;
+  }
+  .hit.panning {
+    cursor: grabbing;
   }
   .tip {
     position: absolute;
