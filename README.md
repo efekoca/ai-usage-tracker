@@ -8,7 +8,7 @@ A private app for Windows, macOS, and Linux that reads the usage logs your AI to
 
 [![Download for Windows, macOS, and Linux](https://img.shields.io/badge/Download-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-2563eb?style=for-the-badge)](../../releases/latest)
 
-![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square&logo=windows&logoColor=white) ![macOS 11+](https://img.shields.io/badge/macOS-11%2B-000000?style=flat-square&logo=apple&logoColor=white) ![Linux x86_64](https://img.shields.io/badge/Linux-x86__64-FCC624?style=flat-square&logo=linux&logoColor=black) [![License: MIT](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
+![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square&logo=windows&logoColor=white) ![macOS 11+](https://img.shields.io/badge/macOS-11%2B-000000?style=flat-square&logo=apple&logoColor=white) ![Linux x86_64](https://img.shields.io/badge/Linux-x86__64-FCC624?style=flat-square&logo=linux&logoColor=black) [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-64748b?style=flat-square)](LICENSE)
 
 [Features](#features), [Install](#install), [Privacy](#privacy), [How it works](#how-it-works), [Build from source](#build-from-source), [Türkçe](README.tr.md)
 
@@ -323,4 +323,4 @@ See [CODE_SIGNING.md](CODE_SIGNING.md).
 
 ## License
 
-[MIT](LICENSE)
+[Apache-2.0](LICENSE)

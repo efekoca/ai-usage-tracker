@@ -8,7 +8,7 @@ Windows, macOS ve Linux için, verilerinizi bilgisayarınızda tutan bir uygulam
 
 [![Windows, macOS ve Linux için indir](https://img.shields.io/badge/%C4%B0ndir-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-2563eb?style=for-the-badge)](../../releases/latest)
 
-![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square&logo=windows&logoColor=white) ![macOS 11+](https://img.shields.io/badge/macOS-11%2B-000000?style=flat-square&logo=apple&logoColor=white) ![Linux x86_64](https://img.shields.io/badge/Linux-x86__64-FCC624?style=flat-square&logo=linux&logoColor=black) [![Lisans: MIT](https://img.shields.io/badge/lisans-MIT-64748b?style=flat-square)](LICENSE)
+![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square&logo=windows&logoColor=white) ![macOS 11+](https://img.shields.io/badge/macOS-11%2B-000000?style=flat-square&logo=apple&logoColor=white) ![Linux x86_64](https://img.shields.io/badge/Linux-x86__64-FCC624?style=flat-square&logo=linux&logoColor=black) [![Lisans: Apache 2.0](https://img.shields.io/badge/lisans-Apache%202.0-64748b?style=flat-square)](LICENSE)
 
 [Özellikler](#özellikler), [Kurulum](#kurulum), [Gizlilik](#gizlilik), [Nasıl çalışır](#nasıl-çalışır), [Kaynaktan derleme](#kaynaktan-derleme), [English](README.md)
 
@@ -323,4 +323,4 @@ Bkz. [CODE_SIGNING.md](CODE_SIGNING.md).
 
 ## Lisans
 
-[MIT](LICENSE)
+[Apache-2.0](LICENSE)
