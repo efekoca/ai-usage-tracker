@@ -5,6 +5,7 @@
   import { labelWidth, stepIndex } from '../../lib/axis'
   import { clampRange, computeYDomain, computeYTicks, isZoomed, panRange, wheelZoomFactor, zoomRange, type Range, type ScaleMode } from '../../lib/chartZoom'
   import ChartControls from './ChartControls.svelte'
+  import ChartNavigator from './ChartNavigator.svelte'
 
   let {
     windows,
@@ -25,14 +26,18 @@
   } = $props()
 
   let width = $state(480)
-  let hover: number | null = $state(null)
+  let hoverKey: string | null = $state(null)
+  let pinnedKey: string | null = $state(null)
   let scaleOverride = $state<ScaleMode | null>(null)
   let zoomView = $state<Range | null>(null)
   let drag = $state<
-    | { kind: 'brush'; x0: number; x1: number; moved: boolean }
-    | { kind: 'pan'; startX: number; range: Range; moved: boolean }
+    | { kind: 'brush'; x0: number; x1: number; clientX0: number; moved: boolean }
+    | { kind: 'pan'; startX: number; clientX0: number; range: Range; moved: boolean }
     | null
   >(null)
+  let suppressClick = false
+  let preClickPin: string | null = null
+  let preClickAt = 0
 
   const uid = `h${Math.random().toString(36).slice(2, 8)}`
   const scale = $derived<ScaleMode>(scaleOverride ?? defaultScale)
@@ -47,6 +52,8 @@
     if (k !== lastRangeKey) {
       lastRangeKey = k
       zoomView = null
+      hoverKey = null
+      pinnedKey = null
       drag = null
     }
   })
@@ -100,10 +107,36 @@
     return Array.from({ length: n + 1 }, (_, i) => vx[0] + ((vx[1] - vx[0]) * i) / n)
   })
 
-  const hi = $derived(hover !== null && hover < bars.length ? hover : null)
+  const winKey = (w: WindowRecord) => `${w.first_ms}:${w.resets_at_ms ?? 0}`
+  const hoverIdx = $derived(hoverKey ? bars.findIndex((b) => winKey(b.w) === hoverKey) : -1)
+  const activePin = $derived(pinnedKey ? bars.findIndex((b) => winKey(b.w) === pinnedKey) : -1)
+  const hi = $derived(hoverIdx >= 0 ? hoverIdx : activePin >= 0 ? activePin : null)
+  const setHoverIdx = (idx: number | null) => {
+    hoverKey = idx !== null && bars[idx] ? winKey(bars[idx].w) : null
+  }
+  const clampTipX = (px: number, pad: number) => (width < pad * 2 ? width / 2 : Math.min(Math.max(px, pad), width - pad))
+  const rangeText = $derived(zoomed ? `${tickLabel(vx[0])} – ${tickLabel(vx[1])}` : '')
+  const miniSeries = $derived.by(() => {
+    const bins = 60
+    const out = new Array<number>(bins).fill(0)
+    for (const w of windows) {
+      const s = w.start_ms ?? w.first_ms
+      const e = endOf(w)
+      if (e < fullX[0] || s > fullX[1]) continue
+      const b0 = Math.max(0, Math.min(bins - 1, Math.floor(((s - fullX[0]) / fullSpan) * bins)))
+      const b1 = Math.max(b0, Math.min(bins - 1, Math.floor(((e - fullX[0]) / fullSpan) * bins)))
+      for (let i = b0; i <= b1; i++) out[i] = Math.max(out[i], w.peak_pct)
+    }
+    return out
+  })
 
   function anchorRatio(): number {
     if (hi !== null && bars[hi]) return Math.max(0, Math.min(1, (bars[hi].x0 + bars[hi].bw / 2) / iw))
+    if (bars.length) {
+      const first = bars[0].x0
+      const last = bars[bars.length - 1].x0 + bars[bars.length - 1].bw
+      return Math.max(0, Math.min(1, (first + last) / (2 * iw)))
+    }
     return 0.5
   }
   function doZoom(factor: number, ratio = anchorRatio()) {
@@ -114,9 +147,17 @@
   function resetZoom() {
     zoomView = null
   }
+  function onDblClick() {
+    if (!zoomed) return
+    resetZoom()
+    if (Date.now() - preClickAt < 500) {
+      pinnedKey = preClickPin
+      preClickAt = 0
+    }
+  }
 
   let hitRect: SVGRectElement | undefined = $state()
-  function localX(e: PointerEvent | WheelEvent): number {
+  function localX(e: PointerEvent | WheelEvent | MouseEvent): number {
     const r = (hitRect ?? (e.currentTarget as Element)).getBoundingClientRect()
     const rel = r.width > 0 ? ((e.clientX - r.left) / r.width) * iw : e.clientX - r.left
     return Math.max(0, Math.min(iw, rel))
@@ -136,32 +177,50 @@
     }
     return best
   }
+  const brushPreview = $derived.by(() => {
+    if (drag?.kind !== 'brush' || !drag.moved) return null
+    const left = Math.min(drag.x0, drag.x1)
+    const right = Math.max(drag.x0, drag.x1)
+    const a = x.invert(left)
+    const b = x.invert(right)
+    const fmt = (ms: number) => (b - a < 3 * 864e5 ? fmtDateTime(ms) : fmtDate(ms, 'short'))
+    return {
+      left,
+      width: Math.max(0, right - left),
+      cx: (left + right) / 2,
+      label: `${fmt(a)} – ${fmt(b)}`,
+    }
+  })
+
   function onDown(e: PointerEvent) {
-    if (!canZoom || e.button !== 0) return
+    if (e.button !== 0) return
+    suppressClick = false
     const px = localX(e)
     ;(e.currentTarget as Element).setPointerCapture?.(e.pointerId)
-    drag = zoomed && !e.shiftKey ? { kind: 'pan', startX: px, range: vx, moved: false } : { kind: 'brush', x0: px, x1: px, moved: false }
+    const shouldPan = zoomed && (e.shiftKey || !canZoomIn)
+    drag = shouldPan ? { kind: 'pan', startX: px, clientX0: e.clientX, range: vx, moved: false } : { kind: 'brush', x0: px, x1: px, clientX0: e.clientX, moved: false }
   }
   function onMove(e: PointerEvent) {
     const px = localX(e)
     if (drag) {
       if (drag.kind === 'brush') {
-        const moved = drag.moved || Math.abs(px - drag.x0) >= 6
+        if (!canZoomIn) return
+        const moved = drag.moved || Math.abs(e.clientX - drag.clientX0) >= 8
         drag = { ...drag, x1: px, moved }
-        if (moved) hover = null
+        if (moved) hoverKey = null
         return
       }
       const dx = px - drag.startX
-      const moved = drag.moved || Math.abs(dx) >= 4
+      const moved = drag.moved || Math.abs(e.clientX - drag.clientX0) >= 6
       drag = { ...drag, moved }
       if (moved) {
-        hover = null
+        hoverKey = null
         const span = drag.range[1] - drag.range[0]
         zoomView = panRange(drag.range, fullX, (-dx / iw) * span)
         return
       }
     }
-    hover = barAtX(px)
+    setHoverIdx(barAtX(px))
   }
   function onUp(e: PointerEvent) {
     if (!drag) return
@@ -169,17 +228,37 @@
     drag = null
     const el = e.currentTarget as Element
     if (el.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture(e.pointerId)
-    if (cur.kind === 'brush' && cur.moved) {
-      const a = x.invert(Math.min(cur.x0, cur.x1))
-      const b = x.invert(Math.max(cur.x0, cur.x1))
-      if (b - a > 1) {
-        const next = clampRange([a, b], fullX, minSpan)
-        zoomView = isZoomed(next, fullX) ? next : null
+    if (cur.moved) {
+      suppressClick = true
+      if (cur.kind === 'brush' && canZoomIn) {
+        const a = x.invert(Math.min(cur.x0, cur.x1))
+        const b = x.invert(Math.max(cur.x0, cur.x1))
+        if (b - a > 1) {
+          const next = clampRange([a, b], fullX, minSpan)
+          zoomView = isZoomed(next, fullX) ? next : null
+        }
       }
+    }
+  }
+  function onClick(e: MouseEvent) {
+    if (suppressClick) {
+      suppressClick = false
+      return
+    }
+    if (e.detail >= 2) return
+    preClickPin = pinnedKey
+    preClickAt = Date.now()
+    const idx = barAtX(localX(e))
+    if (idx !== null) {
+      const k = winKey(bars[idx].w)
+      pinnedKey = pinnedKey === k ? null : k
+    } else {
+      pinnedKey = null
     }
   }
   function onCancel(e: PointerEvent) {
     drag = null
+    suppressClick = false
     const el = e.currentTarget as Element
     if (el.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture(e.pointerId)
   }
@@ -210,8 +289,15 @@
   }
   // the arrow keys move along the windows, and +/-/0 zoom
   function key(e: KeyboardEvent) {
-    if (e.key === 'Escape' && hover !== null) {
-      hover = null
+    if (e.key === 'Escape' && (hoverKey !== null || pinnedKey !== null)) {
+      hoverKey = null
+      pinnedKey = null
+      return
+    }
+    if ((e.key === 'Enter' || e.key === ' ') && hi !== null) {
+      e.preventDefault()
+      const k = winKey(bars[hi].w)
+      pinnedKey = pinnedKey === k ? null : k
       return
     }
     if (canZoom && (e.key === '+' || e.key === '=')) {
@@ -232,7 +318,7 @@
     const i = stepIndex(e.key, hi ?? bars.length - 1, bars.length)
     if (i === null) return
     e.preventDefault()
-    hover = i
+    setHoverIdx(i)
   }
 
   function bar(x0: number, top: number, w: number): string {
@@ -252,88 +338,122 @@
         {canZoom}
         {zoomed}
         {canZoomIn}
+        {rangeText}
         onzoomin={() => doZoom(0.65)}
         onzoomout={() => doZoom(1 / 0.65)}
         onreset={resetZoom}
       />
     </div>
   {/if}
-  <svg
-    {width}
-    {height}
-    role="slider"
-    tabindex="0"
-    aria-label={ariaLabel}
-    aria-valuemin={1}
-    aria-valuemax={Math.max(1, bars.length)}
-    aria-valuenow={(hi ?? Math.max(0, bars.length - 1)) + 1}
-    aria-valuetext={bars.length ? lines(bars[hi ?? bars.length - 1].w).map((l) => l.text).join(', ') : ''}
-    onkeydown={key}
-    onfocus={() => {
-      if (hover === null && bars.length) hover = bars.length - 1
-    }}
-    onblur={() => (hover = null)}
-  >
-    <defs>
-      <pattern id="{uid}-hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-        <rect width="5" height="5" fill="var(--surface)" />
-        <line x1="0" y1="0" x2="0" y2="5" stroke="var(--s1)" stroke-width="2" />
-      </pattern>
-      <clipPath id="{uid}-clip">
-        <rect x="0" y="0" width={iw} height={ih} />
-      </clipPath>
-    </defs>
-    <g transform="translate({m.left},{m.top})">
-      {#each yTicks as tk (tk.value)}
-        <line class:grid={tk.value !== 100} class:full-line={tk.value === 100} x1="0" x2={iw} y1={y(tk.value)} y2={y(tk.value)} />
-        <text class="axis" x="-6" y={y(tk.value)} dy="0.32em" text-anchor="end">{tk.label}</text>
-      {/each}
-      <g clip-path="url(#{uid}-clip)">
-        {#each bars as b, i (b.w.first_ms + ':' + (b.w.resets_at_ms ?? 0))}
-          {@const k = kind(b.w)}
-          <path
-            class="bar {k}"
-            class:dim={hi !== null && hi !== i}
-            d={bar(b.x0, b.top, b.bw)}
-            fill={k === 'partial' ? `url(#${uid}-hatch)` : k === 'full' ? 'var(--critical)' : 'var(--s1)'}
-          />
+  <div class="plot">
+    <svg
+      {width}
+      {height}
+      role="slider"
+      tabindex="0"
+      aria-label={ariaLabel}
+      aria-valuemin={1}
+      aria-valuemax={Math.max(1, bars.length)}
+      aria-valuenow={(hi ?? Math.max(0, bars.length - 1)) + 1}
+      aria-valuetext={bars.length ? lines(bars[hi ?? bars.length - 1].w).map((l) => l.text).join(', ') : ''}
+      onkeydown={key}
+      onfocus={() => {
+        if (hoverKey === null && bars.length) setHoverIdx(bars.length - 1)
+      }}
+      onblur={() => (hoverKey = null)}
+    >
+      <defs>
+        <pattern id="{uid}-hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+          <rect width="5" height="5" fill="var(--surface)" />
+          <line x1="0" y1="0" x2="0" y2="5" stroke="var(--s1)" stroke-width="2" />
+        </pattern>
+        <clipPath id="{uid}-clip">
+          <rect x="0" y="0" width={iw} height={ih} />
+        </clipPath>
+      </defs>
+      <g transform="translate({m.left},{m.top})">
+        {#each yTicks as tk (tk.value)}
+          <line class:grid={tk.value !== 100} class:full-line={tk.value === 100} x1="0" x2={iw} y1={y(tk.value)} y2={y(tk.value)} />
+          <text class="axis" x="-6" y={y(tk.value)} dy="0.32em" text-anchor="end">{tk.label}</text>
         {/each}
-        {#if drag?.kind === 'brush' && drag.moved}
-          <rect class="brush" x={Math.min(drag.x0, drag.x1)} y="0" width={Math.abs(drag.x1 - drag.x0)} height={ih} />
-        {/if}
+        <g clip-path="url(#{uid}-clip)">
+          {#each bars as b, i (b.w.first_ms + ':' + (b.w.resets_at_ms ?? 0))}
+            {@const k = kind(b.w)}
+            <path
+              class="bar {k}"
+              class:dim={hi !== null && hi !== i}
+              class:pinned={activePin === i}
+              d={bar(b.x0, b.top, b.bw)}
+              fill={k === 'partial' ? `url(#${uid}-hatch)` : k === 'full' ? 'var(--critical)' : 'var(--s1)'}
+            />
+          {/each}
+          {#if brushPreview}
+            <rect class="brush" x={brushPreview.left} y="0" width={brushPreview.width} height={ih} />
+          {/if}
+        </g>
+        {#each ticks as tk, i (tk)}
+          <text class="axis" x={x(tk)} y={ih + 16} text-anchor={i === 0 ? 'start' : i === ticks.length - 1 ? 'end' : 'middle'}>{tickLabel(tk)}</text>
+        {/each}
+        <line class="base" x1="0" x2={iw} y1={ih} y2={ih} />
+        <rect
+          bind:this={hitRect}
+          class="hit"
+          class:can-zoom={canZoomIn}
+          class:can-pan={canZoom && zoomed && !canZoomIn}
+          class:panning={drag?.kind === 'pan' && drag.moved}
+          x="0"
+          y="0"
+          width={iw}
+          height={ih}
+          role="presentation"
+          onpointerdown={onDown}
+          onpointermove={onMove}
+          onpointerup={onUp}
+          onpointercancel={onCancel}
+          onpointerleave={() => {
+            if (!drag) hoverKey = null
+          }}
+          onclick={onClick}
+          ondblclick={onDblClick}
+          onwheel={onWheel}
+        />
       </g>
-      {#each ticks as tk, i (tk)}
-        <text class="axis" x={x(tk)} y={ih + 16} text-anchor={i === 0 ? 'start' : i === ticks.length - 1 ? 'end' : 'middle'}>{tickLabel(tk)}</text>
-      {/each}
-      <line class="base" x1="0" x2={iw} y1={ih} y2={ih} />
-      <rect
-        bind:this={hitRect}
-        class="hit"
-        class:can-zoom={canZoom && !zoomed}
-        class:can-pan={canZoom && zoomed}
-        class:panning={drag?.kind === 'pan' && drag.moved}
-        x="0"
-        y="0"
-        width={iw}
-        height={ih}
-        role="presentation"
-        onpointerdown={onDown}
-        onpointermove={onMove}
-        onpointerup={onUp}
-        onpointercancel={onCancel}
-        onpointerleave={() => {
-          if (!drag) hover = null
-        }}
-        ondblclick={resetZoom}
-        onwheel={onWheel}
-      />
-    </g>
-  </svg>
-  {#if hi !== null}
-    {@const b = bars[hi]}
-    <div class="tip" class:with-bar={interactive} style="left:{Math.min(Math.max(m.left + b.x0 + b.bw / 2, 110), width - 110)}px">
-      {#each lines(b.w) as l, j (j)}<div class={l.cls}>{l.text}</div>{/each}
-    </div>
+    </svg>
+    {#if brushPreview}
+      {@const left = m.left + brushPreview.cx}
+      <div class="brush-tip" style="left:{clampTipX(left, 80)}px">{brushPreview.label}</div>
+    {/if}
+    {#if hi !== null && !brushPreview}
+      {@const b = bars[hi]}
+      <div class="tip" class:pinned={activePin === hi} style="left:{clampTipX(m.left + b.x0 + b.bw / 2, 110)}px">
+        {#each lines(b.w) as l, j (j)}
+          {#if j === 0}
+            <div class="tip-head">
+              <span class={l.cls}>{l.text}</span>
+              {#if activePin === hi}<i class="pin-dot" title={t('chart.zoom.pinned')}></i>{/if}
+            </div>
+          {:else}
+            <div class={l.cls}>{l.text}</div>
+          {/if}
+        {/each}
+      </div>
+    {/if}
+  </div>
+  {#if zoomed}
+    <ChartNavigator
+      full={fullX}
+      view={vx}
+      {minSpan}
+      kind="bars"
+      series={miniSeries}
+      leftInset={m.left}
+      rightInset={m.right}
+      startLabel={fmtDate(fromMs, 'short')}
+      endLabel={fmtDate(toMs, 'short')}
+      viewLabel={rangeText}
+      onchange={(next) => (zoomView = isZoomed(next, fullX) ? next : null)}
+      onreset={resetZoom}
+    />
   {/if}
 </div>
 
@@ -342,6 +462,9 @@
     position: relative;
     width: 100%;
     min-width: 0;
+  }
+  .plot {
+    position: relative;
   }
   .bar-head {
     display: flex;
@@ -385,11 +508,31 @@
   .bar.dim {
     opacity: 0.35;
   }
+  .bar.pinned {
+    stroke: var(--ink);
+    stroke-width: 1.5;
+  }
   .brush {
     fill: color-mix(in srgb, var(--accent) 16%, transparent);
     stroke: var(--accent);
     stroke-width: 1;
     pointer-events: none;
+  }
+  .brush-tip {
+    position: absolute;
+    top: 6px;
+    transform: translateX(-50%);
+    pointer-events: none;
+    background: var(--accent);
+    color: var(--accent-ink, #fff);
+    border-radius: 6px;
+    padding: 2px 7px;
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    box-shadow: var(--shadow-pop);
+    z-index: 6;
   }
   .hit {
     fill: transparent;
@@ -415,13 +558,28 @@
     padding: 8px 10px;
     font-size: 12px;
     min-width: 200px;
+    max-width: calc(100% - 16px);
+    box-sizing: border-box;
     z-index: 5;
     display: flex;
     flex-direction: column;
     gap: 2px;
   }
-  .tip.with-bar {
-    top: 30px;
+  .tip.pinned {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--hairline-strong));
+  }
+  .tip-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .pin-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex: none;
   }
   .tip-date {
     color: var(--ink-2);

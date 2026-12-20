@@ -36,7 +36,7 @@
       {#if link || detail}
         <div class="err-actions">
           {#if link}
-            <button type="button" class="btn small" onclick={() => api.openUrl(link)}><Icon name="external" size={13} />{linkLabel ?? t('cap.err.openLink')}</button>
+            <button type="button" class="btn small" onclick={() => Promise.resolve(api.openUrl(link)).catch(() => {})}><Icon name="external" size={13} />{linkLabel ?? t('cap.err.openLink')}</button>
           {/if}
           {#if detail}
             <button type="button" class="btn small ghost" aria-expanded={open} onclick={() => (open = !open)}>
@@ -56,7 +56,7 @@
       <div class="err-line">
         {#if summary}<span class="err-summary" class:bad={tone === 'bad'} class:subtle={tone === 'subtle'}>{summary}</span>{/if}
         {#if link}
-          <button type="button" class="err-toggle" onclick={() => api.openUrl(link)}><Icon name="external" size={12} />{linkLabel ?? t('cap.err.openLink')}</button>
+          <button type="button" class="err-toggle" onclick={() => Promise.resolve(api.openUrl(link)).catch(() => {})}><Icon name="external" size={12} />{linkLabel ?? t('cap.err.openLink')}</button>
         {/if}
         {#if detail}
           <button type="button" class="err-toggle" aria-expanded={open} onclick={() => (open = !open)}>

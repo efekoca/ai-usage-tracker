@@ -139,7 +139,7 @@
       <span class="icon-text"><Icon name="warning" size={16} /><span>{agyNotEligible.err.summary}</span></span>
       <span class="actions">
         {#if agyNotEligible.err.link}
-          <button class="btn small" onclick={() => api.openUrl(agyNotEligible.err.link!)}><Icon name="external" size={13} />{agyNotEligible.err.linkLabel ?? t('cap.err.verifyAccount')}</button>
+          <button class="btn small" onclick={() => Promise.resolve(api.openUrl(agyNotEligible.err.link!)).catch(() => {})}><Icon name="external" size={13} />{agyNotEligible.err.linkLabel ?? t('cap.err.verifyAccount')}</button>
         {/if}
         <button class="btn small ghost" aria-expanded={open === 'agy_not_eligible'} onclick={() => (open = open === 'agy_not_eligible' ? null : 'agy_not_eligible')}>{t('limits.signIn.how')}</button>
       </span>

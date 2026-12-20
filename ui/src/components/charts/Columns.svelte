@@ -2,8 +2,9 @@
   import { scaleLinear } from 'd3-scale'
   import { fmtDate, t } from '../../lib/i18n.svelte'
   import { labelEvery, labelWidth, stepIndex } from '../../lib/axis'
-  import { clampRange, computeYDomain, computeYTicks, isZoomed, panRange, wheelZoomFactor, zoomRange, type Range, type ScaleMode } from '../../lib/chartZoom'
+  import { brushDiscrete, clampDiscrete, computeYDomain, computeYTicks, dataMidpointRatio, isZoomed, panDiscrete, wheelZoomFactor, zoomDiscrete, type Range, type ScaleMode } from '../../lib/chartZoom'
   import ChartControls from './ChartControls.svelte'
+  import ChartNavigator from './ChartNavigator.svelte'
 
   type Series = { key: string; label: string; color: string }
   let {
@@ -45,6 +46,7 @@
   const uid = `col-${Math.random().toString(36).slice(2, 9)}`
   let width = $state(600)
   let hover: number | null = $state(null)
+  let pinned: number | null = $state(null)
   let scaleOverride = $state<ScaleMode | null>(null)
   let zoomView = $state<Range | null>(null)
   let drag = $state<
@@ -60,24 +62,36 @@
   const canZoom = $derived(interactive && n > 2)
 
   let lastDataKey = ''
+  let wheelAccum = 0
+  let wheelTs = 0
+  let suppressClick = false
+  let preClickPin: number | null = null
+  let preClickAt = 0
   $effect(() => {
     const k = `${n}:${dates[0] ?? ''}:${dates[n - 1] ?? ''}`
     if (k !== lastDataKey) {
       lastDataKey = k
       zoomView = null
+      pinned = null
       drag = null
+      wheelAccum = 0
     }
   })
 
-  const vx = $derived<Range>(zoomView ? clampRange(zoomView, fullX, minSpan) : fullX)
+  const vx = $derived<Range>(zoomView ? clampDiscrete(zoomView, fullX, minSpan) : fullX)
   const zoomed = $derived(isZoomed(vx, fullX))
-  const canZoomIn = $derived(canZoom && vx[1] - vx[0] > minSpan + 1e-6)
+  const canZoomIn = $derived(canZoom && vx[1] - vx[0] > minSpan)
 
-  const hi = $derived(hover !== null && hover < n ? hover : null)
   const totals = $derived(values.slice(0, n).map((v) => series.reduce((a, s) => a + (v[s.key] ?? 0), 0)))
-  const visStart = $derived(Math.max(0, Math.floor(vx[0])))
-  const visEnd = $derived(Math.min(n - 1, Math.ceil(vx[1]) - 1))
+  const visStart = $derived(Math.max(0, Math.round(vx[0])))
+  const visEnd = $derived(Math.min(n - 1, Math.round(vx[1]) - 1))
+  const activePin = $derived(!onselect && pinned !== null && pinned >= visStart && pinned <= visEnd ? pinned : null)
+  const hi = $derived(hover !== null && hover >= visStart && hover <= visEnd ? hover : activePin)
   const visTotals = $derived(visEnd >= visStart ? totals.slice(visStart, visEnd + 1) : [])
+  const nonZeroIndices = $derived(totals.map((v, i) => (v > 0 ? i + 0.5 : -1)).filter((i) => i >= 0))
+  const rangeText = $derived(
+    zoomed && visEnd >= visStart && n > 0 ? `${xLabel(dates[visStart])} – ${xLabel(dates[visEnd])} (${visEnd - visStart + 1}/${n})` : '',
+  )
 
   const ih = $derived(height - 12 - 26)
   const yDomain = $derived(computeYDomain(visTotals, { mode: scale, minBound: 0 }))
@@ -122,25 +136,36 @@
   })
 
   function anchorRatio(): number {
-    if (hi !== null && hi + 0.5 >= vx[0] && hi + 0.5 <= vx[1]) return (hi + 0.5 - vx[0]) / Math.max(1e-9, vx[1] - vx[0])
-    return 0.5
+    const selIdx = selected ? dates.indexOf(selected) : -1
+    const focus = hover !== null && hover >= visStart && hover <= visEnd ? hover : activePin !== null ? activePin : selIdx >= visStart && selIdx <= visEnd ? selIdx : null
+    if (focus !== null) return (focus + 0.5 - vx[0]) / Math.max(1e-9, vx[1] - vx[0])
+    return dataMidpointRatio(nonZeroIndices, vx)
   }
   function doZoom(factor: number, ratio = anchorRatio()) {
     if (!canZoom) return
-    const next = zoomRange(vx, fullX, factor, ratio, minSpan)
+    const next = zoomDiscrete(vx, fullX, factor, ratio, minSpan)
     zoomView = isZoomed(next, fullX) ? next : null
   }
   function resetZoom() {
     zoomView = null
+    wheelAccum = 0
+  }
+  function onDblClick() {
+    if (!zoomed) return
+    resetZoom()
+    if (!onselect && Date.now() - preClickAt < 500) {
+      pinned = preClickPin
+      preClickAt = 0
+    }
   }
   function keepVisible(idx: number) {
     if (!zoomed) return
-    if (idx < vx[0]) zoomView = panRange(vx, fullX, idx - vx[0])
-    else if (idx + 1 > vx[1]) zoomView = panRange(vx, fullX, idx + 1 - vx[1])
+    if (idx < visStart) zoomView = panDiscrete(vx, fullX, idx - visStart)
+    else if (idx > visEnd) zoomView = panDiscrete(vx, fullX, idx - visEnd)
   }
 
   let hitRect: SVGRectElement | undefined = $state()
-  function localX(e: PointerEvent | WheelEvent): number {
+  function localX(e: PointerEvent | WheelEvent | MouseEvent): number {
     const r = (hitRect ?? (e.currentTarget as Element)).getBoundingClientRect()
     const rel = r.width > 0 ? ((e.clientX - r.left) / r.width) * iw : e.clientX - r.left
     return Math.max(0, Math.min(iw, rel))
@@ -150,33 +175,56 @@
     const idx = Math.floor(x.invert(px))
     return Math.max(visStart, Math.min(visEnd, idx))
   }
+  const brushRange = (x0: number, x1: number) => {
+    const a = Math.max(vx[0], Math.min(vx[1], x.invert(Math.min(x0, x1))))
+    const b = Math.max(vx[0], Math.min(vx[1], x.invert(Math.max(x0, x1))))
+    return brushDiscrete(a, b, vx, minSpan, 'slots')
+  }
+  const brushPreview = $derived.by(() => {
+    if (drag?.kind !== 'brush' || !drag.moved || !n) return null
+    const r = brushRange(drag.x0, drag.x1)
+    const lo = Math.max(0, Math.min(n - 1, r[0]))
+    const hiIdx = Math.max(lo, Math.min(n - 1, r[1] - 1))
+    const left = Math.min(drag.x0, drag.x1)
+    const right = Math.max(drag.x0, drag.x1)
+    return {
+      left,
+      width: Math.max(0, right - left),
+      cx: (left + right) / 2,
+      label: `${xLabel(dates[lo])} – ${xLabel(dates[hiIdx])}`,
+    }
+  })
+
   function onDown(e: PointerEvent) {
     if (e.button !== 0) return
+    suppressClick = false
     const px = localX(e)
+    ;(e.currentTarget as Element).setPointerCapture?.(e.pointerId)
     if (!canZoom) {
       drag = { kind: 'brush', x0: px, x1: px, clientX0: e.clientX, moved: false }
       return
     }
-    ;(e.currentTarget as Element).setPointerCapture?.(e.pointerId)
-    drag = zoomed && !e.shiftKey ? { kind: 'pan', startX: px, clientX0: e.clientX, range: vx, moved: false } : { kind: 'brush', x0: px, x1: px, clientX0: e.clientX, moved: false }
+    const shouldPan = zoomed && (e.shiftKey || !canZoomIn)
+    drag = shouldPan ? { kind: 'pan', startX: px, clientX0: e.clientX, range: vx, moved: false } : { kind: 'brush', x0: px, x1: px, clientX0: e.clientX, moved: false }
   }
   function onMove(e: PointerEvent) {
     const px = localX(e)
     if (drag) {
       if (!canZoom) return
       if (drag.kind === 'brush') {
-        const moved = drag.moved || Math.abs(e.clientX - drag.clientX0) >= 6
+        if (!canZoomIn) return
+        const moved = drag.moved || Math.abs(e.clientX - drag.clientX0) >= 8
         drag = { ...drag, x1: px, moved }
         if (moved) hover = null
         return
       }
       const dx = px - drag.startX
-      const moved = drag.moved || Math.abs(e.clientX - drag.clientX0) >= 4
+      const moved = drag.moved || Math.abs(e.clientX - drag.clientX0) >= 6
       drag = { ...drag, moved }
       if (moved) {
         hover = null
         const span = drag.range[1] - drag.range[0]
-        zoomView = panRange(drag.range, fullX, (-dx / iw) * span)
+        zoomView = panDiscrete(drag.range, fullX, (-dx / iw) * span)
         return
       }
     }
@@ -188,22 +236,32 @@
     drag = null
     const el = e.currentTarget as Element
     if (el.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture(e.pointerId)
-    if (canZoom && cur.kind === 'brush' && cur.moved) {
-      const a = x.invert(Math.min(cur.x0, cur.x1))
-      const b = x.invert(Math.max(cur.x0, cur.x1))
-      if (b - a > 1e-6) {
-        const next = clampRange([a, b], fullX, minSpan)
+    if (cur.moved) {
+      suppressClick = true
+      if (canZoomIn && cur.kind === 'brush') {
+        const next = brushRange(cur.x0, cur.x1)
         zoomView = isZoomed(next, fullX) ? next : null
       }
+    }
+  }
+  function onClick(e: MouseEvent) {
+    if (suppressClick) {
+      suppressClick = false
       return
     }
-    if (!cur.moved && onselect) {
-      const idx = barAtX(localX(e))
-      if (idx !== null) onselect(dates[idx])
+    if (e.detail >= 2) return
+    const idx = barAtX(localX(e))
+    if (idx === null) return
+    if (onselect) onselect(dates[idx])
+    else {
+      preClickPin = pinned
+      preClickAt = Date.now()
+      pinned = pinned === idx ? null : idx
     }
   }
   function onCancel(e: PointerEvent) {
     drag = null
+    suppressClick = false
     const el = e.currentTarget as Element
     if (el.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture(e.pointerId)
   }
@@ -214,8 +272,18 @@
       doZoom(wheelZoomFactor(e), localX(e) / iw)
     } else if (zoomed && Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
       e.preventDefault()
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 240 : 1
       const span = vx[1] - vx[0]
-      zoomView = panRange(vx, fullX, (e.deltaX / iw) * span)
+      const raw = ((e.deltaX * unit) / iw) * span
+      const now = e.timeStamp || Date.now()
+      if (now - wheelTs > 250 || (wheelAccum !== 0 && Math.sign(raw) !== Math.sign(wheelAccum))) wheelAccum = 0
+      wheelTs = now
+      wheelAccum += raw
+      const whole = Math.trunc(wheelAccum)
+      if (whole !== 0) {
+        wheelAccum -= whole
+        zoomView = panDiscrete(vx, fullX, whole)
+      }
     }
   }
 
@@ -223,13 +291,15 @@
     [tipLabel(dates[i]), ...[...series].reverse().map((s) => `${s.label} ${format(values[i]?.[s.key] ?? 0)}`), ...(series.length > 1 ? [`${t('metric.total')} ${format(totals[i])}`] : [])].join(', ')
   // the arrow keys move along the columns, Enter/Space picks one, and +/-/0 zoom
   function key(e: KeyboardEvent) {
-    if (e.key === 'Escape' && hover !== null) {
+    if (e.key === 'Escape' && (hover !== null || pinned !== null)) {
       hover = null
+      pinned = null
       return
     }
-    if ((e.key === 'Enter' || e.key === ' ') && onselect && hi !== null) {
+    if ((e.key === 'Enter' || e.key === ' ') && hi !== null) {
       e.preventDefault()
-      onselect(dates[hi])
+      if (onselect) onselect(dates[hi])
+      else pinned = pinned === hi ? null : hi
       return
     }
     if (canZoom && (e.key === '+' || e.key === '=')) {
@@ -247,7 +317,7 @@
       resetZoom()
       return
     }
-    const i = stepIndex(e.key, hi ?? n - 1, n)
+    const i = stepIndex(e.key, hi ?? Math.min(n - 1, Math.max(0, visEnd)), n)
     if (i === null) return
     e.preventDefault()
     hover = i
@@ -256,13 +326,14 @@
   function start() {
     if (hover !== null || !n) return
     const at = selected ? dates.indexOf(selected) : -1
-    if (at >= 0 && at < n) {
+    if (at >= visStart && at <= visEnd) {
       hover = at
-      keepVisible(at)
     } else {
       hover = Math.min(n - 1, Math.max(0, visEnd))
     }
   }
+
+  const clampTipX = (px: number, pad: number) => (width < pad * 2 ? width / 2 : Math.min(Math.max(px, pad), width - pad))
 
   function barPath(x0: number, top: number, bottom: number, w: number, round: boolean): string {
     // a segment thinner than the gaps around it or below the scaled baseline clips cleanly
@@ -293,6 +364,7 @@
           {canZoom}
           {zoomed}
           {canZoomIn}
+          {rangeText}
           onzoomin={() => doZoom(0.65)}
           onzoomout={() => doZoom(1 / 0.65)}
           onreset={resetZoom}
@@ -315,7 +387,7 @@
         {#each stacks as segs, i (dates[i])}
           {#if i >= visStart && i <= visEnd}
             {@const cx = barCenter(i)}
-            <g class="col" class:dim={hi !== null && hi !== i} class:sel={selected === dates[i]}>
+            <g class="col" class:dim={hi !== null && hi !== i} class:sel={selected === dates[i] || activePin === i}>
               {#each segs as seg, si (seg.key)}
                 {@const top = y(seg.y1) + (si < segs.length - 1 ? GAP / 2 : 0)}
                 {@const bottom = y(seg.y0) - (si > 0 ? GAP / 2 : 0)}
@@ -325,8 +397,8 @@
             </g>
           {/if}
         {/each}
-        {#if drag?.kind === 'brush' && drag.moved}
-          <rect class="brush" x={Math.min(drag.x0, drag.x1)} y="0" width={Math.abs(drag.x1 - drag.x0)} height={ih} />
+        {#if brushPreview}
+          <rect class="brush" x={brushPreview.left} y="0" width={brushPreview.width} height={ih} />
         {/if}
       </g>
       {#each stacks as _, i (dates[i])}
@@ -355,9 +427,9 @@
       <rect
         bind:this={hitRect}
         class="hit"
-        class:pick={!!onselect && !zoomed}
-        class:can-zoom={!onselect && canZoom && !zoomed}
-        class:can-pan={canZoom && zoomed}
+        class:pick={!!onselect}
+        class:can-zoom={!onselect && canZoomIn}
+        class:can-pan={!onselect && canZoom && zoomed && !canZoomIn}
         class:panning={drag?.kind === 'pan' && drag.moved}
         x="0"
         y="0"
@@ -371,44 +443,71 @@
         onpointerleave={() => {
           if (!drag) hover = null
         }}
-        ondblclick={resetZoom}
+        onclick={onClick}
+        ondblclick={onDblClick}
         onwheel={onWheel}
       />
     </g>
   {/snippet}
-  {#if onselect}
-    <svg {width} {height} role="listbox" tabindex="0" aria-label={ariaLabel} aria-activedescendant={hi !== null ? `${uid}-${hi}` : undefined} onkeydown={key} onfocus={start} onblur={() => (hover = null)}>
-      {@render plot()}
-    </svg>
-  {:else}
-    <svg
-      {width}
-      {height}
-      role="slider"
-      tabindex="0"
-      aria-label={ariaLabel}
-      aria-valuemin={1}
-      aria-valuemax={Math.max(1, n)}
-      aria-valuenow={(hi ?? Math.max(0, n - 1)) + 1}
-      aria-valuetext={n ? spoken(hi ?? n - 1) : ''}
-      onkeydown={key}
-      onfocus={start}
-      onblur={() => (hover = null)}
-    >
-      {@render plot()}
-    </svg>
-  {/if}
-  {#if hi !== null && hi >= visStart && hi <= visEnd}
-    {@const left = m.left + barCenter(hi)}
-    <div class="tip" class:with-bar={showBar} style="left:{Math.min(Math.max(left, 90), width - 90)}px">
-      <div class="tip-date">{tipLabel(dates[hi])}</div>
-      {#each [...series].reverse() as s (s.key)}
-        <div class="tip-row"><i style="background:{s.color}"></i><span>{s.label}</span><b class="num">{format(values[hi]?.[s.key] ?? 0)}</b></div>
-      {/each}
-      {#if series.length > 1}
-        <div class="tip-row total"><span>Σ</span><b class="num">{format(totals[hi])}</b></div>
-      {/if}
-    </div>
+  <div class="plot">
+    {#if onselect}
+      <svg {width} {height} role="listbox" tabindex="0" aria-label={ariaLabel} aria-activedescendant={hi !== null ? `${uid}-${hi}` : undefined} onkeydown={key} onfocus={start} onblur={() => (hover = null)}>
+        {@render plot()}
+      </svg>
+    {:else}
+      <svg
+        {width}
+        {height}
+        role="slider"
+        tabindex="0"
+        aria-label={ariaLabel}
+        aria-valuemin={1}
+        aria-valuemax={Math.max(1, n)}
+        aria-valuenow={(hi ?? Math.max(0, n - 1)) + 1}
+        aria-valuetext={n ? spoken(hi ?? n - 1) : ''}
+        onkeydown={key}
+        onfocus={start}
+        onblur={() => (hover = null)}
+      >
+        {@render plot()}
+      </svg>
+    {/if}
+    {#if brushPreview}
+      {@const left = m.left + brushPreview.cx}
+      <div class="brush-tip" style="left:{clampTipX(left, 64)}px">{brushPreview.label}</div>
+    {/if}
+    {#if hi !== null && !brushPreview && hi >= visStart && hi <= visEnd}
+      {@const left = m.left + barCenter(hi)}
+      <div class="tip" class:pinned={activePin === hi} style="left:{clampTipX(left, 90)}px">
+        <div class="tip-date">
+          <span>{tipLabel(dates[hi])}</span>
+          {#if activePin === hi}<i class="pin-dot" title={t('chart.zoom.pinned')}></i>{/if}
+        </div>
+        {#each [...series].reverse() as s (s.key)}
+          <div class="tip-row"><i style="background:{s.color}"></i><span>{s.label}</span><b class="num">{format(values[hi]?.[s.key] ?? 0)}</b></div>
+        {/each}
+        {#if series.length > 1}
+          <div class="tip-row total"><span>Σ</span><b class="num">{format(totals[hi])}</b></div>
+        {/if}
+      </div>
+    {/if}
+  </div>
+  {#if zoomed}
+    <ChartNavigator
+      full={fullX}
+      view={vx}
+      {minSpan}
+      discrete
+      kind="bars"
+      series={totals}
+      leftInset={m.left}
+      rightInset={m.right}
+      startLabel={n ? xLabel(dates[0]) : ''}
+      endLabel={n ? xLabel(dates[n - 1]) : ''}
+      viewLabel={rangeText}
+      onchange={(next) => (zoomView = isZoomed(next, fullX) ? next : null)}
+      onreset={resetZoom}
+    />
   {/if}
 </div>
 
@@ -416,6 +515,9 @@
   .wrap {
     position: relative;
     width: 100%;
+  }
+  .plot {
+    position: relative;
   }
   .bar {
     display: flex;
@@ -459,6 +561,22 @@
     stroke: var(--accent);
     stroke-width: 1;
     pointer-events: none;
+  }
+  .brush-tip {
+    position: absolute;
+    top: 8px;
+    transform: translateX(-50%);
+    pointer-events: none;
+    background: var(--accent);
+    color: var(--accent-ink, #fff);
+    border-radius: 6px;
+    padding: 2px 7px;
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    box-shadow: var(--shadow-pop);
+    z-index: 6;
   }
   .opt-a11y {
     fill: transparent;
@@ -511,14 +629,27 @@
     padding: 8px 10px;
     font-size: 12px;
     min-width: 170px;
+    max-width: calc(100% - 16px);
+    box-sizing: border-box;
     z-index: 5;
   }
-  .tip.with-bar {
-    top: 30px;
+  .tip.pinned {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--hairline-strong));
   }
   .tip-date {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
     color: var(--ink-2);
     margin-bottom: 4px;
+  }
+  .pin-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex: none;
   }
   .tip-row {
     display: flex;

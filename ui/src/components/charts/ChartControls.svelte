@@ -10,6 +10,7 @@
     canZoom = true,
     zoomed = false,
     canZoomIn = true,
+    rangeText = '',
     onzoomin,
     onzoomout,
     onreset,
@@ -20,6 +21,8 @@
     canZoom?: boolean
     zoomed?: boolean
     canZoomIn?: boolean
+    /** Exact visible slice shown beside the zoom buttons when zoomed in. */
+    rangeText?: string
     onzoomin?: () => void
     onzoomout?: () => void
     onreset?: () => void
@@ -28,6 +31,9 @@
 
 {#if showScale || canZoom}
   <div class="ctrls">
+    {#if zoomed && rangeText}
+      <span class="range" title={t('chart.zoom.nav')}>{rangeText}</span>
+    {/if}
     {#if showScale}
       <div class="pill" role="group" aria-label={t('chart.scale.label')}>
         <button
@@ -87,6 +93,20 @@
     gap: 6px;
     flex-wrap: wrap;
     margin-left: auto;
+  }
+  .range {
+    display: inline-flex;
+    align-items: center;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 7px;
+    background: color-mix(in srgb, var(--accent) 10%, var(--surface-2));
+    border: 0.5px solid color-mix(in srgb, var(--accent) 30%, var(--hairline));
+    color: var(--ink);
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
   .pill {
     display: inline-flex;

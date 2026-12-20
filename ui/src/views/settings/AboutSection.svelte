@@ -111,7 +111,7 @@
   <div class="item">
     <!-- the version once: the update card above names it when it can read it -->
     <span>{upd ? t('app.name') : t('settings.version', { v: app.info?.version ?? '' })}</span>
-    <button class="btn" onclick={() => api.quit()}><Icon name="power" size={15} />{t('settings.quit')}</button>
+    <button class="btn" onclick={() => Promise.resolve(api.quit()).catch(() => {})}><Icon name="power" size={15} />{t('settings.quit')}</button>
   </div>
 </section>
 

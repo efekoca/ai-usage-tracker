@@ -143,7 +143,7 @@
 {#snippet installRow(kind: 'claude' | 'codex' | 'antigravity')}
   <span class="install">
     <button class="btn small primary" disabled={busy !== null} onclick={() => install(kind)}><Icon name="download" size={13} />{t(`cap.${kind}.install`)}</button>
-    <button class="btn small ghost" onclick={() => api.openUrl(GUIDES[kind])}><Icon name="external" size={13} />{t('cap.install.guide')}</button>
+    <button class="btn small ghost" onclick={() => Promise.resolve(api.openUrl(GUIDES[kind])).catch(() => {})}><Icon name="external" size={13} />{t('cap.install.guide')}</button>
   </span>
 {/snippet}
 
@@ -155,7 +155,7 @@
       {#if err.link || err.detail}
         <div class="err-actions">
           {#if err.link}
-            <button class="btn small" onclick={() => api.openUrl(err.link!)}><Icon name="external" size={13} />{err.linkLabel ?? t('cap.err.openLink')}</button>
+            <button class="btn small" onclick={() => Promise.resolve(api.openUrl(err.link!)).catch(() => {})}><Icon name="external" size={13} />{err.linkLabel ?? t('cap.err.openLink')}</button>
           {/if}
           {#if err.detail}
             <button class="btn small ghost" aria-expanded={!!detailOpen[id]} onclick={() => (detailOpen[id] = !detailOpen[id])}>

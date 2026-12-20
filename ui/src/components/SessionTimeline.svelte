@@ -3,8 +3,9 @@
   import { api, type SessionRow, type SessionTimeline, type TimelineRequest } from '../lib/api'
   import { app } from '../lib/store.svelte'
   import { agentLabel, fmtClock, fmtCompact, fmtDuration, fmtInt, fmtMoney, fmtPct, t } from '../lib/i18n.svelte'
-  import { clampRange, computeYDomain, computeYTicks, isZoomed, panRange, wheelZoomFactor, zoomRange, type Range, type ScaleMode } from '../lib/chartZoom'
+  import { clampDiscrete, computeYDomain, computeYTicks, isZoomed, panDiscrete, wheelZoomFactor, zoomDiscrete, type Range, type ScaleMode } from '../lib/chartZoom'
   import ChartControls from './charts/ChartControls.svelte'
+  import ChartNavigator from './charts/ChartNavigator.svelte'
 
   let { session }: { session: SessionRow } = $props()
 
@@ -37,12 +38,13 @@
   const uid = `tl-${Math.random().toString(36).slice(2, 9)}`
   let width = $state(0)
   let hover = $state<number | null>(null)
+  let pinned = $state<number | null>(null)
   let tipH = $state(0)
   let scaleMode = $state<ScaleMode>('zero')
   let zoomView = $state<Range | null>(null)
   let drag = $state<
-    | { kind: 'brush'; x0: number; x1: number; moved: boolean }
-    | { kind: 'pan'; startX: number; range: Range; moved: boolean }
+    | { kind: 'brush'; x0: number; x1: number; clientX0: number; moved: boolean }
+    | { kind: 'pan'; startX: number; clientX0: number; range: Range; moved: boolean }
     | null
   >(null)
 
@@ -55,23 +57,35 @@
   const canZoom = $derived(n > 4)
 
   let lastTimelineKey = ''
+  let wheelAccum = 0
+  let wheelTs = 0
+  let suppressClick = false
+  let preClickPin: number | null = null
+  let preClickAt = 0
   $effect(() => {
     const k = `${session.session_id}:${n}`
     if (k !== lastTimelineKey) {
       lastTimelineKey = k
       zoomView = null
+      pinned = null
       drag = null
+      wheelAccum = 0
     }
   })
 
-  const vx = $derived<Range>(zoomView ? clampRange(zoomView, fullX, minSpan) : fullX)
+  const vx = $derived<Range>(zoomView ? clampDiscrete(zoomView, fullX, minSpan) : fullX)
   const zoomed = $derived(isZoomed(vx, fullX))
-  const canZoomIn = $derived(canZoom && vx[1] - vx[0] > minSpan + 1e-6)
-  const visStart = $derived(Math.max(0, Math.floor(vx[0])))
-  const visEnd = $derived(Math.min(n - 1, Math.ceil(vx[1]) - 1))
+  const canZoomIn = $derived(canZoom && vx[1] - vx[0] > minSpan)
+  const visStart = $derived(Math.max(0, Math.round(vx[0])))
+  const visEnd = $derived(Math.min(n - 1, Math.round(vx[1]) - 1))
   const vReqs = $derived(visEnd >= visStart ? reqs.slice(visStart, visEnd + 1) : [])
   const vn = $derived(vReqs.length)
-  const vHover = $derived(hover !== null && hover >= visStart && hover <= visEnd ? hover - visStart : null)
+  const activePin = $derived(pinned !== null && pinned >= visStart && pinned <= visEnd ? pinned : null)
+  const activeIdx = $derived(hover !== null && hover >= visStart && hover <= visEnd ? hover : activePin)
+  const vHover = $derived(activeIdx !== null ? activeIdx - visStart : null)
+  const rangeText = $derived(
+    zoomed && vn > 0 ? `${fmtClock(vReqs[0].ts_ms)} – ${fmtClock(vReqs[vn - 1].ts_ms)} (#${visStart + 1}–${visEnd + 1} / ${n})` : '',
+  )
 
   const yDomain = $derived(
     computeYDomain(
@@ -357,18 +371,27 @@
   }
   function doZoom(factor: number, ratio = anchorRatio()) {
     if (!canZoom) return
-    const next = zoomRange(vx, fullX, factor, ratio, minSpan)
+    const next = zoomDiscrete(vx, fullX, factor, ratio, minSpan)
     zoomView = isZoomed(next, fullX) ? next : null
   }
   function resetZoom() {
     zoomView = null
+    wheelAccum = 0
+  }
+  function onDblClick() {
+    if (!zoomed) return
+    resetZoom()
+    if (Date.now() - preClickAt < 500) {
+      pinned = preClickPin
+      preClickAt = 0
+    }
   }
   function keepVisible(idx: number) {
     if (!zoomed) return
-    if (idx < vx[0]) zoomView = panRange(vx, fullX, idx - vx[0])
-    else if (idx + 1 > vx[1]) zoomView = panRange(vx, fullX, idx + 1 - vx[1])
+    if (idx < visStart) zoomView = panDiscrete(vx, fullX, idx - visStart)
+    else if (idx > visEnd) zoomView = panDiscrete(vx, fullX, idx - visEnd)
   }
-  function hitX(e: PointerEvent | WheelEvent): number {
+  function hitX(e: PointerEvent | WheelEvent | MouseEvent): number {
     const box = (e.currentTarget as SVGElement).getBoundingClientRect()
     const rel = box.width > 0 ? ((e.clientX - box.left) / box.width) * plotW : e.clientX - box.left
     return Math.max(0, Math.min(plotW, rel))
@@ -384,28 +407,47 @@
     }
     return lo > 0 && Math.abs(geo.xs[lo - 1] + geo.bw / 2 - px) < Math.abs(geo.xs[lo] + geo.bw / 2 - px) ? lo - 1 : lo
   }
+  const brushPreview = $derived.by(() => {
+    if (drag?.kind !== 'brush' || !drag.moved || !vn) return null
+    const left = Math.min(drag.x0, drag.x1)
+    const right = Math.max(drag.x0, drag.x1)
+    const a = visStart + indexAtX(left)
+    const b = visStart + indexAtX(right) + 1
+    const next = clampDiscrete([a, b], vx, minSpan)
+    const r0 = reqs[next[0]]
+    const r1 = reqs[Math.min(n - 1, next[1] - 1)]
+    return {
+      left,
+      width: Math.max(0, right - left),
+      cx: (left + right) / 2,
+      label: r0 && r1 ? `${fmtClock(r0.ts_ms)} – ${fmtClock(r1.ts_ms)} (#${next[0] + 1}–${next[1]})` : '',
+    }
+  })
   function onDown(e: PointerEvent) {
-    if (!canZoom || e.button !== 0) return
+    if (e.button !== 0) return
+    suppressClick = false
     const px = hitX(e)
     ;(e.currentTarget as Element).setPointerCapture?.(e.pointerId)
-    drag = zoomed && !e.shiftKey ? { kind: 'pan', startX: px, range: vx, moved: false } : { kind: 'brush', x0: px, x1: px, moved: false }
+    const shouldPan = zoomed && (e.shiftKey || !canZoomIn)
+    drag = shouldPan ? { kind: 'pan', startX: px, clientX0: e.clientX, range: vx, moved: false } : { kind: 'brush', x0: px, x1: px, clientX0: e.clientX, moved: false }
   }
   function move(e: PointerEvent) {
     const relX = hitX(e)
     if (drag) {
       if (drag.kind === 'brush') {
-        const moved = drag.moved || Math.abs(relX - drag.x0) >= 6
+        if (!canZoomIn) return
+        const moved = drag.moved || Math.abs(e.clientX - drag.clientX0) >= 8
         drag = { ...drag, x1: relX, moved }
         if (moved) hover = null
         return
       }
       const dx = relX - drag.startX
-      const moved = drag.moved || Math.abs(dx) >= 4
+      const moved = drag.moved || Math.abs(e.clientX - drag.clientX0) >= 6
       drag = { ...drag, moved }
       if (moved) {
         hover = null
         const span = drag.range[1] - drag.range[0]
-        zoomView = panRange(drag.range, fullX, (-dx / plotW) * span)
+        zoomView = panDiscrete(drag.range, fullX, (-dx / plotW) * span)
         return
       }
     }
@@ -419,17 +461,32 @@
     drag = null
     const el = e.currentTarget as Element
     if (el.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture(e.pointerId)
-    if (cur.kind === 'brush' && cur.moved && vn > 0) {
-      const a = visStart + indexAtX(Math.min(cur.x0, cur.x1))
-      const b = visStart + indexAtX(Math.max(cur.x0, cur.x1)) + 1
-      if (b - a > 1e-6) {
-        const next = clampRange([a, b], fullX, minSpan)
-        zoomView = isZoomed(next, fullX) ? next : null
+    if (cur.moved) {
+      suppressClick = true
+      if (cur.kind === 'brush' && vn > 0 && canZoomIn) {
+        const a = visStart + indexAtX(Math.min(cur.x0, cur.x1))
+        const b = visStart + indexAtX(Math.max(cur.x0, cur.x1)) + 1
+        if (b - a > 0) {
+          const next = clampDiscrete([a, b], vx, minSpan)
+          zoomView = isZoomed(next, fullX) ? next : null
+        }
       }
     }
   }
+  function onClick(e: MouseEvent) {
+    if (suppressClick) {
+      suppressClick = false
+      return
+    }
+    if (e.detail >= 2 || vn <= 0) return
+    preClickPin = pinned
+    preClickAt = Date.now()
+    const idx = visStart + indexAtX(hitX(e))
+    pinned = pinned === idx ? null : idx
+  }
   function onCancel(e: PointerEvent) {
     drag = null
+    suppressClick = false
     const el = e.currentTarget as Element
     if (el.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture(e.pointerId)
   }
@@ -440,15 +497,30 @@
       doZoom(wheelZoomFactor(e), hitX(e) / plotW)
     } else if (zoomed && Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
       e.preventDefault()
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 240 : 1
       const span = vx[1] - vx[0]
-      zoomView = panRange(vx, fullX, (e.deltaX / plotW) * span)
+      const raw = ((e.deltaX * unit) / plotW) * span
+      const now = e.timeStamp || Date.now()
+      if (now - wheelTs > 250 || (wheelAccum !== 0 && Math.sign(raw) !== Math.sign(wheelAccum))) wheelAccum = 0
+      wheelTs = now
+      wheelAccum += raw
+      const whole = Math.trunc(wheelAccum)
+      if (whole !== 0) {
+        wheelAccum -= whole
+        zoomView = panDiscrete(vx, fullX, whole)
+      }
     }
   }
 
-  // the arrow keys move through the requests, and +/-/0 zoom
+  // the arrow keys move through the requests, Enter/Space pins one, and +/-/0 zoom
   const STEPS: Record<string, number> = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 10, PageDown: -10 }
   function key(e: KeyboardEvent) {
     if (!n) return
+    if ((e.key === 'Enter' || e.key === ' ') && activeIdx !== null) {
+      e.preventDefault()
+      pinned = pinned === activeIdx ? null : activeIdx
+      return
+    }
     if (canZoom && (e.key === '+' || e.key === '=')) {
       e.preventDefault()
       doZoom(0.65)
@@ -464,13 +536,16 @@
       resetZoom()
       return
     }
-    const at = hover ?? Math.min(n - 1, Math.max(0, visEnd))
+    const at = activeIdx ?? Math.min(n - 1, Math.max(0, visEnd))
     let i: number
     if (e.key in STEPS) i = Math.min(n - 1, Math.max(0, at + STEPS[e.key]))
     else if (e.key === 'Home') i = 0
     else if (e.key === 'End') i = n - 1
     else {
-      if (e.key === 'Escape') hover = null
+      if (e.key === 'Escape') {
+        hover = null
+        pinned = null
+      }
       return
     }
     e.preventDefault()
@@ -478,7 +553,7 @@
     keepVisible(i)
   }
   const spoken = $derived.by(() => {
-    const r = reqs[hover ?? n - 1]
+    const r = reqs[activeIdx ?? n - 1]
     if (!r) return ''
     const note = r.rewritten > 0 ? t('timeline.note.rewrite') : r.compacted ? t('timeline.note.compact') : sub(r) ? agentNote(agentOf(r)) : ''
     return [fmtClock(r.ts_ms), `${t('timeline.context')} ${fmtCompact(r.context)}`, `${t('metric.cost')} ${r.cost_usd === null ? '—' : fmtMoney(r.cost_usd)}`, note].filter(Boolean).join(', ')
@@ -505,6 +580,7 @@
         {canZoom}
         {zoomed}
         {canZoomIn}
+        {rangeText}
         onzoomin={() => doZoom(0.65)}
         onzoomout={() => doZoom(1 / 0.65)}
         onreset={resetZoom}
@@ -520,91 +596,119 @@
   {:else}
     <!-- a slider's content is not read out, so the chart's summary describes the slider -->
     <span class="sr-only" id="{uid}-sum">{t('timeline.aria', { n: fmtInt(n), max: fmtCompact(maxContext) })}</span>
-    <div
-      class="chart"
-      bind:clientWidth={width}
-      role="slider"
-      tabindex="0"
-      aria-label={t('timeline.requests')}
-      aria-describedby="{uid}-sum"
-      aria-valuemin={1}
-      aria-valuemax={n}
-      aria-valuenow={(hover ?? n - 1) + 1}
-      aria-valuetext={spoken}
-      onkeydown={key}
-      onfocus={() => hover === null && (hover = Math.min(n - 1, Math.max(0, visEnd)))}
-      onblur={() => (hover = null)}
-    >
+    <div class="chart" bind:clientWidth={width}>
       {#if width}
-        <svg {width} height={(calls.length ? H : BASE + 26) + layout.lift} aria-hidden="true">
-          <g transform="translate(0 {layout.lift})">
-          {#each grid as g, k (k)}
-            <line class="grid" x1={L} x2={width} y1={g.y} y2={g.y} />
-            <text class="axis" x="0" y={g.y + 3.5}>{g.label}</text>
-          {/each}
-          {#each layout.brackets as b, i (i)}
-            <path class="bracket" d={b.d} />
-            {#if b.label}<text class="bracket-label" x={b.x} y={b.y} text-anchor="middle">{b.label}</text>{/if}
-          {/each}
-          {#each bars as b, i (i)}
-            <g class:dim={vHover !== null && vHover !== i}>
-              {#if b.body}<path class={b.agent ? 'agent' : 'read'} d={b.body} />{/if}
-              {#if b.cap}<path class="write" d={b.cap} />{/if}
-            </g>
-          {/each}
-          {#if drag?.kind === 'brush' && drag.moved}
-            <rect class="brush" x={L + Math.min(drag.x0, drag.x1)} y={TOP} width={Math.abs(drag.x1 - drag.x0)} height={PLOT} />
-          {/if}
-          {#each layout.notes as note (note.x)}
-            <line class="note-line {note.cls}" x1={note.x} x2={note.x} y1={note.y + 6} y2={note.top - 4} />
-            <text class="note {note.cls}" x={note.x} y={note.y} text-anchor={note.anchor}>{note.text}</text>
-          {/each}
-          <line class="baseline" x1={L} x2={width} y1={BASE + 0.5} y2={BASE + 0.5} />
-          {#each breaks as b, k (k)}
-            <rect class="break" x={b.x} y={BASE - 1} width={b.w} height="3" />
-            {#if b.label}<text class="axis" x={b.cx} y={BASE + 20} text-anchor="middle">{b.label}</text>{/if}
-          {/each}
-          {#each ticks as tk (tk.x)}
-            <text class="axis" x={tk.x} y={BASE + 20} text-anchor="middle">{tk.label}</text>
-          {/each}
-          {#if calls.length}
-            <text class="axis" x="0" y={BASE + 47}>{t('timeline.tools')}</text>
-            {#each strip as c, i (i)}
-              <rect class="call" class:failed={c.failed} x={c.x - (c.failed ? 1.5 : 1)} y={BASE + (c.failed ? 36 : 39)} width={c.failed ? 3 : 2} height={c.failed ? 14 : 8} rx="1" />
+        <div class="plot">
+          <svg
+            {width}
+            height={(calls.length ? H : BASE + 26) + layout.lift}
+            role="slider"
+            tabindex="0"
+            aria-label={t('timeline.requests')}
+            aria-describedby="{uid}-sum"
+            aria-valuemin={1}
+            aria-valuemax={n}
+            aria-valuenow={(activeIdx ?? n - 1) + 1}
+            aria-valuetext={spoken}
+            onkeydown={key}
+            onfocus={() => hover === null && (hover = Math.min(n - 1, Math.max(0, visEnd)))}
+            onblur={() => (hover = null)}
+          >
+            <g transform="translate(0 {layout.lift})">
+            {#each grid as g, k (k)}
+              <line class="grid" x1={L} x2={width} y1={g.y} y2={g.y} />
+              <text class="axis" x="0" y={g.y + 3.5}>{g.label}</text>
             {/each}
+            {#each layout.brackets as b, i (i)}
+              <path class="bracket" d={b.d} />
+              {#if b.label}<text class="bracket-label" x={b.x} y={b.y} text-anchor="middle">{b.label}</text>{/if}
+            {/each}
+            {#each bars as b, i (i)}
+              <g class:dim={vHover !== null && vHover !== i} class:pinned={activePin === visStart + i}>
+                {#if b.body}<path class={b.agent ? 'agent' : 'read'} d={b.body} />{/if}
+                {#if b.cap}<path class="write" d={b.cap} />{/if}
+              </g>
+            {/each}
+            {#if brushPreview}
+              <rect class="brush" x={L + brushPreview.left} y={TOP} width={brushPreview.width} height={PLOT} />
+            {/if}
+            {#each layout.notes as note (note.x)}
+              <line class="note-line {note.cls}" x1={note.x} x2={note.x} y1={note.y + 6} y2={note.top - 4} />
+              <text class="note {note.cls}" x={note.x} y={note.y} text-anchor={note.anchor}>{note.text}</text>
+            {/each}
+            <line class="baseline" x1={L} x2={width} y1={BASE + 0.5} y2={BASE + 0.5} />
+            {#each breaks as b, k (k)}
+              <rect class="break" x={b.x} y={BASE - 1} width={b.w} height="3" />
+              {#if b.label}<text class="axis" x={b.cx} y={BASE + 20} text-anchor="middle">{b.label}</text>{/if}
+            {/each}
+            {#each ticks as tk (tk.x)}
+              <text class="axis" x={tk.x} y={BASE + 20} text-anchor="middle">{tk.label}</text>
+            {/each}
+            {#if calls.length}
+              <text class="axis" x="0" y={BASE + 47}>{t('timeline.tools')}</text>
+              {#each strip as c, i (i)}
+                <rect class="call" class:failed={c.failed} x={c.x - (c.failed ? 1.5 : 1)} y={BASE + (c.failed ? 36 : 39)} width={c.failed ? 3 : 2} height={c.failed ? 14 : 8} rx="1" />
+              {/each}
+            {/if}
+            <rect
+              class="hit"
+              class:can-zoom={canZoomIn}
+              class:can-pan={canZoom && zoomed && !canZoomIn}
+              class:panning={drag?.kind === 'pan' && drag.moved}
+              x={L}
+              y="0"
+              width={Math.max(0, width - L)}
+              height={BASE}
+              role="presentation"
+              onpointerdown={onDown}
+              onpointermove={move}
+              onpointerup={onUp}
+              onpointercancel={onCancel}
+              onpointerleave={() => {
+                if (!drag) hover = null
+              }}
+              onclick={onClick}
+              ondblclick={onDblClick}
+              onwheel={onWheel}
+            />
+            </g>
+          </svg>
+          {#if brushPreview && brushPreview.label}
+            <div class="brush-tip" style:left="{width < 160 ? width / 2 : Math.min(Math.max(L + brushPreview.cx, 80), width - 80)}px">{brushPreview.label}</div>
           {/if}
-          <rect
-            class="hit"
-            class:can-zoom={canZoom && !zoomed}
-            class:can-pan={canZoom && zoomed}
-            class:panning={drag?.kind === 'pan' && drag.moved}
-            x={L}
-            y="0"
-            width={Math.max(0, width - L)}
-            height={BASE}
-            role="presentation"
-            onpointerdown={onDown}
-            onpointermove={move}
-            onpointerup={onUp}
-            onpointercancel={onCancel}
-            onpointerleave={() => {
-              if (!drag) hover = null
-            }}
-            ondblclick={resetZoom}
-            onwheel={onWheel}
+          {#if tip && hr && !brushPreview}
+            <div class="tip" class:pinned={activePin !== null && activeIdx === activePin} style:left="{tip.left}px" style:top="{tip.top}px" bind:clientHeight={tipH}>
+              <div class="tip-head">
+                <span>{fmtClock(hr.ts_ms)}</span>
+                <span class="tip-meta">
+                  {sub(hr) ? t('timeline.tip.agent') : t('timeline.tip.main')}
+                  {#if activePin !== null && activeIdx === activePin}<i class="pin-dot" title={t('chart.zoom.pinned')}></i>{/if}
+                </span>
+              </div>
+              <div class="tip-context"><span>{t('timeline.context')}</span><b>{fmtCompact(hr.context)}</b></div>
+              <div class="tip-row"><i class="read"></i><span>{t('metric.cacheRead')}</span><b>{fmtCompact(hr.cache_read)}</b></div>
+              <div class="tip-row"><i class="write"></i><span>{t('metric.cacheWrite')}</span><b>{fmtCompact(hr.cache_write)}</b></div>
+              <div class="tip-row"><i class="fresh"></i><span>{t('timeline.fresh')}</span><b>{fmtCompact(fresh(hr))}</b></div>
+              <div class="tip-cost"><span>{t('metric.cost')}</span><b>{hr.cost_usd === null ? '—' : fmtMoney(hr.cost_usd)}</b></div>
+              {#if tip.note}<div class="tip-note {tip.cls}">{tip.note}</div>{/if}
+            </div>
+          {/if}
+        </div>
+        {#if zoomed}
+          <ChartNavigator
+            full={fullX}
+            view={vx}
+            {minSpan}
+            discrete
+            kind="bars"
+            series={reqs.map((r) => r.context)}
+            leftInset={L}
+            startLabel={fmtClock(reqs[0].ts_ms)}
+            endLabel={fmtClock(reqs[n - 1].ts_ms)}
+            viewLabel={rangeText}
+            onchange={(next) => (zoomView = isZoomed(next, fullX) ? next : null)}
+            onreset={resetZoom}
           />
-          </g>
-        </svg>
-        {#if tip && hr}
-          <div class="tip" style:left="{tip.left}px" style:top="{tip.top}px" bind:clientHeight={tipH}>
-            <div class="tip-head"><span>{fmtClock(hr.ts_ms)}</span><span>{sub(hr) ? t('timeline.tip.agent') : t('timeline.tip.main')}</span></div>
-            <div class="tip-context"><span>{t('timeline.context')}</span><b>{fmtCompact(hr.context)}</b></div>
-            <div class="tip-row"><i class="read"></i><span>{t('metric.cacheRead')}</span><b>{fmtCompact(hr.cache_read)}</b></div>
-            <div class="tip-row"><i class="write"></i><span>{t('metric.cacheWrite')}</span><b>{fmtCompact(hr.cache_write)}</b></div>
-            <div class="tip-row"><i class="fresh"></i><span>{t('timeline.fresh')}</span><b>{fmtCompact(fresh(hr))}</b></div>
-            <div class="tip-cost"><span>{t('metric.cost')}</span><b>{hr.cost_usd === null ? '—' : fmtMoney(hr.cost_usd)}</b></div>
-            {#if tip.note}<div class="tip-note {tip.cls}">{tip.note}</div>{/if}
-          </div>
         {/if}
       {/if}
     </div>
@@ -722,9 +826,16 @@
   .chart {
     position: relative;
   }
+  .plot {
+    position: relative;
+  }
   svg {
     display: block;
     overflow: visible;
+    user-select: none;
+  }
+  svg:focus-visible {
+    outline-offset: 4px;
   }
   .grid {
     stroke: var(--grid);
@@ -744,6 +855,10 @@
   }
   .dim {
     opacity: 0.32;
+  }
+  .pinned path {
+    stroke: var(--ink);
+    stroke-width: 1.4;
   }
   .bracket {
     fill: none;
@@ -789,6 +904,22 @@
     stroke-width: 1;
     pointer-events: none;
   }
+  .brush-tip {
+    position: absolute;
+    top: 8px;
+    transform: translateX(-50%);
+    pointer-events: none;
+    background: var(--accent);
+    color: var(--accent-ink, #fff);
+    border-radius: 6px;
+    padding: 2px 7px;
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    box-shadow: var(--shadow-pop);
+    z-index: 6;
+  }
   .hit {
     fill: transparent;
   }
@@ -815,6 +946,21 @@
     gap: 5px;
     pointer-events: none;
     z-index: 5;
+  }
+  .tip.pinned {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, var(--hairline)), var(--shadow-pop);
+  }
+  .tip-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .pin-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex: none;
   }
   .tip-head,
   .tip-context,
