@@ -281,7 +281,7 @@ fn run_and_keep(app: &AppHandle, day: Option<String>) -> Option<Run> {
     let state = app.state::<AppState>();
     let wipes = state.capture.wipes.load(std::sync::atomic::Ordering::SeqCst);
     let earlier = {
-        let mut b = BOOK.lock().unwrap();
+        let mut b = BOOK.lock().unwrap_or_else(|e| e.into_inner());
         load(&state, &mut b);
         // a day's run that waited is checked again: the opener, the source or the data may be gone
         if b.running || (day.is_some() && !may_run(&state.settings.read().unwrap())) {
@@ -292,8 +292,8 @@ fn run_and_keep(app: &AppHandle, day: Option<String>) -> Option<Run> {
     };
     let mut running = RunningGuard(true);
     let done = run(app, day, &earlier, wipes);
-    let _writing = state.writers.read().unwrap_or_else(|e| e.into_inner());
-    let mut b = BOOK.lock().unwrap();
+    let _writing = state.writer_read();
+    let mut b = BOOK.lock().unwrap_or_else(|e| e.into_inner());
     b.running = false;
     running.0 = false;
     let Some(done) = done else {
@@ -323,7 +323,7 @@ pub fn tick(app: &AppHandle, s: &Settings, _now: i64) {
     }
     let state = app.state::<AppState>();
     let day = {
-        let mut b = BOOK.lock().unwrap();
+        let mut b = BOOK.lock().unwrap_or_else(|e| e.into_inner());
         load(&state, &mut b);
         if b.running {
             return;
@@ -354,7 +354,7 @@ fn info(state: &AppState) -> OpenerInfo {
     let s = state.settings.read().unwrap().clone();
     // the record only: the tray's tick waits on it, not on the reads below
     let (running, runs) = {
-        let mut b = BOOK.lock().unwrap();
+        let mut b = BOOK.lock().unwrap_or_else(|e| e.into_inner());
         load(state, &mut b);
         (b.running, b.runs.clone())
     };
@@ -388,7 +388,7 @@ pub async fn open_window_now(window: WebviewWindow, app: AppHandle) -> Result<Op
 
 /// "Delete all data" takes the record of runs too.
 pub fn forget(state: &AppState) {
-    let mut b = BOOK.lock().unwrap();
+    let mut b = BOOK.lock().unwrap_or_else(|e| e.into_inner());
     b.runs.clear();
     b.loaded = true;
     save(state, &mut b);

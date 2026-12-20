@@ -88,9 +88,13 @@ pub fn accent_color() -> Option<String> {
 
 /// Creating a WebView window waits for the event loop, which deadlocks on Windows when called
 /// from it (sync IPC commands, menu and tray handlers), so it always runs on a helper thread.
-fn off_main(f: impl FnOnce() + Send + 'static) {
-    if let Err(e) = std::thread::Builder::new().name("window-builder".into()).spawn(f) {
-        log::error!("cannot spawn window builder: {e}");
+pub(crate) fn off_main(f: impl FnOnce() + Send + 'static) -> bool {
+    match std::thread::Builder::new().name("window-builder".into()).spawn(f) {
+        Ok(_) => true,
+        Err(e) => {
+            log::error!("cannot spawn window builder: {e}");
+            false
+        }
     }
 }
 
@@ -340,7 +344,11 @@ fn widget_size(size: &str) -> (f64, f64) {
     }
 }
 
+/// Two requests at once would both find no widget and build one each.
+static BUILDING_WIDGET: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn ensure_widget(app: &AppHandle, s: &Settings) -> Option<WebviewWindow> {
+    let _one_at_a_time = BUILDING_WIDGET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(w) = app.get_webview_window(WIDGET) {
         return Some(w);
     }
@@ -448,16 +456,16 @@ static DRAGGED_TO: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(
 /// A corner picked after a drag: the drag's delayed save must not put its position back. Call it
 /// under the settings lock (`update_settings`).
 pub(crate) fn pick_corner(s: &mut Settings, corner: &str) {
-    DRAGGED_TO.lock().unwrap().take();
+    DRAGGED_TO.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     s.widget.anchor = corner.to_owned();
 }
 
 pub(crate) fn drag_pending() -> bool {
-    DRAGGED_TO.lock().unwrap().is_some()
+    DRAGGED_TO.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some()
 }
 
 fn apply_pending_drag(s: &mut Settings) {
-    if let Some((x, y)) = DRAGGED_TO.lock().unwrap().take() {
+    if let Some((x, y)) = DRAGGED_TO.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
         s.widget.x = Some(x);
         s.widget.y = Some(y);
         s.widget.points = cfg!(target_os = "macos");
@@ -482,7 +490,7 @@ fn remember_widget_position(app: &AppHandle, x: i32, y: i32) {
     s.widget.points = points;
     s.widget.anchor.clear();
     drop(s);
-    *DRAGGED_TO.lock().unwrap() = Some((x, y));
+    *DRAGGED_TO.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((x, y));
     LAST_DRAG_MS.store(now, Ordering::SeqCst);
     // a drag fires many Moved events: save and tell the UI once it has settled, off the event loop
     if DRAG_SAVE_PENDING.swap(true, Ordering::SeqCst) {
@@ -552,7 +560,12 @@ pub fn apply_widget_settings(app: &AppHandle, s: &Settings) {
             let (app, s) = (app.clone(), s.clone());
             off_main(move || {
                 if let Some(w) = ensure_widget(&app, &s) {
-                    show(&w, &s);
+                    let latest = app.state::<AppState>().settings.read().unwrap().clone();
+                    if latest.onboarded && latest.widget.visible {
+                        show(&w, &latest);
+                    } else {
+                        let _ = w.hide();
+                    }
                 }
             });
         }
@@ -565,11 +578,14 @@ pub fn apply_widget_settings(app: &AppHandle, s: &Settings) {
 /// is no helper window, so it stays off them also while the main window is closed and the icon gone.
 #[cfg(target_os = "macos")]
 fn join_all_spaces(w: &WebviewWindow, over_full_screen: bool) {
-    let Ok(ptr) = w.ns_window() else { return };
-    let ptr = ptr as usize;
+    let win_handle = w.clone();
     let _ = w.run_on_main_thread(move || {
         use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior};
-        // SAFETY: the widget's own NSWindow, used on the main thread.
+        let Ok(ptr) = win_handle.ns_window() else { return };
+        if ptr.is_null() {
+            return;
+        }
+        // SAFETY: fetched from the live window handle on the main thread.
         let win: &NSWindow = unsafe { &*(ptr as *const NSWindow) };
         let aux = NSWindowCollectionBehavior::FullScreenAuxiliary.0;
         let rest = (win.collectionBehavior().0 | NSWindowCollectionBehavior::CanJoinAllSpaces.0) & !aux;

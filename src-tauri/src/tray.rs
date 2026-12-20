@@ -121,7 +121,7 @@ fn ico_entry(ico: &[u8], size: u32) -> Option<&[u8]> {
 /// The shortcut the menu names: none while it could not be registered, or where the desktop owns it
 /// (Linux portal) and the user may have set another one there.
 fn menu_hotkey(app: &AppHandle, s: &Settings) -> String {
-    if app.state::<AppState>().hotkey_error.lock().unwrap().is_some() {
+    if app.state::<AppState>().hotkey_error.lock().unwrap_or_else(PoisonError::into_inner).is_some() {
         return String::new();
     }
     #[cfg(target_os = "linux")]
@@ -335,7 +335,7 @@ fn add(u: &mut Usage, sessions: &mut std::collections::HashSet<String>, e: &Even
 
 pub(crate) fn data(app: &AppHandle, s: &Settings, cfg: &TraySettings, readings: Vec<Reading>) -> Data {
     let (usage, opencode) = if needs_usage(cfg) { usage(app, s).map_or((None, None), |(u, o)| (Some(u), o)) } else { (None, None) };
-    let scan_ms = app.state::<AppState>().status.lock().unwrap().last_scan_ms;
+    let scan_ms = app.state::<AppState>().status.lock().unwrap_or_else(PoisonError::into_inner).last_scan_ms;
     let accounts = if cfg.items.iter().any(|i| !i.account.is_empty()) { account_tags(app, s) } else { Default::default() };
     Data { readings, usage, opencode, scan_ms, accounts }
 }
@@ -526,7 +526,7 @@ fn update(app: &AppHandle) {
     let epoch = crate::alerts::epoch();
     let state = app.state::<AppState>();
     // as a writer: "Delete all data" waits for a tick that read the settings before it
-    let writing = state.writers.read().unwrap_or_else(|e| e.into_inner());
+    let writing = state.writer_read();
     let s = state.settings.read().unwrap().clone();
     let now = chrono::Utc::now().timestamp_millis();
     let Some(views) = limits_views(app, now) else { return };
@@ -543,7 +543,7 @@ fn update(app: &AppHandle) {
     drop(writing);
     let Some(tray) = app.tray_by_id(ID) else { return };
     let limits = current_limits(&readings);
-    let update = app.state::<AppState>().updates.lock().unwrap().available.as_ref().map(|a| a.version.clone());
+    let update = app.state::<AppState>().updates.lock().unwrap_or_else(PoisonError::into_inner).available.as_ref().map(|a| a.version.clone());
     let size = icon_size(app);
     let icon = badge(&s, &s.tray, &limits).map(|b| (b, size));
     let cache = if s.cache_menubar { cache_text(&caches, now, turkish(&s)) } else { None };

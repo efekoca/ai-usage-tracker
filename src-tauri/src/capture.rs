@@ -1051,7 +1051,7 @@ pub fn status(app: &AppHandle) -> CaptureStatus {
     let rt = &state.capture;
     // the receiver only for its few fields: finding the CLIs below can take seconds
     let (otel_listening, otel_events, otel_last_ms) = {
-        let recv = rt.receiver.lock().unwrap();
+        let recv = rt.receiver.lock().unwrap_or_else(|e| e.into_inner());
         (
             recv.is_some(),
             recv.as_ref().map(|r| r.stats.events.load(Ordering::Relaxed)).unwrap_or(0),
@@ -1065,13 +1065,13 @@ pub fn status(app: &AppHandle) -> CaptureStatus {
         .max();
     CaptureStatus {
         codex_poll: s.capture.codex_poll,
-        codex: rt.codex.lock().unwrap().clone(),
+        codex: rt.codex.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         codex_candidates_found: codex_binary(&s).is_some(),
         claude_poll: s.capture.claude_poll,
-        claude: rt.claude.lock().unwrap().clone(),
+        claude: rt.claude.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         claude_candidates_found: claude_binary(&s).is_some(),
         antigravity_poll: s.capture.antigravity_poll,
-        antigravity: rt.antigravity.lock().unwrap().clone(),
+        antigravity: rt.antigravity.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         antigravity_candidates_found: agy_binary(&s).is_some(),
         statusline: s.capture.statusline,
         statusline_file: st.statusline.as_ref().map(|c| c.settings_file.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -1082,7 +1082,7 @@ pub fn status(app: &AppHandle) -> CaptureStatus {
         otel_listening,
         otel_events,
         otel_last_ms,
-        otel_error: rt.receiver_error.lock().unwrap().clone(),
+        otel_error: rt.receiver_error.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         settings_file: claude_settings_file(&s).to_string_lossy().into_owned(),
     }
 }
@@ -1101,7 +1101,7 @@ pub(crate) fn sign_ins(app: &AppHandle, s: &Settings) -> [(Provider, SignIn); 3]
     let rt = &app.state::<AppState>().capture;
     let providers = crate::commands::enabled_providers(s);
     let of = |p: Provider, reads: bool, poll: &Mutex<PollStatus>, outs: &[&str]| {
-        let poll = poll.lock().unwrap();
+        let poll = poll.lock().unwrap_or_else(|e| e.into_inner());
         let state = match (reads && providers.contains(&p), poll.last_error.as_deref(), poll.last_ok_ms) {
             (false, ..) => SignIn::Clear,
             (true, Some(e), _) if outs.contains(&log_poll_error(e).as_ref()) => SignIn::Out,
@@ -1279,7 +1279,7 @@ const CLAUDE_MIN_GAP_MS: i64 = 5 * 60_000;
 
 /// Takes the next read slot for `key` unless its previous read is less than `gap_ms` old.
 fn claim_read_for(last_ms: &Mutex<std::collections::HashMap<String, i64>>, key: &str, now: i64, gap_ms: i64) -> bool {
-    let mut map = last_ms.lock().unwrap();
+    let mut map = last_ms.lock().unwrap_or_else(|e| e.into_inner());
     let last = map.get(key).copied().unwrap_or(0);
     // a time ahead of the clock (the clock was set back) holds nothing up
     if last != 0 && last <= now && now - last < gap_ms {
@@ -1303,7 +1303,7 @@ fn claude_slot_key(target: &claude_usage::PollTarget) -> String {
 
 fn load_claude_last_reads(state: &AppState, targets: &[claude_usage::PollTarget]) {
     let Some(raw) = state.db().setting(CLAUDE_LAST_READ).ok().flatten() else { return };
-    let mut map = state.capture.claude_last_read_ms.lock().unwrap();
+    let mut map = state.capture.claude_last_read_ms.lock().unwrap_or_else(|e| e.into_inner());
     if let Ok(stored) = serde_json::from_str::<std::collections::HashMap<String, i64>>(&raw) {
         for (k, v) in stored {
             let e = map.entry(k).or_insert(0);
@@ -1319,12 +1319,12 @@ fn load_claude_last_reads(state: &AppState, targets: &[claude_usage::PollTarget]
 }
 
 fn save_claude_last_reads(state: &AppState, epoch: u64, now: i64) {
-    let _writing = state.writers.read().unwrap_or_else(|e| e.into_inner());
+    let _writing = state.writer_read();
     if state.capture.wipes.load(Ordering::SeqCst) != epoch || !state.settings.read().unwrap().onboarded {
         return;
     }
     let snapshot: std::collections::HashMap<String, i64> = {
-        let mut map = state.capture.claude_last_read_ms.lock().unwrap();
+        let mut map = state.capture.claude_last_read_ms.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, &mut ts| ts <= now && now - ts < CLAUDE_MIN_GAP_MS * 2);
         map.clone()
     };
@@ -1340,62 +1340,46 @@ fn claude_error_rank(e: &str) -> u8 {
     }
 }
 
-fn read_claude(state: &AppState, s: &Settings, bin: &Path, epoch: u64) -> Result<Vec<tracker_core::model::LimitSnapshot>, String> {
-    let work = state.data_dir.join("claude-usage");
-    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-    let env = Env::from_system();
-    let targets = claude_usage::poll_targets(&env, &s.extra_paths);
-    if targets.is_empty() {
-        return Err(claude_usage::NOT_SIGNED_IN.into());
-    }
-    load_claude_last_reads(state, &targets);
-    let managed = managed_settings();
-    let env_own = cs::own_sign_in_env();
+enum ClaudeTargetOutcome {
+    Snaps(Vec<tracker_core::model::LimitSnapshot>),
+    Throttled,
+    Discarded,
+    Err(String),
+}
+
+fn read_claude_targets(
+    targets: &[claude_usage::PollTarget],
+    last_ms: &Mutex<std::collections::HashMap<String, i64>>,
+    gap_ms: i64,
+    mut now: impl FnMut() -> i64,
+    mut active: impl FnMut() -> bool,
+    mut on_claim: impl FnMut(i64),
+    mut query: impl FnMut(&claude_usage::PollTarget) -> ClaudeTargetOutcome,
+) -> Result<Vec<tracker_core::model::LimitSnapshot>, String> {
     let mut all = Vec::new();
+    let mut queried = false;
     let mut any_busy = false;
     let mut any_throttled = false;
     let mut best_err: Option<String> = None;
 
-    for target in &targets {
-        if state.quitting.load(Ordering::SeqCst) || state.capture.wipes.load(Ordering::SeqCst) != epoch {
+    for target in targets {
+        if !active() {
             return Err(DISCARDED.into());
         }
-        let now = now_ms();
+        let ts = now();
         let key = claude_slot_key(target);
-        if !claim_read_for(&state.capture.claude_last_read_ms, &key, now, CLAUDE_MIN_GAP_MS) {
+        if !claim_read_for(last_ms, &key, ts, gap_ms) {
             any_busy = true;
             continue;
         }
-        save_claude_last_reads(state, epoch, now);
+        queried = true;
+        on_claim(ts);
 
-        let file = claude_signin::config_file(&env, &target.root);
-        let signed_in = || claude_signin::signed_in(&file).ok().flatten();
-        let before = signed_in();
-        // a token or key the CLI is given wins over the folder's sign-in
-        let mut docs = managed.clone();
-        docs.extend(cs::read_settings(&cs::settings_path(&target.root)));
-        let own = env_own || cs::own_sign_in(&docs);
-        let res = claude_usage::query(bin, &work, target.config_dir.as_deref(), Duration::from_secs(30), now_ms());
-        if state.quitting.load(Ordering::SeqCst) || state.capture.wipes.load(Ordering::SeqCst) != epoch {
-            return Err(DISCARDED.into());
-        }
-        match res {
-            Ok(mut snaps) => {
-                if !own && before.is_some() && before == signed_in() {
-                    snaps.iter_mut().for_each(|l| l.account = before.clone());
-                }
-                all.extend(snaps);
-            }
-            // signing in would change nothing for a key the CLI is handed
-            Err(claude_usage::UsageError::NotAvailable) if own => {
-                let err = "claude_own_key".to_owned();
-                if best_err.as_deref().is_none_or(|cur| claude_error_rank(&err) > claude_error_rank(cur)) {
-                    best_err = Some(err);
-                }
-            }
-            Err(claude_usage::UsageError::Throttled) => any_throttled = true,
-            Err(e) => {
-                let err = e.to_string();
+        match query(target) {
+            ClaudeTargetOutcome::Snaps(snaps) => all.extend(snaps),
+            ClaudeTargetOutcome::Throttled => any_throttled = true,
+            ClaudeTargetOutcome::Discarded => return Err(DISCARDED.into()),
+            ClaudeTargetOutcome::Err(err) => {
                 if best_err.as_deref().is_none_or(|cur| claude_error_rank(&err) > claude_error_rank(cur)) {
                     best_err = Some(err);
                 }
@@ -1406,7 +1390,7 @@ fn read_claude(state: &AppState, s: &Settings, bin: &Path, epoch: u64) -> Result
     if !all.is_empty() {
         return Ok(all);
     }
-    if any_busy {
+    if !queried && any_busy {
         return Err(SLOT_BUSY.into());
     }
     if any_throttled && best_err.as_deref().is_none_or(|e| claude_error_rank(e) == 0) {
@@ -1419,6 +1403,54 @@ fn read_claude(state: &AppState, s: &Settings, bin: &Path, epoch: u64) -> Result
         return Err("claude_throttled".into());
     }
     Err(claude_usage::NOT_SIGNED_IN.into())
+}
+
+fn read_claude(state: &AppState, s: &Settings, bin: &Path, epoch: u64) -> Result<Vec<tracker_core::model::LimitSnapshot>, String> {
+    let work = state.data_dir.join("claude-usage");
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let env = Env::from_system();
+    let targets = claude_usage::poll_targets(&env, &s.extra_paths);
+    if targets.is_empty() {
+        return Err(claude_usage::NOT_SIGNED_IN.into());
+    }
+    load_claude_last_reads(state, &targets);
+    let managed = managed_settings();
+    let env_own = cs::own_sign_in_env();
+    let active = || !state.quitting.load(Ordering::SeqCst) && state.capture.wipes.load(Ordering::SeqCst) == epoch;
+
+    read_claude_targets(
+        &targets,
+        &state.capture.claude_last_read_ms,
+        CLAUDE_MIN_GAP_MS,
+        now_ms,
+        active,
+        |ts| save_claude_last_reads(state, epoch, ts),
+        |target| {
+            let file = claude_signin::config_file(&env, &target.root);
+            let signed_in = || claude_signin::signed_in(&file).ok().flatten();
+            let before = signed_in();
+            // a token or key the CLI is given wins over the folder's sign-in
+            let mut docs = managed.clone();
+            docs.extend(cs::read_settings(&cs::settings_path(&target.root)));
+            let own = env_own || cs::own_sign_in(&docs);
+            let res = claude_usage::query(bin, &work, target.config_dir.as_deref(), Duration::from_secs(30), now_ms());
+            if !active() {
+                return ClaudeTargetOutcome::Discarded;
+            }
+            match res {
+                Ok(mut snaps) => {
+                    if !own && before.is_some() && before == signed_in() {
+                        snaps.iter_mut().for_each(|l| l.account = before.clone());
+                    }
+                    ClaudeTargetOutcome::Snaps(snaps)
+                }
+                // signing in would change nothing for a key the CLI is handed
+                Err(claude_usage::UsageError::NotAvailable) if own => ClaudeTargetOutcome::Err("claude_own_key".to_owned()),
+                Err(claude_usage::UsageError::Throttled) => ClaudeTargetOutcome::Throttled,
+                Err(e) => ClaudeTargetOutcome::Err(e.to_string()),
+            }
+        },
+    )
 }
 
 /// What Claude Code sends its requests with, when the app starts it.
@@ -1451,7 +1483,7 @@ type SeenSignin = std::collections::HashMap<PathBuf, ((u64, Option<std::time::Sy
 /// A settings file that has not changed since the last look is not read again. Returns whether
 /// requests were tied anew (see `Store::note_signin`).
 fn note_claude_signins(state: &AppState, s: &Settings, seen: &mut SeenSignin) -> bool {
-    let _writing = state.writers.read().unwrap_or_else(|e| e.into_inner());
+    let _writing = state.writer_read();
     // `s` may be from before "Delete all my data"; nothing is written into the emptied archive
     if !state.settings.read().unwrap().onboarded {
         return false;
@@ -1617,19 +1649,19 @@ pub(crate) fn state_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 pub fn set(app: &AppHandle, kind: &str, on: bool) -> Result<String, String> {
-    let _one_at_a_time = matches!(kind, "statusline" | "otel").then(state_lock);
     let state = app.state::<AppState>();
+    let epoch = state.capture.wipes.load(Ordering::SeqCst);
+    let _one_at_a_time = matches!(kind, "statusline" | "otel").then(state_lock);
     let data_dir = state.data_dir.clone();
     let settings = state.settings.read().unwrap().clone();
     let read_state = || cs::read_state(&data_dir).map_err(code);
     match (kind, on) {
         ("codex", true) => {
             let bin = codex_binary(&settings).ok_or("codex_not_found")?;
-            state.capture.codex.lock().unwrap().binary = Some(bin.to_string_lossy().into_owned());
-            let epoch = state.capture.wipes.load(Ordering::SeqCst);
+            state.capture.codex.lock().unwrap_or_else(|e| e.into_inner()).binary = Some(bin.to_string_lossy().into_owned());
             let snaps = read_codex(&state, &settings, &bin, epoch)?;
             store_limits(&state, epoch, &snaps)?;
-            *state.capture.codex.lock().unwrap() =
+            *state.capture.codex.lock().unwrap_or_else(|e| e.into_inner()) =
                 PollStatus { binary: Some(bin.to_string_lossy().into_owned()), last_ok_ms: Some(now_ms()), last_error: None };
             persist(app, |s| s.capture.codex_poll = true)?;
             wake_codex(app);
@@ -1642,11 +1674,10 @@ pub fn set(app: &AppHandle, kind: &str, on: bool) -> Result<String, String> {
         }
         ("antigravity", true) => {
             let bin = agy_binary(&settings).ok_or("agy_not_found")?;
-            state.capture.antigravity.lock().unwrap().binary = Some(bin.to_string_lossy().into_owned());
-            let epoch = state.capture.wipes.load(Ordering::SeqCst);
+            state.capture.antigravity.lock().unwrap_or_else(|e| e.into_inner()).binary = Some(bin.to_string_lossy().into_owned());
             let snaps = read_antigravity(&state, &bin, epoch)?;
             store_limits(&state, epoch, &snaps)?;
-            *state.capture.antigravity.lock().unwrap() =
+            *state.capture.antigravity.lock().unwrap_or_else(|e| e.into_inner()) =
                 PollStatus { binary: Some(bin.to_string_lossy().into_owned()), last_ok_ms: Some(now_ms()), last_error: None };
             persist(app, |s| s.capture.antigravity_poll = true)?;
             wake_antigravity(app);
@@ -1659,8 +1690,7 @@ pub fn set(app: &AppHandle, kind: &str, on: bool) -> Result<String, String> {
         }
         ("claude", true) => {
             let bin = claude_binary(&settings).ok_or("claude_not_found")?;
-            state.capture.claude.lock().unwrap().binary = Some(bin.to_string_lossy().into_owned());
-            let epoch = state.capture.wipes.load(Ordering::SeqCst);
+            state.capture.claude.lock().unwrap_or_else(|e| e.into_inner()).binary = Some(bin.to_string_lossy().into_owned());
             let read = match read_claude(&state, &settings, &bin, epoch) {
                 Ok(snaps) => {
                     store_limits(&state, epoch, &snaps)?;
@@ -1672,7 +1702,7 @@ pub fn set(app: &AppHandle, kind: &str, on: bool) -> Result<String, String> {
                 Err(e) => return Err(e),
             };
             if read {
-                *state.capture.claude.lock().unwrap() =
+                *state.capture.claude.lock().unwrap_or_else(|e| e.into_inner()) =
                     PollStatus { binary: Some(bin.to_string_lossy().into_owned()), last_ok_ms: Some(now_ms()), last_error: None };
             }
             persist(app, |s| s.capture.claude_poll = true)?;
@@ -1725,6 +1755,10 @@ pub fn set(app: &AppHandle, kind: &str, on: bool) -> Result<String, String> {
             if !managed.is_empty() {
                 return Err(format!("telemetry_settings_conflict:managed settings: {}", managed.join(", ")));
             }
+            let _writing = state.writer_read();
+            if state.capture.wipes.load(Ordering::SeqCst) != epoch || !state.settings.read().unwrap().onboarded {
+                return Err(DISCARDED.into());
+            }
             let mut cstate = read_state()?;
             let port = settings.capture.otel_port;
             let file = claude_settings_file(&settings);
@@ -1741,6 +1775,10 @@ pub fn set(app: &AppHandle, kind: &str, on: bool) -> Result<String, String> {
                 None => cs::new_token(),
             };
             start_receiver(app, port, token.clone()).map_err(|e| format!("port_busy:{port}:{e}"))?;
+            if state.capture.wipes.load(Ordering::SeqCst) != epoch || !state.settings.read().unwrap().onboarded {
+                stop_receiver(app);
+                return Err(DISCARDED.into());
+            }
             if cstate.otel.is_none()
                 && let Err(e) = cs::install_otel(&mut cstate, &data_dir, &file, port, &token, now_ms())
             {
@@ -1748,6 +1786,7 @@ pub fn set(app: &AppHandle, kind: &str, on: bool) -> Result<String, String> {
                 return Err(code(e));
             }
             persist(app, |s| s.capture.otel = true)?;
+            drop(_writing);
             // on, but the terminal's own variables, if any, could not be checked: the user is told so
             Ok(if shell.is_some() { "enabled" } else { "enabled_shell_unchecked" }.into())
         }
@@ -1766,7 +1805,7 @@ pub fn set(app: &AppHandle, kind: &str, on: bool) -> Result<String, String> {
 const DISCARDED: &str = "discarded";
 
 fn store_limits(state: &AppState, epoch: u64, snaps: &[tracker_core::model::LimitSnapshot]) -> Result<(), String> {
-    let _writing = state.writers.read().unwrap_or_else(|e| e.into_inner());
+    let _writing = state.writer_read();
     if state.capture.wipes.load(Ordering::SeqCst) != epoch || !state.settings.read().unwrap().onboarded {
         return Err(DISCARDED.into());
     }
@@ -1775,15 +1814,21 @@ fn store_limits(state: &AppState, epoch: u64, snaps: &[tracker_core::model::Limi
     tx.insert_limits(snaps).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     // a read may name the signed-in account, which settles whose windows are whose
-    if snaps.iter().any(|s| s.tool == tracker_core::model::Tool::Codex)
-        && let Err(e) = tracker_core::accounts::resolve_codex(&mut store)
-    {
-        log::warn!("codex accounts not resolved: {e}");
-    }
-    if snaps.iter().any(|s| s.provider == tracker_core::model::Provider::Anthropic)
-        && let Err(e) = tracker_core::accounts::resolve_claude(&mut store)
-    {
-        log::warn!("claude accounts not resolved: {e}");
+    if snaps.iter().any(|s| s.provider == Provider::Google) {
+        if let Err(e) = tracker_core::accounts::resolve(&mut store) {
+            log::warn!("accounts not resolved: {e}");
+        }
+    } else {
+        if snaps.iter().any(|s| s.tool == tracker_core::model::Tool::Codex)
+            && let Err(e) = tracker_core::accounts::resolve_codex(&mut store)
+        {
+            log::warn!("codex accounts not resolved: {e}");
+        }
+        if snaps.iter().any(|s| s.provider == Provider::Anthropic)
+            && let Err(e) = tracker_core::accounts::resolve_claude(&mut store)
+        {
+            log::warn!("claude accounts not resolved: {e}");
+        }
     }
     Ok(())
 }
@@ -1794,7 +1839,7 @@ const TOKEN_MISSING: &str = "telemetry_token_missing";
 
 fn start_receiver(app: &AppHandle, port: u16, token: String) -> std::io::Result<()> {
     let state = app.state::<AppState>();
-    let mut slot = state.capture.receiver.lock().unwrap();
+    let mut slot = state.capture.receiver.lock().unwrap_or_else(|e| e.into_inner());
     if slot.as_ref().is_some_and(|r| r.port == port && r.token == token) {
         return Ok(());
     }
@@ -1805,11 +1850,11 @@ fn start_receiver(app: &AppHandle, port: u16, token: String) -> std::io::Result<
     }) {
         Ok(r) => {
             *slot = Some(r);
-            *state.capture.receiver_error.lock().unwrap() = None;
+            *state.capture.receiver_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
             Ok(())
         }
         Err(e) => {
-            *state.capture.receiver_error.lock().unwrap() = Some(e.to_string());
+            *state.capture.receiver_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.to_string());
             Err(e)
         }
     }
@@ -1833,9 +1878,12 @@ fn start_otel(app: &AppHandle) {
     drop(guard);
     let Some(token) = cstate.otel.as_ref().and_then(|c| c.token()).map(str::to_owned) else {
         log::warn!("otlp receiver not started: the telemetry settings have no token");
-        *state.capture.receiver_error.lock().unwrap() = Some(TOKEN_MISSING.into());
+        *state.capture.receiver_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(TOKEN_MISSING.into());
         return;
     };
+    if state.capture.wipes.load(Ordering::SeqCst) != epoch || !state.settings.read().unwrap().onboarded {
+        return;
+    }
     if let Err(e) = start_receiver(app, port, token.clone()) {
         log::warn!("otlp receiver could not start: {e}");
         if state.capture.wipes.load(Ordering::SeqCst) != epoch || !state.settings.read().unwrap().onboarded {
@@ -1843,6 +1891,10 @@ fn start_otel(app: &AppHandle) {
         }
         let app = app.clone();
         std::thread::spawn(move || otel_port_taken(&app, port, token, epoch));
+        return;
+    }
+    if state.capture.wipes.load(Ordering::SeqCst) != epoch || !state.settings.read().unwrap().onboarded {
+        stop_receiver(app);
     }
 }
 
@@ -1876,7 +1928,7 @@ fn otel_port_taken(app: &AppHandle, port: u16, token: String, epoch: u64) {
     match set(app, "otel", false) {
         Ok(_) => {
             if state.capture.wipes.load(Ordering::SeqCst) == epoch && state.settings.read().unwrap().onboarded {
-                *state.capture.receiver_error.lock().unwrap() = Some(format!("port_busy_off:{port}"));
+                *state.capture.receiver_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("port_busy_off:{port}"));
                 let _ = app.emit("settings-changed", state.settings.read().unwrap().clone());
             }
         }
@@ -1886,7 +1938,7 @@ fn otel_port_taken(app: &AppHandle, port: u16, token: String, epoch: u64) {
 
 pub fn stop_receiver(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let r = state.capture.receiver.lock().unwrap().take();
+    let r = state.capture.receiver.lock().unwrap_or_else(|e| e.into_inner()).take();
     drop(r);
 }
 
@@ -1895,9 +1947,9 @@ pub fn pause(app: &AppHandle) -> std::io::Result<()> {
     let state = app.state::<AppState>();
     state.capture.wipes.fetch_add(1, Ordering::SeqCst);
     stop_receiver(app);
-    *state.capture.codex.lock().unwrap() = PollStatus::default();
-    *state.capture.claude.lock().unwrap() = PollStatus::default();
-    *state.capture.antigravity.lock().unwrap() = PollStatus::default();
+    *state.capture.codex.lock().unwrap_or_else(|e| e.into_inner()) = PollStatus::default();
+    *state.capture.claude.lock().unwrap_or_else(|e| e.into_inner()) = PollStatus::default();
+    *state.capture.antigravity.lock().unwrap_or_else(|e| e.into_inner()) = PollStatus::default();
     for dir in std::iter::once(state.data_dir.clone()).chain(package_data_dirs(&state.data_dir)) {
         statusline::set_paused(&dir, true)?;
     }
@@ -1940,7 +1992,7 @@ pub fn wake_readers(app: &AppHandle) {
 }
 
 fn wake_antigravity(app: &AppHandle) {
-    if let Some(tx) = app.state::<AppState>().capture.antigravity_wake.lock().unwrap().as_ref() {
+    if let Some(tx) = app.state::<AppState>().capture.antigravity_wake.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         let _ = tx.send(());
     }
 }
@@ -2073,7 +2125,7 @@ fn log_poll_error(e: &str) -> std::borrow::Cow<'_, str> {
 
 fn start_antigravity_poller(app: &AppHandle) {
     let (tx, rx) = channel::<()>();
-    *app.state::<AppState>().capture.antigravity_wake.lock().unwrap() = Some(tx);
+    *app.state::<AppState>().capture.antigravity_wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
     let app = app.clone();
     let _ = std::thread::Builder::new().name("antigravity-limits".into()).spawn(move || {
         let mut wait = FIRST_READ[1];
@@ -2095,7 +2147,7 @@ fn start_antigravity_poller(app: &AppHandle) {
                 continue;
             }
             let Some(bin) = agy_binary(&s) else {
-                let mut c = state.capture.antigravity.lock().unwrap();
+                let mut c = state.capture.antigravity.lock().unwrap_or_else(|e| e.into_inner());
                 c.binary = None;
                 c.last_error = Some("agy_not_found".into());
                 drop(c);
@@ -2103,13 +2155,13 @@ fn start_antigravity_poller(app: &AppHandle) {
                 continue;
             };
             // known before the read, so a failed one can still show where the CLI is
-            state.capture.antigravity.lock().unwrap().binary = Some(bin.to_string_lossy().into_owned());
+            state.capture.antigravity.lock().unwrap_or_else(|e| e.into_inner()).binary = Some(bin.to_string_lossy().into_owned());
             let epoch = state.capture.wipes.load(Ordering::SeqCst);
             match read_antigravity(&state, &bin, epoch).and_then(|snaps| store_limits(&state, epoch, &snaps)) {
                 Ok(()) => {
                     quick_retries = 0;
                     failures = 0;
-                    let mut c = state.capture.antigravity.lock().unwrap();
+                    let mut c = state.capture.antigravity.lock().unwrap_or_else(|e| e.into_inner());
                     c.binary = Some(bin.to_string_lossy().into_owned());
                     c.last_ok_ms = Some(now_ms());
                     c.last_error = None;
@@ -2128,7 +2180,7 @@ fn start_antigravity_poller(app: &AppHandle) {
                         failures = failures.saturating_add(1);
                         wait = wait.max(poll_backoff(failures));
                     }
-                    let mut c = state.capture.antigravity.lock().unwrap();
+                    let mut c = state.capture.antigravity.lock().unwrap_or_else(|e| e.into_inner());
                     let logged = log_poll_error(&e);
                     if c.last_error.as_deref().map(log_poll_error) != Some(logged.clone()) {
                         log::warn!("antigravity limit read failed: {logged}");
@@ -2141,7 +2193,7 @@ fn start_antigravity_poller(app: &AppHandle) {
 }
 
 pub(crate) fn wake_claude(app: &AppHandle) {
-    if let Some(tx) = app.state::<AppState>().capture.claude_wake.lock().unwrap().as_ref() {
+    if let Some(tx) = app.state::<AppState>().capture.claude_wake.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         let _ = tx.send(());
     }
 }
@@ -2160,7 +2212,7 @@ fn latest_claude_event_ms(state: &AppState) -> Option<i64> {
 /// every 15 min because web and desktop chat use leaves no local log.
 fn start_claude_poller(app: &AppHandle) {
     let (tx, rx) = channel::<()>();
-    *app.state::<AppState>().capture.claude_wake.lock().unwrap() = Some(tx);
+    *app.state::<AppState>().capture.claude_wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
     let app = app.clone();
     let _ = std::thread::Builder::new().name("claude-limits".into()).spawn(move || {
         const TICK: Duration = Duration::from_secs(30);
@@ -2209,22 +2261,25 @@ fn start_claude_poller(app: &AppHandle) {
                 continue;
             }
             forced = false;
-            last_try_ms = now;
             seen_event_ms = latest;
             let Some(bin) = claude_binary(&s) else {
+                last_try_ms = now_ms();
                 failures = failures.saturating_add(1);
-                let mut c = state.capture.claude.lock().unwrap();
+                let mut c = state.capture.claude.lock().unwrap_or_else(|e| e.into_inner());
                 c.binary = None;
                 c.last_error = Some("claude_not_found".into());
                 continue;
             };
             // known before the read, so a failed one can still show where the CLI is
-            state.capture.claude.lock().unwrap().binary = Some(bin.to_string_lossy().into_owned());
+            state.capture.claude.lock().unwrap_or_else(|e| e.into_inner()).binary = Some(bin.to_string_lossy().into_owned());
             let epoch = state.capture.wipes.load(Ordering::SeqCst);
-            match read_claude(&state, &s, &bin, epoch).and_then(|snaps| store_limits(&state, epoch, &snaps)) {
+            let read_res = read_claude(&state, &s, &bin, epoch);
+            // record after `read_claude` finishes so later profiles' 5-minute slots also clear before the next run
+            last_try_ms = now_ms();
+            match read_res.and_then(|snaps| store_limits(&state, epoch, &snaps)) {
                 Ok(()) => {
                     failures = 0;
-                    let mut c = state.capture.claude.lock().unwrap();
+                    let mut c = state.capture.claude.lock().unwrap_or_else(|e| e.into_inner());
                     c.binary = Some(bin.to_string_lossy().into_owned());
                     c.last_ok_ms = Some(now_ms());
                     c.last_error = None;
@@ -2237,7 +2292,7 @@ fn start_claude_poller(app: &AppHandle) {
                 Err(e) if e == "claude_throttled" || e == DISCARDED => {}
                 Err(e) => {
                     failures = failures.saturating_add(1);
-                    let mut c = state.capture.claude.lock().unwrap();
+                    let mut c = state.capture.claude.lock().unwrap_or_else(|e| e.into_inner());
                     let logged = log_poll_error(&e);
                     if c.last_error.as_deref().map(log_poll_error) != Some(logged.clone()) {
                         log::warn!("claude limit read failed: {logged}");
@@ -2250,7 +2305,7 @@ fn start_claude_poller(app: &AppHandle) {
 }
 
 fn wake_codex(app: &AppHandle) {
-    if let Some(tx) = app.state::<AppState>().capture.codex_wake.lock().unwrap().as_ref() {
+    if let Some(tx) = app.state::<AppState>().capture.codex_wake.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         let _ = tx.send(());
     }
 }
@@ -2320,7 +2375,7 @@ pub fn start(app: &AppHandle) {
     start_claude_poller(app);
     start_antigravity_poller(app);
     let (tx, rx) = channel::<()>();
-    *app.state::<AppState>().capture.codex_wake.lock().unwrap() = Some(tx);
+    *app.state::<AppState>().capture.codex_wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
     let app = app.clone();
     let _ = std::thread::Builder::new().name("codex-limits".into()).spawn(move || {
         let mut wait = FIRST_READ[0];
@@ -2342,7 +2397,7 @@ pub fn start(app: &AppHandle) {
                 continue;
             }
             let Some(bin) = codex_binary(&s) else {
-                let mut c = state.capture.codex.lock().unwrap();
+                let mut c = state.capture.codex.lock().unwrap_or_else(|e| e.into_inner());
                 c.binary = None;
                 c.last_error = Some("codex_not_found".into());
                 drop(c);
@@ -2350,13 +2405,13 @@ pub fn start(app: &AppHandle) {
                 continue;
             };
             // known before the read, so a failed one can still show where the CLI is
-            state.capture.codex.lock().unwrap().binary = Some(bin.to_string_lossy().into_owned());
+            state.capture.codex.lock().unwrap_or_else(|e| e.into_inner()).binary = Some(bin.to_string_lossy().into_owned());
             let epoch = state.capture.wipes.load(Ordering::SeqCst);
             match read_codex(&state, &s, &bin, epoch).and_then(|snaps| store_limits(&state, epoch, &snaps)) {
                 Ok(()) => {
                     quick_retries = 0;
                     failures = 0;
-                    let mut c = state.capture.codex.lock().unwrap();
+                    let mut c = state.capture.codex.lock().unwrap_or_else(|e| e.into_inner());
                     c.binary = Some(bin.to_string_lossy().into_owned());
                     c.last_ok_ms = Some(now_ms());
                     c.last_error = None;
@@ -2375,7 +2430,7 @@ pub fn start(app: &AppHandle) {
                         failures = failures.saturating_add(1);
                         wait = wait.max(poll_backoff(failures));
                     }
-                    let mut c = state.capture.codex.lock().unwrap();
+                    let mut c = state.capture.codex.lock().unwrap_or_else(|e| e.into_inner());
                     let logged = log_poll_error(&e);
                     if c.last_error.as_deref().map(log_poll_error) != Some(logged.clone()) {
                         log::warn!("codex limit read failed: {logged}");
@@ -2673,5 +2728,68 @@ mod tests {
             Some(_) => Err(DISCARDED.into()),
         });
         assert_eq!(codex_discarded.unwrap_err(), DISCARDED);
+    }
+
+    #[test]
+    fn multi_profile_claude_returns_slot_busy_only_when_no_target_was_queried() {
+        use tracker_core::model::{Accuracy, LimitSnapshot, Tool};
+        let target = |name: &str| claude_usage::PollTarget {
+            root: PathBuf::from(format!("/{name}")),
+            config_dir: Some(PathBuf::from(format!("/{name}"))),
+            account: Some(name.into()),
+        };
+        let snap = |acc: &str| LimitSnapshot {
+            ts_ms: 100,
+            provider: Provider::Anthropic,
+            tool: Tool::ClaudeCode,
+            account: Some(acc.into()),
+            limit_id: String::new(),
+            window: "five_hour".into(),
+            used_pct: Some(20.0),
+            resets_at: Some(200),
+            status: None,
+            plan: None,
+            source: "claude_usage".into(),
+            accuracy: Accuracy::Captured,
+        };
+        let targets = vec![target("acc-a"), target("acc-b")];
+        let now = 10_000_000;
+
+        // all targets busy -> SLOT_BUSY
+        let all_busy = Mutex::new(std::collections::HashMap::from([("acc-a".into(), now - 1_000), ("acc-b".into(), now - 1_000)]));
+        let res = read_claude_targets(&targets, &all_busy, CLAUDE_MIN_GAP_MS, || now, || true, |_| {}, |_| unreachable!());
+        assert_eq!(res.unwrap_err(), SLOT_BUSY);
+
+        // acc-a queried and fails while acc-b is busy -> returns best_err, NOT SLOT_BUSY (prevents ping-pong)
+        let one_busy = Mutex::new(std::collections::HashMap::from([("acc-b".into(), now - 1_000)]));
+        let res = read_claude_targets(&targets, &one_busy, CLAUDE_MIN_GAP_MS, || now, || true, |_| {}, |_| {
+            ClaudeTargetOutcome::Err(claude_usage::NOT_SIGNED_IN.into())
+        });
+        assert_eq!(res.unwrap_err(), claude_usage::NOT_SIGNED_IN);
+
+        // acc-a busy while acc-b queried and throttled -> returns claude_throttled, NOT SLOT_BUSY
+        let first_busy = Mutex::new(std::collections::HashMap::from([("acc-a".into(), now - 1_000)]));
+        let res = read_claude_targets(&targets, &first_busy, CLAUDE_MIN_GAP_MS, || now, || true, |_| {}, |_| {
+            ClaudeTargetOutcome::Throttled
+        });
+        assert_eq!(res.unwrap_err(), "claude_throttled");
+
+        // acc-a queried and succeeds while acc-b is busy -> returns Ok(snaps)
+        let one_busy = Mutex::new(std::collections::HashMap::from([("acc-b".into(), now - 1_000)]));
+        let res = read_claude_targets(&targets, &one_busy, CLAUDE_MIN_GAP_MS, || now, || true, |_| {}, |t| {
+            ClaudeTargetOutcome::Snaps(vec![snap(t.account.as_deref().unwrap())])
+        });
+        assert_eq!(res.unwrap().len(), 1);
+
+        // DISCARDED aborts immediately even after an earlier target succeeded
+        let none_busy = Mutex::new(std::collections::HashMap::new());
+        let res = read_claude_targets(&targets, &none_busy, CLAUDE_MIN_GAP_MS, || now, || true, |_| {}, |t| {
+            if t.account.as_deref() == Some("acc-a") {
+                ClaudeTargetOutcome::Snaps(vec![snap("acc-a")])
+            } else {
+                ClaudeTargetOutcome::Discarded
+            }
+        });
+        assert_eq!(res.unwrap_err(), DISCARDED);
     }
 }
