@@ -255,7 +255,7 @@ Uygulama, Claude Code ve Codex dosyalarını yalnızca siz bir özelliği açın
 | **Önbellek tazeleme** | `~/.claude/settings.json` dosyasına bir hook | **Otomasyonlar** sayfasındaki anahtarı kapatın |
 | **Limit sıfırlanınca devam et** | `~/.claude/settings.json` dosyasına bir hook | **Otomasyonlar** sayfasındaki anahtarı kapatın |
 | **Limit dolmadan devir notu** (Claude Code) | `~/.claude/settings.json` dosyasına bir hook ve yalnızca uygulamanın not klasörü için bir yazma izni. Hook her konuşmanın başına kısa bir cümle ekler | **Otomasyonlar** sayfasındaki anahtarı kapatın |
-| **Limit dolmadan devir notu** (Codex) | `~/.codex/hooks.json` dosyasına bir hook. Codex bu hook'u bir kez onaylamanızı ister. Codex'in `config.toml` dosyasına dokunulmaz | Kartta Codex'i ya da **Otomasyonlar**'daki anahtarın tamamını kapatın |
+| **Limit dolmadan devir notu** (Codex) | `~/.codex/hooks.json` dosyasına (ve kendi `hooks.json` dosyasını kullanan ek ya da K2/T3 Code Codex klasörlerine) bir hook. Codex bu hook'u bir kez onaylamanızı ister. Codex'in `config.toml` dosyasına dokunulmaz | Kartta Codex'i ya da **Otomasyonlar**'daki anahtarın tamamını kapatın |
 | **Claude Code durum satırı köprüsü** | `~/.claude/settings.json` dosyasındaki `statusLine` alanı. Mevcut durum satırınız çalışmaya devam eder | **Kaynaklar → Canlı yakalama** bölümünden kapatın |
 | **Yerel telemetri alıcısı** | `~/.claude/settings.json` dosyasındaki `env` bloğuna log dışa aktarma değişkenleri | **Kaynaklar → Canlı yakalama** bölümünden kapatın |
 | **Bilgisayar açılınca başlat** | Uygulama için bir açılış kaydı | **Ayarlar → Genel → Bilgisayar açılınca başlat** seçeneğini kapatın |
@@ -273,9 +273,9 @@ Windows kaldırıcısı ve Linux paketinin kaldırılması, GNOME kısayolu dı�
 
 | Yöntem | Ne yapar | Ne gerekir |
 |---|---|---|
-| **Claude limit okuma** | Claude'u kullanırken limitlerinizi 5 dakikada bir Claude Code'un kendi kullanım sorgusuyla okur. Claude masaüstü, Cowork ve web kullanımı da yansır | Claude Code'da Pro, Max ya da Ultra hesabıyla giriş (`claude` → `/login`) |
-| **Codex limit okuma** | Limitlerinizi Codex'in resmi arayüzüyle 5 dakikada bir ya da **Sıklık** alanında seçtiğiniz aralıkla okur | Giriş yapılmış Codex |
-| **Antigravity limit okuma** | Gemini ve Claude/GPT limitlerini `agy` aracının `/usage` komutuyla 5 dakikada bir ya da seçtiğiniz aralıkla okur | Antigravity CLI (`agy`). Antigravity uygulaması ve IDE bu okumayı yapamaz |
+| **Claude limit okuma** | Claude'u kullanırken limitlerinizi 5 dakikada bir Claude Code'un kendi kullanım sorgusuyla, varsayılan, ek ve K2/T3 Code Claude klasörlerinizde okur. Claude masaüstü, Cowork ve web kullanımı da yansır | Claude Code'da Pro, Max ya da Ultra hesabıyla giriş (`claude` → `/login`) |
+| **Codex limit okuma** | Limitlerinizi Codex'in resmi arayüzüyle 5 dakikada bir ya da **Sıklık** alanında seçtiğiniz aralıkla, varsayılan, ek ve ayrı K2/T3 Code Codex klasörlerinizde okur | Giriş yapılmış Codex |
+| **Antigravity limit okuma** | Gemini ve Claude/GPT limitlerini `agy` aracının `/usage` komutuyla 5 dakikada bir ya da seçtiğiniz aralıkla, varsayılan ve K2/T3 Code Antigravity profillerinizde okur | Antigravity CLI (`agy`). Antigravity uygulaması ve IDE bu okumayı yapamaz |
 | **Claude Code durum satırı köprüsü** | Claude Code'un resmi `statusLine` verisinden limitleri ve önbellek yeniden yazmalarını kaydeder. İsterseniz durum satırınıza önbelleğin süresini ve konuşmanın maliyetini de ekler | Terminalde Pro, Max ya da Ultra hesaplı Claude Code. Claude masaüstündeki Code sekmesi durum satırı çalıştırmaz |
 | **Yerel telemetri alıcısı** | Claude Code'un resmi telemetrisinden istek bazında token sayılarını ve Claude hesabını alır. Kayıtlarda olmayan yardımcı çağrıları da yakalar. Yalnızca `127.0.0.1` adresini dinler, bu kuruluma özel bir anahtar kullanır ve prompt kaydını hiçbir zaman açmaz | Claude Code |
 
