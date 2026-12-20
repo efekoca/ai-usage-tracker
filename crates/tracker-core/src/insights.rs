@@ -33,6 +33,16 @@ fn project_label(projects: &HashMap<i64, ProjectRow>, id: Option<i64>) -> (Strin
     }
 }
 
+/// Whether `e` belongs to a subagent: an older archive may hold a linked subagent with a
+/// `thread_id` and no `agent` name yet.
+fn is_subagent(e: &EventRow) -> bool {
+    e.agent.is_some() || e.thread_id.is_some()
+}
+
+fn event_agent(e: &EventRow) -> Option<String> {
+    e.agent.clone().or_else(|| e.thread_id.is_some().then(|| "subagent".to_owned()))
+}
+
 /// Nearest-rank percentile of a sorted slice.
 fn percentile(sorted: &[u64], p: f64) -> u64 {
     if sorted.is_empty() {
@@ -312,7 +322,7 @@ pub fn session_timeline(store: &Store, book: &PriceBook, tool: Tool, session_id:
     if tool.provider() == Some(Provider::Anthropic) {
         // the cache is per conversation, model and account, as in `tips::cache_rebuilds`
         let mut last: HashMap<(Option<&str>, &str, Option<&str>), usize> = HashMap::new();
-        for (i, e) in events.iter().enumerate().filter(|(_, e)| logged(e)) {
+        for (i, e) in events.iter().enumerate().filter(|(_, e)| logged(e) && !e.advisor) {
             let key = (e.thread_id.as_deref(), e.model.as_str(), e.account.as_deref());
             if let Some(&p) = last.get(&key) {
                 rewritten[i] = crate::tips::rewritten_after_pause(&events[p], e).unwrap_or(0);
@@ -507,7 +517,7 @@ fn first_requests(store: &Store, range: Range, filter: &Filter) -> Result<Vec<Ev
 fn firsts_among(store: &Store, events: Vec<EventRow>, range: Range, filter: &Filter) -> Result<Vec<EventRow>> {
     let mut firsts: BTreeMap<(&str, String), EventRow> = BTreeMap::new();
     for e in events {
-        if e.agent.is_some() || e.advisor || e.accuracy == Accuracy::Captured || e.request_input == 0 {
+        if is_subagent(&e) || e.advisor || e.accuracy == Accuracy::Captured || e.request_input == 0 {
             continue;
         }
         if let Some(session) = e.session_id.clone() {
@@ -1387,7 +1397,7 @@ pub fn agents_tools(store: &Store, book: &PriceBook, range: Range, filter: &Filt
     let mut acc: BTreeMap<(&'static str, Option<String>), Acc> = BTreeMap::new();
     for e in &events {
         let a = acc
-            .entry((e.tool.as_str(), e.agent.clone()))
+            .entry((e.tool.as_str(), event_agent(e)))
             .or_insert_with(|| Acc { totals: Totals::default(), runs: Default::default(), sessions: Default::default() });
         add(&mut a.totals, book, e);
         if let Some(t) = &e.thread_id {
@@ -1512,11 +1522,12 @@ pub fn subagent_cache<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Rang
         t.add_counted(e, book.cost(&i).as_ref(), book.cache_savings(&i).unwrap_or(0.0), writers(e));
     };
     for e in &events {
+        let agent = event_agent(e);
         let a = acc
-            .entry((e.tool.as_str(), e.agent.clone()))
+            .entry((e.tool.as_str(), agent.clone()))
             .or_insert_with(|| Acc { totals: Totals::default(), runs: Default::default(), first: PromptShare::default() });
         add(&mut a.totals, e);
-        if e.agent.is_none() {
+        if agent.is_none() {
             add(&mut main, e);
             continue;
         }
@@ -1533,7 +1544,7 @@ pub fn subagent_cache<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Rang
 
     // the conversation's own requests; an advisor's prompt and cache are its own
     let mut main_by_session: HashMap<SessionKey, Vec<&EventRow>> = HashMap::new();
-    for e in events.iter().filter(|e| e.agent.is_none() && !e.advisor) {
+    for e in events.iter().filter(|e| !is_subagent(e) && !e.advisor) {
         if let Some(s) = e.session_id.as_deref() {
             main_by_session.entry((e.tool.as_str(), s)).or_default().push(e);
         }
@@ -1562,7 +1573,7 @@ pub fn subagent_cache<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Rang
     let prev = range.previous(tz);
     let (mut previous_main, mut previous_subagents) = (PromptShare::default(), PromptShare::default());
     for e in store.events_between(prev.from_ms, prev.to_ms)?.iter().filter(|e| filter.matches(e)) {
-        if e.agent.is_none() { previous_main.add(&e.tokens) } else { previous_subagents.add(&e.tokens) }
+        if !is_subagent(e) { previous_main.add(&e.tokens) } else { previous_subagents.add(&e.tokens) }
     }
 
     let prompt = |t: &Totals| t.tokens.input + t.tokens.cache_read + t.tokens.cache_write;

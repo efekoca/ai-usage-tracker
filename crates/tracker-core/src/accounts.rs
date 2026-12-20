@@ -89,15 +89,17 @@ pub struct Account {
 fn rows_of(provider: Provider) -> (&'static str, &'static str) {
     match provider {
         Provider::Anthropic => ("tool = 'claude_code'", "provider = 'anthropic'"),
-        _ => ("tool = 'codex'", "tool = 'codex'"),
+        Provider::OpenAI => ("tool = 'codex'", "tool = 'codex'"),
+        Provider::Google => ("tool = 'antigravity'", "provider = 'google'"),
     }
 }
 
 /// The providers whose accounts are told apart, in the order the app lists providers.
-pub const PROVIDERS: [Provider; 2] = [Provider::Anthropic, Provider::OpenAI];
+pub const PROVIDERS: [Provider; 3] = [Provider::Anthropic, Provider::OpenAI, Provider::Google];
 
-/// Every provider's accounts: Claude first, then Codex, each oldest first. A provider is left out
-/// while its archive shows at most one account, so a single account changes nothing in the app.
+/// Every provider's accounts: Claude, Codex, then Antigravity, each oldest first. A provider is
+/// left out while its archive shows at most one account, so a single account changes nothing in the
+/// app.
 pub fn accounts(store: &Store) -> Result<Vec<Account>> {
     let mut out = Vec::new();
     for p in PROVIDERS {
@@ -135,7 +137,13 @@ fn provider_accounts(store: &Store, provider: Provider) -> Result<Vec<Account>> 
         note(id, first, last, 0);
     }
     let named = seen.keys().filter(|k| k.is_some()).count();
-    if named + usize::from(seen.contains_key(&None)) < 2 || named == 0 {
+    let multi = match provider {
+        // Antigravity logs do not carry per-event accounts (`usage_event.owner` is always NULL),
+        // so a single named profile alongside unowned usage events is still one account.
+        Provider::Google => named >= 2,
+        _ => named > 0 && named + usize::from(seen.contains_key(&None)) >= 2,
+    };
+    if !multi {
         return Ok(Vec::new());
     }
     // SQLite takes the bare `plan` from the row holding the newest reading; rows dated ahead of the clock are ignored
@@ -191,8 +199,10 @@ pub fn in_use(store: &Store, provider: Provider, now_ms: i64) -> Result<Option<O
         store
             .conn()
             .query_row(
-                &format!("SELECT ts_ms, owner FROM limit_snapshot WHERE {readings} {extra} AND owner IS NOT ?1 AND ts_ms <= ?2 ORDER BY ts_ms DESC LIMIT 1"),
-                params![NAMELESS, now_ms],
+                &format!(
+                    "SELECT ts_ms, owner FROM limit_snapshot WHERE {readings} {extra} AND owner IS NOT ?1 AND ts_ms <= ?2 AND NOT (resets_at IS NOT NULL AND resets_at * 1000 + ?3 < ts_ms) ORDER BY ts_ms DESC LIMIT 1"
+                ),
+                params![NAMELESS, now_ms, crate::model::SHOWN_AFTER_RESET_MS],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
@@ -328,7 +338,28 @@ fn shared(reads: &mut [Read]) -> bool {
 /// Ties every request and reading to its account (see the module notes).
 pub fn resolve(store: &mut Store) -> Result<()> {
     resolve_codex(store)?;
-    resolve_claude(store)
+    resolve_claude(store)?;
+    resolve_google(store)
+}
+
+/// Ties every Google (Antigravity) reading to its recorded profile digest (`NULL` when empty) and
+/// stores the result where it changed.
+pub fn resolve_google(store: &mut Store) -> Result<()> {
+    apply_resolved(
+        store,
+        |conn| {
+            conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM limit_snapshot WHERE provider = 'google' AND owner IS NOT NULLIF(account, ''))",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+        },
+        |needs_update| needs_update.then_some(()),
+        |tx, ()| {
+            tx.execute("UPDATE limit_snapshot SET owner = NULLIF(account, '') WHERE provider = 'google' AND owner IS NOT NULLIF(account, '')", [])?;
+            Ok(())
+        },
+    )
 }
 
 /// Ties every Codex request and reading to its account and stores the result where it changed.
@@ -547,7 +578,8 @@ fn is_managed_claude_root(root: &str) -> bool {
         Some((_, path)) => path,
         None => root,
     };
-    crate::discovery::managed_host_client(std::path::Path::new(raw), "claudeAgent", "home").is_some()
+    let normalized = raw.replace('\\', "/");
+    crate::discovery::managed_host_client(std::path::Path::new(&normalized), "claudeAgent", "home").is_some()
 }
 
 /// Sessions whose sign-in may not be the folder's: the desktop app's, and the Agent SDK's outside
@@ -629,6 +661,9 @@ fn only_one(set: Option<&HashSet<String>>) -> Option<String> {
 /// `<root>/projects/<project>/<session>/subagents/<agent>.jsonl`, or a nested workflow subagent log
 /// `<root>/projects/<project>/<session>/subagents/workflows/<run>/<agent>.jsonl`.
 pub fn claude_log_session(path: &std::path::Path) -> Option<(String, String)> {
+    if let Some(raw) = path.to_str() {
+        return claude_log_session_str(raw);
+    }
     let mut dirs: Vec<&std::path::Path> = Vec::new();
     let mut projects = None;
     for dir in path.parent()?.ancestors() {
@@ -651,6 +686,47 @@ pub fn claude_log_session(path: &std::path::Path) -> Option<(String, String)> {
         _ => return None,
     };
     Some((root_key(root), session))
+}
+
+fn claude_log_session_str(raw: &str) -> Option<(String, String)> {
+    // Split on both `/` and `\` so Windows backup paths resolve on macOS/Linux while preserving
+    // the original `root` spelling for lookup against `signin_span.root`.
+    let mut segs: Vec<(usize, &str)> = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i] == b'/' || bytes[i] == b'\\') {
+            i += 1;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i] != b'/' && bytes[i] != b'\\' {
+            i += 1;
+        }
+        if start < i {
+            segs.push((start, &raw[start..i]));
+        }
+    }
+    let (file_name, parent_segs) = match segs.split_last() {
+        Some(((_, name), parents)) => (*name, parents),
+        None => return None,
+    };
+    let projects_idx = parent_segs.iter().rposition(|(_, seg)| *seg == "projects")?;
+    let dirs: Vec<&str> = parent_segs[projects_idx + 1..].iter().map(|(_, s)| *s).collect();
+    let session = match dirs.as_slice() {
+        [_project] => file_name.split_once(".jsonl").map_or(file_name, |(stem, _)| stem).to_owned(),
+        [_project, session_dir, rest @ ..] if rest.contains(&"subagents") => (*session_dir).to_owned(),
+        _ => return None,
+    };
+    let prefix = &raw[..parent_segs[projects_idx].0];
+    let trimmed = prefix.trim_end_matches(['/', '\\']);
+    let root = if trimmed.is_empty() {
+        if prefix.is_empty() { "" } else { &prefix[..1] }
+    } else if trimmed.len() == 2 && trimmed.as_bytes()[0].is_ascii_alphabetic() && trimmed.as_bytes()[1] == b':' {
+        &prefix[..trimmed.len() + 1]
+    } else {
+        trimmed
+    };
+    Some((root_key(std::path::Path::new(root)), session))
 }
 
 struct ClaudeRequest {
@@ -947,7 +1023,7 @@ fn load_readings(conn: &rusqlite::Connection, rows: &str, main: fn(&str, &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Accuracy, Tokens, UsageEvent};
+    use crate::model::{Accuracy, LimitSnapshot, Tokens, UsageEvent};
 
     #[test]
     fn no_op_resolve_does_not_block_on_another_connections_write_lock() {
@@ -981,8 +1057,23 @@ mod tests {
             creator: Some(creator.into()),
             turn: None,
         };
+        let ag_snap = LimitSnapshot {
+            ts_ms: 1_790_000_000_000,
+            provider: Provider::Google,
+            tool: Tool::Antigravity,
+            account: Some("aaaa1111bbbb2222".into()),
+            limit_id: "gemini".into(),
+            window: "five_hour".into(),
+            used_pct: Some(25.0),
+            resets_at: Some(1_790_018_000),
+            status: None,
+            plan: None,
+            source: "antigravity_cli_usage".into(),
+            accuracy: Accuracy::Captured,
+        };
         let mut tx = a.transaction().unwrap();
         tx.upsert_events(&[ev("cc:1", Tool::ClaudeCode, "0123456789abcdef"), ev("cx:1", Tool::Codex, "fedcba9876543210")]).unwrap();
+        tx.insert_limits(&[ag_snap]).unwrap();
         tx.commit().unwrap();
         resolve(&mut a).unwrap();
 
@@ -990,6 +1081,47 @@ mod tests {
         let _writer = settling(&b).unwrap();
         resolve_codex(&mut a).unwrap();
         resolve_claude(&mut a).unwrap();
+        resolve_google(&mut a).unwrap();
+    }
+
+    #[test]
+    fn windows_paths_resolve_managed_roots_and_sessions() {
+        let managed_k2 = r"C:\Users\Alice\.k2\userdata\providers\claudeAgent\claudeAgent_1\home";
+        let managed_t3 = r"C:\Users\Alice\.t3\dev\providers\claudeAgent\claudeAgent_2\home";
+        let regular = r"C:\Users\Alice\.claude";
+
+        assert!(is_managed_claude_root(managed_k2));
+        assert!(is_managed_claude_root(managed_t3));
+        assert!(is_managed_claude_root(&format!("{IMPORTED_ROOT}1788220800000:{managed_k2}")));
+        assert!(!is_managed_claude_root(regular));
+        assert!(!is_managed_claude_root(&format!("{IMPORTED_ROOT}1788220800000:{regular}")));
+
+        assert_eq!(
+            claude_log_session(std::path::Path::new(r"C:\Users\Alice\.claude\projects\C--work-app\abc.jsonl")),
+            Some((regular.into(), "abc".into()))
+        );
+        assert_eq!(
+            claude_log_session(std::path::Path::new(r"C:\Users\Alice\.claude\projects\C--work-app\abc.jsonl.zst")),
+            Some((regular.into(), "abc".into()))
+        );
+        assert_eq!(
+            claude_log_session(std::path::Path::new(r"C:\Users\Alice\.claude\projects\C--work-app\abc\subagents\agent-1.jsonl")),
+            Some((regular.into(), "abc".into()))
+        );
+        assert_eq!(
+            claude_log_session(std::path::Path::new(r"C:\Users\Alice\.claude\projects\C--work-app\abc\subagents\workflows\run-1\agent-2.jsonl")),
+            Some((regular.into(), "abc".into()))
+        );
+        assert_eq!(
+            claude_log_session(std::path::Path::new(r"C:\Users\Alice\.k2\userdata\providers\claudeAgent\claudeAgent_1\home\projects\C--work-app\sess-9.jsonl")),
+            Some((managed_k2.into(), "sess-9".into()))
+        );
+        assert_eq!(
+            claude_log_session(std::path::Path::new(r"C:\projects\C--work\abc.jsonl")),
+            Some((r"C:\".into(), "abc".into()))
+        );
+        assert_eq!(claude_log_session(std::path::Path::new(r"C:\Users\Alice\.claude\elsewhere\C--work\abc.jsonl")), None);
+        assert_eq!(claude_log_session(std::path::Path::new(r"C:\Users\Alice\.claude\projects\C--work\abc\other\agent-2.jsonl")), None);
     }
 
     #[test]

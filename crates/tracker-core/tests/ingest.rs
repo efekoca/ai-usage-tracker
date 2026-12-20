@@ -1863,3 +1863,52 @@ fn v23_migration_and_upsert_normalize_k2_and_t3_clients_without_losing_history()
     assert_eq!(client_of(&store, "cc:msg_sdk").as_deref(), Some("k2-code"), "backup does not downgrade k2-code");
     assert_eq!(client_of(&store, "cx:old:t1").as_deref(), Some("t3-code"), "imported 'T3 Code' is normalized");
 }
+
+#[test]
+fn ingest_records_written_counts_turns_limit_stops_and_carried_sessions() {
+    use std::io::Write;
+    use tracker_core::discovery::{file_identity, DiscoveredFile, SourceId};
+    use tracker_core::ingest::ingest_file;
+    use tracker_core::sources::ParserKind;
+
+    let dir = tempfile::tempdir().unwrap();
+    let id = "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0099";
+    let path = dir.path().join(format!("rollout-2026-11-09T09-50-00-{id}.jsonl"));
+    let append = |line: &str| {
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap();
+        writeln!(f, "{line}").unwrap();
+    };
+    let discover = || DiscoveredFile {
+        file_id: file_identity(&path),
+        path: path.clone(),
+        parser: ParserKind::CodexRollout,
+        source: SourceId::Codex,
+    };
+
+    let mut store = Store::open_in_memory().unwrap();
+
+    // 1. Forked session_meta writes only `carried` (no usage events).
+    append(&format!(
+        r#"{{"timestamp":"2026-11-09T09:50:00.000Z","type":"session_meta","payload":{{"id":"{id}","cwd":"/work/app","forked_from_id":"0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001"}}}}"#
+    ));
+    let r1 = ingest_file(&mut store, &discover()).unwrap().unwrap();
+    assert_eq!(r1.records, 1, "carried session marker increments read.records");
+    assert!(store.carried_sessions().unwrap().contains(&("codex".into(), id.into())));
+
+    // 2. task_started writes only `turns` (no usage events).
+    append(r#"{"timestamp":"2026-11-09T09:51:00.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1","started_at":1794217860}}"#);
+    let r2 = ingest_file(&mut store, &discover()).unwrap().unwrap();
+    assert_eq!(r2.records, 1, "turn record increments read.records");
+
+    // 3. Emit a full rate_limits reading so the rollout knows which window was full.
+    append(r#"{"timestamp":"2026-11-09T09:52:00.000Z","type":"turn_context","payload":{"model":"gpt-5.5"}}"#);
+    append(r#"{"timestamp":"2026-11-09T09:52:30.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":10},"last_token_usage":{"input_tokens":100,"output_tokens":10}},"rate_limits":{"limit_id":"codex","primary":{"used_percent":100.0,"window_minutes":300,"resets_at":1794228269}}}}"#);
+    let r3 = ingest_file(&mut store, &discover()).unwrap().unwrap();
+    assert!(r3.records >= 2);
+
+    // 4. turn_aborted with usage_limit_exceeded writes only `stops` (no usage events).
+    append(r#"{"timestamp":"2026-11-09T09:53:16.655Z","type":"event_msg","payload":{"type":"turn_aborted","error":{"codex_error_info":"usage_limit_exceeded"}}}"#);
+    let r4 = ingest_file(&mut store, &discover()).unwrap().unwrap();
+    assert_eq!(r4.records, 1, "limit stop increments read.records");
+    assert_eq!(store.limit_stops(id, 0, i64::MAX).unwrap().len(), 1);
+}

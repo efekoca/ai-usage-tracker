@@ -142,6 +142,9 @@ pub fn limit_history_with(store: &Store, now_ms: i64, days: i64, several: &HashS
     let mut days_seen: HashMap<(Provider, Option<String>), BTreeSet<i64>> = HashMap::new();
     let mut newest: HashMap<Provider, (i64, Option<String>)> = HashMap::new();
     for (s, owner) in &snaps {
+        if s.shown_after_reset() {
+            continue;
+        }
         let owner = owner.clone().filter(|_| several.contains(&s.provider));
         if owner.as_deref() == Some(crate::accounts::NAMELESS) {
             continue;

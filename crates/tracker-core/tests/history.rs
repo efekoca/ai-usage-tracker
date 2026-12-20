@@ -754,3 +754,24 @@ fn a_codex_models_own_pool_does_not_count_toward_plan_advice() {
     let a = plan_advice(&h, Provider::OpenAI, Some("plus"), &PlansFile::bundled(), NOW);
     assert_eq!(a.five_hour.full, 2, "two full main windows");
 }
+
+#[test]
+fn stale_replayed_readings_do_not_inflate_observed_days_or_newest_owner() {
+    let reset = NOW - 5 * DAY;
+    // One fresh reading inside its window, followed by six stale post-reset replays across later days.
+    let mut v = vec![snap(reset - HOUR, Provider::Anthropic, "five_hour", 40.0, reset, Some("max"))];
+    for d in 1..=4 {
+        v.push(snap(NOW - d * DAY, Provider::Anthropic, "five_hour", 40.0, reset, Some("max")));
+    }
+    v.push(snap(NOW - 10 * MIN, Provider::Anthropic, "five_hour", 40.0, reset, Some("max")));
+    // Also a provider with ONLY a stale post-reset replay: it must produce no observed day or window.
+    v.push(snap(NOW - HOUR, Provider::OpenAI, "five_hour", 50.0, NOW - 2 * DAY, Some("plus")));
+
+    let h = limit_history(&store_with(v), NOW, 28).unwrap();
+    assert_eq!(h.observed_days.get(&Provider::Anthropic), Some(&1), "only the day with a real reading counts");
+    assert_eq!(h.observed_days.get(&Provider::OpenAI), None, "provider with only stale replays has no observed days");
+    let five = h.series.iter().find(|s| s.provider == Provider::Anthropic && s.window == "five_hour").unwrap();
+    assert_eq!(five.windows.len(), 1);
+    assert_eq!(five.windows[0].readings, 1, "replayed post-reset rows are skipped");
+    assert!(h.series.iter().all(|s| s.provider != Provider::OpenAI));
+}

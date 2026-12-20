@@ -1743,3 +1743,65 @@ fn a_miss_two_requests_of_its_second_could_have_made_is_counted_under_neither_fi
     let all = cache_misses(&store, &PriceBook::default_book(), range, &Filter::default(), &chrono::Utc).unwrap();
     assert_eq!((all.misses, all.projects[0].events[0].model.as_deref()), (1, Some("claude-opus-5-5")), "shown with the later request of that second");
 }
+
+#[test]
+fn unnamed_linked_subagent_counts_as_subagent_in_firsts_agents_tools_and_subagent_cache() {
+    let t = ms(2026, 9, 10, 9, 0);
+    // Simulate an older archive holding linked subagents with thread_id set and agent = None.
+    let unnamed = |key: &'static str, at: i64, session: &'static str, thread: &'static str, input: u64, cache_read: u64| Ev {
+        thread: Some(thread),
+        ..ev(key, at, Tool::Antigravity, "gemini-3.6-flash", Some(session), "/p", input, cache_read, 10)
+    };
+    let store = store_with(&[
+        unnamed("p1", ms(2026, 9, 9, 12, 0), "s0", "sub-prev", 100, 300),
+        // Earlier than the main request: starting_loads / firsts_among must skip it as a subagent.
+        unnamed("sub1", t, "s1", "sub-1", 900, 100),
+        ev("m1", t + MIN, Tool::Antigravity, "gemini-3.6-flash", Some("s1"), "/p", 5_000, 0, 10),
+    ]);
+    let book = PriceBook::default_book();
+    let day = Range { from_ms: ms(2026, 9, 10, 0, 0), to_ms: ms(2026, 9, 11, 0, 0) };
+
+    let loads = starting_loads(&store, &book, day, &Filter::default()).unwrap();
+    assert_eq!(loads.len(), 1);
+    assert_eq!(loads[0].typical, 5_000, "firsts_among skips unnamed subagent with thread_id");
+
+    let at = agents_tools(&store, &book, day, &Filter::default()).unwrap();
+    let summary: Vec<_> = at.agents.iter().map(|a| (a.agent.as_deref(), a.runs, a.totals.events)).collect();
+    assert_eq!(summary, [(None, 0, 1), (Some("subagent"), 1, 1)]);
+
+    let sc = subagent_cache(&store, &book, day, &Filter::default(), &FixedOffset::east_opt(0).unwrap()).unwrap();
+    assert_eq!((sc.main.events, sc.subagents.events, sc.runs, sc.sessions), (1, 1, 1, 1));
+    assert_eq!(sc.main_after_run, PromptShare { requests: 1, prompt: 5_000, cache_read: 0 });
+    assert_eq!(sc.previous_main.requests, 0);
+    assert_eq!(sc.previous_subagents, PromptShare { requests: 1, prompt: 400, cache_read: 300 });
+    let cache_rows: Vec<_> = sc.rows.iter().map(|r| (r.agent.as_deref(), r.runs, r.totals.events)).collect();
+    assert_eq!(cache_rows, [(None, 0, 1), (Some("subagent"), 1, 1)]);
+}
+
+#[test]
+fn session_timeline_excludes_advisor_turns_from_cache_rewrites() {
+    let t = ms(2026, 11, 10, 12, 0);
+    let book = PriceBook::default_book();
+    let (sonnet, opus) = ("claude-sonnet-5-5", "claude-opus-5-5");
+
+    // Case 1: two advisor turns separated by > 5m with large cache writes must not be marked rewritten.
+    let store = store_with(&[
+        ev("cc:m1", t, Tool::ClaudeCode, sonnet, Some("s1"), "/p", 10, 0, 5).cache_write(10_000, 0),
+        ev("cc:m1:claude-opus-5-5", t, Tool::ClaudeCode, opus, Some("s1"), "/p", 10, 0, 5).cache_write(30_000, 0),
+        ev("cc:m2", t + 20 * MIN, Tool::ClaudeCode, sonnet, Some("s1"), "/p", 10, 10_000, 5),
+        ev("cc:m2:claude-opus-5-5", t + 20 * MIN, Tool::ClaudeCode, opus, Some("s1"), "/p", 10, 0, 5).cache_write(30_000, 0),
+    ]);
+    let tl = session_timeline(&store, &book, Tool::ClaudeCode, "s1", t, t + 20 * MIN, &Filter::default()).unwrap();
+    assert!(tl.requests.iter().all(|r| r.rewritten == 0 && r.pause_ms.is_none()), "advisor turns never count as cache rewrites");
+
+    // Case 2: an advisor turn on the same model as the main conversation must not reset `last`
+    // and hide a real main-conversation cache rebuild.
+    let store2 = store_with(&[
+        ev("cc:a1", t, Tool::ClaudeCode, opus, Some("s2"), "/p", 0, 0, 10).cache_write(60_000, 0),
+        ev("cc:a1:claude-opus-5-5", t + 18 * MIN, Tool::ClaudeCode, opus, Some("s2"), "/p", 1_000, 0, 10).cache_write(4_000, 0),
+        ev("cc:a2", t + 20 * MIN, Tool::ClaudeCode, opus, Some("s2"), "/p", 0, 5_000, 10).cache_write(65_000, 0),
+    ]);
+    let tl2 = session_timeline(&store2, &book, Tool::ClaudeCode, "s2", t, t + 20 * MIN, &Filter::default()).unwrap();
+    let got: Vec<(u64, Option<i64>)> = tl2.requests.iter().map(|r| (r.rewritten, r.pause_ms)).collect();
+    assert_eq!(got, [(0, None), (0, None), (55_000, Some(20 * MIN))]);
+}

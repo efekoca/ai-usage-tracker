@@ -1044,3 +1044,111 @@ fn managed_k2_claude_home_resolves_sdk_and_workflow_subagent_sessions_from_signi
     assert_eq!(owner(&store, "req_3"), Some(claude_account(org_a)), "sdk-* client inside K2 managed home resolves from signin_span");
     assert!(store.carried_sessions().unwrap().is_empty(), "workflow subagent UUID file is not marked carried");
 }
+
+#[test]
+fn in_use_ignores_stale_replayed_post_reset_readings() {
+    let mut c = Claude::new();
+    let (a, b) = (org(1), org(2));
+    let week_a = BASE / 1000 + 3 * 86_400;
+    let week_b = BASE / 1000 + 5 * 86_400;
+    // Account A was read earlier, then Account B became active with a newer fresh reading.
+    c.read(BASE, "claude_code_usage", Some(a.clone()), week_a, 20.0);
+    c.read(BASE + 30 * M, "claude_code_usage", Some(b.clone()), week_b, 40.0);
+    // An idle terminal for Account A replays expired readings at BASE + 40m
+    // (their resets were an hour earlier, well past SHOWN_AFTER_RESET_MS).
+    let expired = BASE / 1000 - 3600;
+    let stale = |window: &str, source: &str| LimitSnapshot {
+        ts_ms: BASE + 40 * M,
+        provider: Provider::Anthropic,
+        tool: Tool::ClaudeCode,
+        account: Some(a.clone()),
+        limit_id: String::new(),
+        window: window.into(),
+        used_pct: Some(80.0),
+        resets_at: Some(expired),
+        status: None,
+        plan: Some("max".into()),
+        source: source.into(),
+        accuracy: Accuracy::Captured,
+    };
+    let mut tx = c.store.transaction().unwrap();
+    tx.insert_limits(&[stale("five_hour", "claude_code_usage"), stale("seven_day", "claude_code_usage"), stale("five_hour", "claude_statusline")]).unwrap();
+    tx.commit().unwrap();
+    c.resolve();
+
+    assert_eq!(
+        in_use(&c.store, Provider::Anthropic, BASE + 45 * M).unwrap(),
+        Some(Some(b)),
+        "stale post-reset reading must not steal active account from newer fresh reading"
+    );
+}
+
+#[test]
+fn windows_backup_paths_resolve_claude_accounts_and_managed_sdk_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let backup = dir.path().join("windows-backup.db");
+    let (a, b) = (org(1), org(2));
+    let win_regular = r"C:\Users\Alice\.claude";
+    let win_managed = r"C:\Users\Alice\.k2\userdata\providers\claudeAgent\claudeAgent_1\home";
+
+    {
+        let mut src = Store::open(&backup).unwrap();
+        for t in (BASE..=BASE + H).step_by(30_000) {
+            src.note_signin(win_regular, Some(&a), t).unwrap();
+            src.note_signin(win_managed, Some(&b), t).unwrap();
+        }
+        let mut tx = src.transaction().unwrap();
+        tx.upsert_events(&[
+            Claude::event("cc:r_reg".into(), BASE + 10 * M, "win-reg", "r_reg", "cli", Accuracy::Exact, None),
+            Claude::event("cc:r_sdk".into(), BASE + 12 * M, "win-sdk", "r_sdk", "sdk-ts", Accuracy::Exact, None),
+            Claude::event("cc:r_wf".into(), BASE + 14 * M, "win-wf", "r_wf", "sdk-ts", Accuracy::Exact, None),
+        ])
+        .unwrap();
+        // Record only Windows backslash file checkpoints (as an older backup without session_root would).
+        tx.set_checkpoint(
+            r"C:\Users\Alice\.claude\projects\C--work-app\win-reg.jsonl",
+            "id1",
+            "claude_code_jsonl",
+            1,
+            BASE + 10 * M,
+            1,
+            &serde_json::Value::Null,
+            0,
+            None,
+        )
+        .unwrap();
+        tx.set_checkpoint(
+            r"C:\Users\Alice\.k2\userdata\providers\claudeAgent\claudeAgent_1\home\projects\C--work-app\win-sdk.jsonl",
+            "id2",
+            "claude_code_jsonl",
+            1,
+            BASE + 12 * M,
+            1,
+            &serde_json::Value::Null,
+            0,
+            None,
+        )
+        .unwrap();
+        tx.set_checkpoint(
+            r"C:\Users\Alice\.k2\userdata\providers\claudeAgent\claudeAgent_1\home\projects\C--work-app\win-wf\subagents\workflows\run-1\agent-1.jsonl",
+            "id3",
+            "claude_code_jsonl",
+            1,
+            BASE + 14 * M,
+            1,
+            &serde_json::Value::Null,
+            0,
+            None,
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
+    let mut target = Store::open_in_memory().unwrap();
+    target.merge_from(&backup).unwrap();
+    resolve_claude(&mut target).unwrap();
+    let owner = |rid: &str| -> Option<String> { target.conn().query_row("SELECT owner FROM usage_event WHERE request_id = ?1", [rid], |r| r.get(0)).unwrap() };
+    assert_eq!(owner("r_reg"), Some(a), "Windows regular root matches imported signin_span");
+    assert_eq!(owner("r_sdk"), Some(b.clone()), "Windows managed K2 home attributes sdk-ts session");
+    assert_eq!(owner("r_wf"), Some(b), "Windows managed K2 workflow subagent attributes session");
+}
