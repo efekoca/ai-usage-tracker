@@ -181,13 +181,14 @@ fn read_relaunch_flags(dirs: &[std::path::PathBuf], max_age: std::time::Duration
 }
 
 /// The flags of a start that relaunched itself through Explorer moments ago; read once.
+#[cfg(windows)]
 fn relaunch_flags(data_dir: &std::path::Path) -> Vec<String> {
-    #[cfg(windows)]
-    {
-        let dirs: Vec<std::path::PathBuf> = std::iter::once(data_dir.to_owned()).chain(crate::capture::package_data_dirs(data_dir)).collect();
-        return read_relaunch_flags(&dirs, std::time::Duration::from_secs(30));
-    }
-    let _ = data_dir;
+    let dirs: Vec<std::path::PathBuf> = std::iter::once(data_dir.to_owned()).chain(crate::capture::package_data_dirs(data_dir)).collect();
+    read_relaunch_flags(&dirs, std::time::Duration::from_secs(30))
+}
+
+#[cfg(not(windows))]
+fn relaunch_flags(_data_dir: &std::path::Path) -> Vec<String> {
     Vec::new()
 }
 
