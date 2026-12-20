@@ -558,3 +558,124 @@ fn a_user_threshold_counts_the_account_in_use() {
     assert_eq!(day.len(), 1);
     assert_eq!((day[0].account.as_deref(), day[0].window_usage.events), (Some(b().as_str()), 1));
 }
+
+fn ag_event(key: &str, ts_ms: i64) -> tracker_core::model::UsageEvent {
+    tracker_core::model::UsageEvent {
+        key: key.into(),
+        ts_ms,
+        tool: Tool::Antigravity,
+        client: Some("antigravity".into()),
+        model: "gemini-3.8-flash".into(),
+        project_path: Some("/work/app".into()),
+        session_id: Some("ag-s1".into()),
+        tokens: tracker_core::model::Tokens { input: 500, output: 100, ..Default::default() },
+        request_input: 500,
+        web_search_requests: 0,
+        speed: None,
+        service_tier: None,
+        inference_geo: None,
+        request_id: None,
+        accuracy: Accuracy::Exact,
+        source: "antigravity_db".into(),
+        branch: None,
+        agent: None,
+        thread_id: None,
+        limit_reset: None,
+        creator: None,
+        turn: None,
+    }
+}
+
+fn ag_snap(ts_ms: i64, account: Option<&str>, pool: &str, window: &str, used_pct: f64, resets_at: i64) -> LimitSnapshot {
+    LimitSnapshot {
+        ts_ms,
+        provider: Provider::Google,
+        tool: Tool::Antigravity,
+        account: account.map(account_digest),
+        limit_id: pool.into(),
+        window: window.into(),
+        used_pct: Some(used_pct),
+        resets_at: Some(resets_at),
+        status: None,
+        plan: None,
+        source: "antigravity_cli_usage".into(),
+        accuracy: Accuracy::Captured,
+    }
+}
+
+#[test]
+fn google_single_profile_with_unowned_events_stays_single_account() {
+    let mut store = Store::open_in_memory().unwrap();
+    let p1 = account_digest("ag-profile-1");
+    let reset = BASE / 1000 + 5 * 3600;
+    let mut tx = store.transaction().unwrap();
+    // Antigravity logs carry no per-event accounts (owner stays NULL), alongside one named profile
+    // and an older unnamed snapshot.
+    tx.upsert_events(&[ag_event("ag:s1:0", BASE + M), ag_event("ag:s1:1", BASE + 2 * M)]).unwrap();
+    tx.insert_limits(&[
+        ag_snap(BASE, None, "gemini", "five_hour", 10.0, reset),
+        ag_snap(BASE + 10 * M, Some("ag-profile-1"), "gemini", "five_hour", 25.0, reset),
+    ])
+    .unwrap();
+    tx.commit().unwrap();
+
+    resolve(&mut store).unwrap();
+    let owners: Vec<(String, Option<String>)> = store
+        .conn()
+        .prepare("SELECT account, owner FROM limit_snapshot WHERE provider = 'google' ORDER BY ts_ms")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(owners, [(String::new(), None), (p1.clone(), Some(p1.clone()))]);
+
+    assert!(accounts(&store).unwrap().is_empty(), "one named Google profile + unowned events is still single-account");
+    assert!(!tracker_core::accounts::several(&store).unwrap().contains(&Provider::Google));
+    assert_eq!(tracker_core::accounts::in_use(&store, Provider::Google, BASE + 20 * M).unwrap(), Some(Some(p1)));
+
+    let views = limits_view(&store, &PriceBook::default_book(), BASE + 20 * M, &[]).unwrap();
+    let google: Vec<_> = views.iter().filter(|v| v.provider == Provider::Google && v.window == "five_hour").collect();
+    assert_eq!(google.len(), 1);
+    assert!(google[0].active && google[0].account.is_none());
+}
+
+#[test]
+fn google_multi_profile_accounts_resolve_independently_from_codex() {
+    let mut x = Archive::new();
+    let (p1, p2) = (account_digest("ag-profile-1"), account_digest("ag-profile-2"));
+    let reset = BASE / 1000 + 5 * 3600;
+    // Also add a newer Codex reading so falling back to Codex in rows_of would return the wrong account.
+    x.live(BASE + 30 * M, win_a(), Some("acc-a"));
+    let mut tx = x.store.transaction().unwrap();
+    tx.upsert_events(&[ag_event("ag:s1:0", BASE + M)]).unwrap();
+    tx.insert_limits(&[
+        ag_snap(BASE + 5 * M, Some("ag-profile-1"), "gemini", "five_hour", 30.0, reset),
+        ag_snap(BASE + 15 * M, Some("ag-profile-2"), "gemini", "five_hour", 60.0, reset),
+    ])
+    .unwrap();
+    tx.commit().unwrap();
+
+    resolve(&mut x.store).unwrap();
+    assert_eq!(
+        tracker_core::accounts::in_use(&x.store, Provider::Google, BASE + 40 * M).unwrap(),
+        Some(Some(p2.clone())),
+        "Google in_use reads provider = 'google', not Codex"
+    );
+
+    let list: Vec<_> = accounts(&x.store)
+        .unwrap()
+        .into_iter()
+        .filter(|a| a.provider == Provider::Google)
+        .map(|a| (a.id, a.requests, a.active))
+        .collect();
+    assert_eq!(list, [(Some(p1.clone()), 0, false), (Some(p2.clone()), 0, true), (None, 1, false)]);
+
+    let views = limits_view(&x.store, &PriceBook::default_book(), BASE + 40 * M, &[]).unwrap();
+    let google: Vec<_> = views
+        .iter()
+        .filter(|v| v.provider == Provider::Google && v.window == "five_hour")
+        .map(|v| (v.account.clone(), v.active, v.used_pct))
+        .collect();
+    assert_eq!(google, [(Some(p2), true, Some(60.0)), (Some(p1), false, Some(30.0))]);
+}

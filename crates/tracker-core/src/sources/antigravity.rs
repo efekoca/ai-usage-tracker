@@ -478,7 +478,8 @@ fn read_subagents(data_dir: &Path) -> Result<Option<SubagentMap>, Box<dyn std::e
         let (Some(id), Some(parent)) = (id, parent) else { continue };
         let (id, parent) = (id.trim().to_owned(), parent.trim().to_owned());
         if !id.is_empty() && !parent.is_empty() && parent != id {
-            out.insert(id, (parent, agent.map(|a| a.trim().to_owned()).filter(|a| !a.is_empty())));
+            let name = agent.map(|a| a.trim().to_owned()).filter(|a| !a.is_empty()).or_else(|| Some("subagent".to_owned()));
+            out.insert(id, (parent, name));
         }
     }
     Ok(Some(out))

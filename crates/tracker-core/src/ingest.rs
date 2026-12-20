@@ -229,8 +229,18 @@ fn ingest_file_with(store: &mut Store, f: &DiscoveredFile, mut summaries: Option
         )
         .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
-        // links count too: a summary that only names a parent still changes what the pages show
-        read.records += out.events.len() + out.limits.len() + out.tool_calls.len() + out.tool_results.len() + out.sessions.len() + out.cache_misses.len() + out.links.len();
+        // links, turns, limit stops and carried-session markers count too: a pass that only writes
+        // those still changes what the pages show
+        read.records += out.events.len()
+            + out.limits.len()
+            + out.tool_calls.len()
+            + out.tool_results.len()
+            + out.sessions.len()
+            + out.cache_misses.len()
+            + out.links.len()
+            + out.turns.len()
+            + out.stops.len()
+            + out.carried.len();
         if !more {
             return Ok(Some(read));
         }

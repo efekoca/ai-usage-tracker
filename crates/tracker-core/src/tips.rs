@@ -477,19 +477,25 @@ fn light_conversations(store: &Store, book: &PriceBook, range: Range, filter: &F
             continue;
         }
         let (mut now, mut alt) = (0.0, 0.0);
+        let mut conv_pairs: BTreeMap<(String, String), (f64, f64)> = BTreeMap::new();
         for e in priced.iter().filter(|e| !e.advisor) {
             let Some(alt_model) = &lower[e.model.as_str()] else { continue };
             let i = input_of(e);
             let (Some(a), Some(b)) = (cost(book, &i), cost(book, &CostInput { model: alt_model, ..i })) else { continue };
             now += a;
             alt += b;
-            let p = pairs.entry((book.lookup(&e.model).map_or(e.model.clone(), |p| p.id.clone()), alt_model.clone())).or_default();
-            p.0.insert(session);
-            p.1 += a;
-            p.2 += b;
+            let p = conv_pairs.entry((book.lookup(&e.model).map_or(e.model.clone(), |p| p.id.clone()), alt_model.clone())).or_default();
+            p.0 += a;
+            p.1 += b;
         }
         if now <= alt {
             continue;
+        }
+        for (pair_key, (a, b)) in conv_pairs {
+            let p = pairs.entry(pair_key).or_default();
+            p.0.insert(session);
+            p.1 += a;
+            p.2 += b;
         }
         out.conversations += 1;
         out.turns += ids.len() as u64;

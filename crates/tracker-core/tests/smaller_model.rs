@@ -164,3 +164,58 @@ fn a_fast_quick_question_counts_the_overlap_of_both_findings_once() {
     assert!(close(smaller, 3.0 * 1.2) && close(fast, 3.0 * 1.2), "{smaller} {fast}");
     assert!(close(r.avoidable_usd, 3.0 * (2.4 - 0.6)), "{}", r.avoidable_usd);
 }
+
+#[test]
+fn non_saving_conversations_are_excluded_from_model_pair_totals() {
+    let m = machine();
+    let dir = m.home.join(".claude/projects/C--Work-Quick");
+    for (s, h) in [("s-1", 9), ("s-2", 10), ("s-3", 11)] {
+        write(&dir, &format!("{s}.jsonl"), &quick(s, h, "claude-fable-5-2", 1));
+    }
+    // A zero-token conversation on the same model has now == 0.0 <= alt == 0.0 and must not be counted in pairs.
+    write(
+        &dir,
+        "s-zero.jsonl",
+        &[
+            user("s-zero", &t("12:00:00"), "s-zero-p1"),
+            json!({"type": "assistant", "sessionId": "s-zero", "timestamp": t("12:00:05"), "cwd": "C:/Work/Quick",
+                   "message": {"id": "s-zero-m0", "model": "claude-fable-5-2", "content": [], "usage": {"input_tokens": 0, "output_tokens": 0}}}),
+        ],
+    );
+    // A mixed conversation with a small Fable->Opus saving and a larger Opus->Sonnet loss under a
+    // custom book where Sonnet costs more than Opus (overall now <= alt).
+    write(
+        &dir,
+        "s-mixed.jsonl",
+        &[
+            user("s-mixed", &t("13:00:00"), "s-mixed-p1"),
+            json!({"type": "assistant", "sessionId": "s-mixed", "timestamp": t("13:00:05"), "cwd": "C:/Work/Quick",
+                   "message": {"id": "s-mixed-m0", "model": "claude-fable-5-2", "content": [], "usage": {"input_tokens": 10_000, "output_tokens": 1_000}}}),
+            reply("s-mixed", &t("13:00:10"), "s-mixed-m1", "claude-opus-5-5", &[]),
+        ],
+    );
+
+    let mut store = Store::open_in_memory().unwrap();
+    run(&mut store, &m.env);
+
+    // Build a PriceBook where claude-sonnet-5-5 is more expensive than claude-opus-5-5 so s-mixed has now < alt.
+    let mut pricing = PriceBook::default_book().file().clone();
+    for model in &mut pricing.models {
+        if model.id == "claude-sonnet-5-5" {
+            model.rates.input = 100.0;
+            model.rates.output = 500.0;
+        }
+    }
+    let custom_book = PriceBook::from_file(pricing).unwrap();
+    let Some(Tip::SmallerModel { conversations, cost_usd, alt_usd, pairs, .. }) =
+        tips(&store, &custom_book, DAY, &Filter::default()).unwrap().tips.into_iter().find(|t| matches!(t, Tip::SmallerModel { .. }))
+    else {
+        panic!("no smaller-model tip");
+    };
+    assert_eq!(conversations, 3, "only the 3 saving conversations count");
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(pairs[0].model, "claude-fable-5-2");
+    assert_eq!(pairs[0].alt, "claude-opus-5-5");
+    assert_eq!(pairs[0].conversations, 3, "skipped conversations (s-zero, s-mixed) must not inflate pair counts");
+    assert!(close(pairs[0].cost_usd, cost_usd) && close(pairs[0].alt_usd, alt_usd), "pair totals must match tip totals: {pairs:?} vs ({cost_usd}, {alt_usd})");
+}

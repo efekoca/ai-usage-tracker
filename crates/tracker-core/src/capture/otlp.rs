@@ -121,7 +121,9 @@ pub fn parse_logs(body: &Value) -> Vec<UsageEvent> {
                     ts_ms,
                     tool: Tool::ClaudeCode,
                     client: text(&a, "query_source").map(|q| format!("otel:{q}")).or(Some("otel".into())),
-                    model: text(&a, "model").unwrap_or("unknown").to_owned(),
+                    model: text(&a, "model")
+                        .map(|m| crate::sources::opencode::cloud_claude_id(m).unwrap_or_else(|| m.to_owned()))
+                        .unwrap_or_else(|| "unknown".into()),
                     project_path: None,
                     session_id: session,
                     request_input: tokens.input.saturating_add(tokens.cache_read).saturating_add(tokens.cache_write),
@@ -697,5 +699,21 @@ mod tests {
         let attrs = body["resourceLogs"][0]["scopeLogs"][0]["logRecords"][1]["attributes"].as_array_mut().unwrap();
         attrs.retain(|a| a["key"] != "request_id");
         assert!(parse_logs(&body).is_empty());
+    }
+
+    #[test]
+    fn normalizes_bedrock_and_vertex_claude_model_ids() {
+        for (raw, want) in [
+            ("us.anthropic.claude-opus-4-6-v1:0", "claude-opus-4-6"),
+            ("arn:aws:bedrock:us-east-1:123456789012:inference-profile/eu.anthropic.claude-sonnet-4-5-20250929-v1:0", "claude-sonnet-4-5-20250929"),
+            ("claude-sonnet-4-5@20250929", "claude-sonnet-4-5-20250929"),
+            ("projects/p/locations/us-east5/publishers/anthropic/models/claude-opus-5@default", "claude-opus-5"),
+            ("claude-haiku-4-5", "claude-haiku-4-5"),
+            ("custom-local-model", "custom-local-model"),
+        ] {
+            let ev = parse_logs(&sample("req_cloud", raw, 10));
+            assert_eq!(ev.len(), 1, "{raw}");
+            assert_eq!(ev[0].model, want, "{raw}");
+        }
     }
 }

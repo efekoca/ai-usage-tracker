@@ -923,3 +923,65 @@ fn an_archive_from_before_this_version_reads_its_conversations_again() {
     run_ag(&mut store, &env);
     assert_eq!(keys(&store), [format!("ag:{id}:0"), format!("ag:{id}:s1")]);
 }
+
+#[test]
+fn unnamed_subagent_defaults_to_subagent_and_backfills_specific_name() {
+    let g = gemini();
+    let summaries = Connection::open(g.gemini.join("antigravity-cli").join("conversation_summaries.db")).unwrap();
+    summaries.execute("UPDATE conversation_summaries SET agent_name = '' WHERE conversation_id = ?1", [SUB_ID]).unwrap();
+    add_step(&g.conns[3], 2, 8, 3, step_meta(T0 + 212, Some(("toolu_u", "read_file"))), None);
+
+    let mut store = Store::open_in_memory().unwrap();
+    run_ag(&mut store, &g.env);
+    let sub = |s: &Store| rows(s).into_iter().find(|e| e.key == format!("ag:{SUB_ID}:0")).unwrap();
+    let call = |s: &Store| -> (String, Option<String>) {
+        s.conn()
+            .query_row("SELECT session_id, agent FROM tool_call WHERE key = ?1", [format!("agt:{SUB_ID}:toolu_u")], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+    };
+    let e = sub(&store);
+    assert_eq!((e.session.as_str(), e.agent.as_deref(), e.thread.as_deref()), (CLI_ID, Some("subagent"), Some(SUB_ID)));
+    assert_eq!(call(&store), (CLI_ID.to_owned(), Some("subagent".to_owned())));
+
+    // When a specific agent_name later arrives in the summary DB alone, link_subagents backfills
+    // both already-linked usage_event and tool_call rows.
+    summaries.execute("UPDATE conversation_summaries SET agent_name = 'research' WHERE conversation_id = ?1", [SUB_ID]).unwrap();
+    run_ag(&mut store, &g.env);
+    assert_eq!(sub(&store).agent.as_deref(), Some("research"));
+    assert_eq!(call(&store), (CLI_ID.to_owned(), Some("research".to_owned())));
+
+    // A later empty/fallback summary must not downgrade a specific name back to 'subagent' or NULL.
+    summaries.execute("UPDATE conversation_summaries SET agent_name = '' WHERE conversation_id = ?1", [SUB_ID]).unwrap();
+    run_ag(&mut store, &g.env);
+    assert_eq!(sub(&store).agent.as_deref(), Some("research"));
+    assert_eq!(call(&store), (CLI_ID.to_owned(), Some("research".to_owned())));
+
+    // Direct link_subagents check for rows already linked with agent = NULL.
+    store.conn().execute("UPDATE usage_event SET agent = NULL WHERE key = ?1", [format!("ag:{SUB_ID}:0")]).unwrap();
+    store.conn().execute("UPDATE tool_call SET agent = NULL WHERE key = ?1", [format!("agt:{SUB_ID}:toolu_u")]).unwrap();
+    let apply = |s: &mut Store, agent: Option<&str>| {
+        let mut tx = s.transaction().unwrap();
+        tx.link_subagents(&[tracker_core::sources::SubagentLink {
+            events: format!("ag:{SUB_ID}:"),
+            calls: format!("agt:{SUB_ID}:"),
+            thread: SUB_ID.into(),
+            session: CLI_ID.into(),
+            agent: agent.map(str::to_owned),
+        }])
+        .unwrap();
+        tx.commit().unwrap();
+    };
+    apply(&mut store, None);
+    apply(&mut store, Some(""));
+    assert_eq!((sub(&store).agent.as_deref(), call(&store).1.as_deref()), (None, None));
+    apply(&mut store, Some("subagent"));
+    assert_eq!((sub(&store).agent.as_deref(), call(&store).1.as_deref()), (Some("subagent"), Some("subagent")));
+    apply(&mut store, Some("planner"));
+    assert_eq!((sub(&store).agent.as_deref(), call(&store).1.as_deref()), (Some("planner"), Some("planner")));
+    apply(&mut store, None);
+    apply(&mut store, Some(""));
+    apply(&mut store, Some("subagent"));
+    apply(&mut store, Some("other"));
+    assert_eq!((sub(&store).agent.as_deref(), call(&store).1.as_deref()), (Some("planner"), Some("planner")));
+    drop(g.conns);
+}

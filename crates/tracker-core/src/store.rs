@@ -512,7 +512,10 @@ const UPSERT_EVENT_TAIL: &str = "ON CONFLICT(key) DO UPDATE SET
     request_id = COALESCE(request_id, excluded.request_id),
     accuracy = CASE WHEN excluded.accuracy = 'exact' THEN 'exact' ELSE accuracy END,
     branch = COALESCE(branch, excluded.branch),
-    agent = COALESCE(agent, excluded.agent),
+    agent = CASE
+        WHEN excluded.agent IS NOT NULL AND excluded.agent <> '' AND (agent IS NULL OR (agent = 'subagent' AND excluded.agent <> 'subagent')) THEN excluded.agent
+        ELSE agent
+    END,
     session_id = CASE WHEN thread_id IS NULL AND excluded.thread_id IS NOT NULL THEN excluded.session_id ELSE session_id END,
     thread_id = COALESCE(thread_id, excluded.thread_id),
     limit_reset = COALESCE(limit_reset, excluded.limit_reset),
@@ -1439,7 +1442,10 @@ impl StoreTx<'_> {
                  ON CONFLICT(key) DO UPDATE SET
                      ts_ms = MIN(ts_ms, excluded.ts_ms),
                      project_id = COALESCE(excluded.project_id, project_id),
-                     agent = COALESCE(agent, excluded.agent),
+                     agent = CASE
+                         WHEN excluded.agent IS NOT NULL AND excluded.agent <> '' AND (agent IS NULL OR (agent = 'subagent' AND excluded.agent <> 'subagent')) THEN excluded.agent
+                         ELSE agent
+                     END,
                      failed = COALESCE(excluded.failed, failed),
                      turn = COALESCE(turn, excluded.turn),
                      request = COALESCE(request, excluded.request)",
@@ -1498,17 +1504,42 @@ impl StoreTx<'_> {
     }
 
     /// A subagent's records stored as a session of their own, before the source named the session
-    /// that started it, join that session as in a read that knew it.
+    /// that started it, join that session as in a read that knew it; a more specific agent name
+    /// arriving later also backfills rows linked with no name or the fallback `'subagent'`.
     pub fn link_subagents(&mut self, links: &[crate::sources::SubagentLink]) -> Result<()> {
         // keys of one prefix sort between it and the same text ending in ';', the next character after ':'
         let upper = |p: &str| format!("{};", p.strip_suffix(':').unwrap_or(p));
         let mut events = self.tx.prepare_cached(
-            "UPDATE usage_event SET session_id = ?3, thread_id = ?4, agent = COALESCE(agent, ?5) WHERE key >= ?1 AND key < ?2 AND thread_id IS NULL",
+            "UPDATE usage_event
+             SET session_id = CASE WHEN thread_id IS NULL THEN ?3 ELSE session_id END,
+                 thread_id = COALESCE(thread_id, ?4),
+                 agent = CASE
+                     WHEN ?5 IS NOT NULL AND ?5 <> '' AND (agent IS NULL OR (agent = 'subagent' AND ?5 <> 'subagent')) THEN ?5
+                     ELSE agent
+                 END
+             WHERE key >= ?1 AND key < ?2
+               AND (
+                   thread_id IS NULL
+                   OR (thread_id = ?4 AND ?5 IS NOT NULL AND ?5 <> '' AND (agent IS NULL OR (agent = 'subagent' AND ?5 <> 'subagent')))
+               )",
         )?;
-        let mut calls = self.tx.prepare_cached("UPDATE tool_call SET session_id = ?3, agent = COALESCE(agent, ?5) WHERE key >= ?1 AND key < ?2 AND session_id IS ?4")?;
+        let mut calls = self.tx.prepare_cached(
+            "UPDATE tool_call
+             SET session_id = CASE WHEN session_id IS ?4 THEN ?3 ELSE session_id END,
+                 agent = CASE
+                     WHEN ?5 IS NOT NULL AND ?5 <> '' AND (agent IS NULL OR (agent = 'subagent' AND ?5 <> 'subagent')) THEN ?5
+                     ELSE agent
+                 END
+             WHERE key >= ?1 AND key < ?2
+               AND (
+                   session_id IS ?4
+                   OR (session_id IS ?3 AND ?5 IS NOT NULL AND ?5 <> '' AND (agent IS NULL OR (agent = 'subagent' AND ?5 <> 'subagent')))
+               )",
+        )?;
         for l in links {
-            events.execute(params![l.events, upper(&l.events), l.session, l.thread, l.agent])?;
-            calls.execute(params![l.calls, upper(&l.calls), l.session, l.thread, l.agent])?;
+            let agent = l.agent.as_deref().map(str::trim).filter(|a| !a.is_empty());
+            events.execute(params![l.events, upper(&l.events), l.session, l.thread, agent])?;
+            calls.execute(params![l.calls, upper(&l.calls), l.session, l.thread, agent])?;
         }
         Ok(())
     }
