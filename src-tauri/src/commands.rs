@@ -71,9 +71,25 @@ pub fn get_settings(state: State<AppState>) -> Settings {
     state.settings.read().unwrap().clone()
 }
 
-/// Commands that change state or reveal what settings hide answer only the dashboard window.
+/// Commands that change state or reveal what settings hide answer only the allowed windows.
+fn only_from(w: &WebviewWindow, allowed: &[&str]) -> Res<()> {
+    if allowed.contains(&w.label()) { Ok(()) } else { Err("not_allowed".into()) }
+}
+
 fn main_only(w: &WebviewWindow) -> Res<()> {
-    if w.label() == windows::MAIN { Ok(()) } else { Err("not_allowed".into()) }
+    only_from(w, &[windows::MAIN])
+}
+
+fn valid_corner(corner: &str) -> bool {
+    matches!(corner, "top-left" | "top-right" | "bottom-left" | "bottom-right")
+}
+
+fn place_widget_allowed(label: &str, remember: bool) -> bool {
+    if remember {
+        label == windows::MAIN
+    } else {
+        label == windows::MAIN || label == windows::WIDGET
+    }
 }
 
 // Commands that lock the store or walk the filesystem run on blocking worker threads so neither
@@ -171,12 +187,14 @@ pub async fn detect_sources(app: AppHandle) -> Res<Vec<SourceInfo>> {
 
 #[tauri::command]
 pub fn scan_status(state: State<AppState>) -> ScanStatus {
-    state.status.lock().unwrap().clone()
+    state.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 #[tauri::command]
-pub fn rescan(state: State<AppState>) {
+pub fn rescan(window: WebviewWindow, state: State<AppState>) -> Res<()> {
+    main_only(&window)?;
     state.worker.send(Msg::Scan);
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -499,7 +517,7 @@ pub async fn get_widget_data(app: AppHandle) -> Res<WidgetData> {
             limits,
             providers: provs,
             accounts,
-            updated_ms: state.status.lock().unwrap().last_scan_ms.unwrap_or(now),
+            updated_ms: state.status.lock().unwrap_or_else(|e| e.into_inner()).last_scan_ms.unwrap_or(now),
             cache: caches.first().map(|c| WidgetCache { project: c.project.clone(), expires_ms: c.expires_ms, ttl_ms: c.ttl_ms, more: caches.len() - 1 }),
         })
     })
@@ -584,7 +602,7 @@ pub fn get_pricing(state: State<AppState>) -> PricingInfo {
         file: tracker_core::pricing::shown_on(book.file(), now),
         origin: state.pricing_origin.read().unwrap().clone(),
         base,
-        status: state.prices.lock().unwrap().clone(),
+        status: state.prices.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         can_update: crate::updates::prices_url().is_some(),
     }
 }
@@ -703,9 +721,14 @@ pub struct ImportResult {
 #[tauri::command]
 pub async fn import_database(window: WebviewWindow, app: AppHandle, path: PathBuf) -> Res<ImportResult> {
     main_only(&window)?;
+    let epoch = app.state::<AppState>().capture.wipes.load(Ordering::SeqCst);
     let worker = app.clone();
     let (events, limits) = tauri::async_runtime::spawn_blocking(move || {
         let state = worker.state::<AppState>();
+        let _writing = state.writer_read();
+        if state.capture.wipes.load(Ordering::SeqCst) != epoch || !state.settings.read().unwrap().onboarded {
+            return Err("discarded".into());
+        }
         let mut db = state.db();
         let merged = db.merge_from(&path).map_err(|e| match e {
             tracker_core::rusqlite::Error::InvalidQuery => "not_an_archive".to_string(),
@@ -741,17 +764,33 @@ fn wipe_all(app: &AppHandle) -> Res<Vec<String>> {
     }
     let wiped = (|| {
         let _writers = state.writers.write().unwrap_or_else(|e| e.into_inner());
+        // stop any receiver started by a concurrent writer before `_writers` was taken
+        crate::capture::stop_receiver(app);
         // the record files first: one that cannot be deleted leaves the archive as it was, as a
         // file left behind would be read back in after the first setup
         delete_capture_records(&state.data_dir).map_err(|_| "wipe_files_failed".to_owned())?;
-        let store = state.db();
-        let mut s = state.settings.read().unwrap().clone();
-        s.onboarded = false;
-        // they mark days of the use that is deleted
-        s.markers.clear();
-        // with the data in one transaction: the archive is never emptied while scans stay on
-        store.wipe_data_and(|db| s.save_raw(db)).map_err(err)?;
-        *state.settings.write().unwrap() = s.clone();
+        let s = {
+            let store = state.db();
+            let mut s = state.settings.read().unwrap().clone();
+            s.onboarded = false;
+            // they mark days of the use that is deleted
+            s.markers.clear();
+            // with the data in one transaction: the archive is never emptied while scans stay on
+            store
+                .wipe_data_and(|db| {
+                    s.save_raw(db)?;
+                    crate::pdf::forget(db)
+                })
+                .map_err(err)?;
+            *state.settings.write().unwrap() = s.clone();
+            s
+        };
+        crate::refresh::forget(&state);
+        crate::resume::forget(&state);
+        crate::handoff::forget(&state);
+        crate::opener::forget(&state);
+        crate::alerts::forget(&state.data_dir);
+        crate::caches::forget();
         Ok::<_, String>(s)
     })();
     let s = match wiped {
@@ -763,12 +802,6 @@ fn wipe_all(app: &AppHandle) -> Res<Vec<String>> {
             return Err(e);
         }
     };
-    crate::refresh::forget(&state);
-    crate::resume::forget(&state);
-    crate::handoff::forget(&state);
-    crate::opener::forget(&state);
-    crate::alerts::forget(&state.data_dir);
-    crate::caches::forget();
     state.worker.send(Msg::Reconfigure);
     // onboarding starts over: the widget hides and the tray drops the old limits
     crate::windows::apply_widget_settings(app, &s);
@@ -835,8 +868,10 @@ pub fn open_url(window: WebviewWindow, url: String) -> Res<()> {
 }
 
 #[tauri::command]
-pub fn open_main(app: AppHandle) {
+pub fn open_main(window: WebviewWindow, app: AppHandle) -> Res<()> {
+    only_from(&window, &[windows::WIDGET, windows::MAIN])?;
     windows::show_main(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -861,13 +896,20 @@ pub async fn list_fonts(app: AppHandle) -> Vec<String> {
 
 /// `remember` makes `corner` the anchor the widget keeps while resizing.
 #[tauri::command]
-pub async fn place_widget(app: AppHandle, corner: String, remember: Option<bool>) -> Res<()> {
+pub async fn place_widget(window: WebviewWindow, app: AppHandle, corner: String, remember: Option<bool>) -> Res<()> {
+    let remember = remember.unwrap_or(true);
+    if !place_widget_allowed(window.label(), remember) {
+        return Err("not_allowed".into());
+    }
+    if !valid_corner(&corner) {
+        return Err("invalid_corner".into());
+    }
     blocking(move || {
         if let Some(w) = tauri::Manager::get_webview_window(&app, windows::WIDGET) {
             windows::place_widget(&w, &corner);
         }
         let state = app.state::<AppState>();
-        if remember.unwrap_or(true) && (state.settings.read().unwrap().widget.anchor != corner || windows::drag_pending()) {
+        if remember && (state.settings.read().unwrap().widget.anchor != corner || windows::drag_pending()) {
             let s = state.update_settings(|s| windows::pick_corner(s, &corner))?;
             let _ = app.emit("settings-changed", &s);
         }
@@ -950,8 +992,10 @@ pub async fn tray_preview(app: AppHandle, tray: crate::settings::TraySettings) -
 }
 
 #[tauri::command]
-pub fn widget_menu(app: AppHandle) {
+pub fn widget_menu(window: WebviewWindow, app: AppHandle) -> Res<()> {
+    only_from(&window, &[windows::WIDGET])?;
     windows::popup_widget_menu(&app);
+    Ok(())
 }
 
 /// Async: finding a CLI can run `--version` on each install, which must not block the UI thread.
@@ -1172,7 +1216,7 @@ pub async fn save_image(window: WebviewWindow, app: AppHandle, path: PathBuf, by
     }
     blocking(move || {
         export::write_atomically(&path, |f| std::io::Write::write_all(f, &bytes).map_err(err))?;
-        *app.state::<AppState>().last_image.lock().unwrap() = Some(path);
+        *app.state::<AppState>().last_image.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
         Ok(())
     })
     .await
@@ -1201,7 +1245,7 @@ pub async fn save_images(window: WebviewWindow, app: AppHandle, dir: PathBuf, im
         for i in images {
             written.push(write_new(&dir, &i.name, &i.bytes)?);
         }
-        *app.state::<AppState>().last_image.lock().unwrap() = written.first().cloned();
+        *app.state::<AppState>().last_image.lock().unwrap_or_else(|e| e.into_inner()) = written.first().cloned();
         Ok(written)
     })
     .await
@@ -1262,7 +1306,7 @@ pub async fn copy_image(window: WebviewWindow, bytes: Vec<u8>) -> Res<()> {
     blocking(move || {
         static CLIPBOARD: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
         let image = tauri::image::Image::from_bytes(&bytes).map_err(err)?;
-        let mut slot = CLIPBOARD.lock().unwrap();
+        let mut slot = CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() {
             *slot = Some(arboard::Clipboard::new().map_err(err)?);
         }
@@ -1300,7 +1344,7 @@ pub async fn earlier_totals(app: AppHandle, current: Period, previous: Period) -
 #[tauri::command]
 pub fn open_last_image(window: WebviewWindow, state: State<AppState>) -> Res<()> {
     main_only(&window)?;
-    let path = state.last_image.lock().unwrap().clone().ok_or("no image yet")?;
+    let path = state.last_image.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or("no image yet")?;
     crate::open_path(&path).map_err(err)
 }
 
@@ -1316,7 +1360,7 @@ pub async fn export_report(window: WebviewWindow, app: AppHandle, from: String, 
     let handle = app.clone();
     let out = path.clone();
     tauri::async_runtime::spawn_blocking(move || crate::pdf::render(&handle, &from, &to, &out)).await.map_err(err)??;
-    *app.state::<AppState>().last_report.lock().unwrap() = Some(path);
+    *app.state::<AppState>().last_report.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
     Ok(())
 }
 
@@ -1326,7 +1370,7 @@ pub fn report_ready(window: WebviewWindow, state: State<AppState>, ok: bool) {
     if window.label() != crate::pdf::LABEL {
         return;
     }
-    if let Some(tx) = state.report_ready.lock().unwrap().take() {
+    if let Some(tx) = state.report_ready.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let _ = tx.send(ok);
     }
 }
@@ -1335,7 +1379,7 @@ pub fn report_ready(window: WebviewWindow, state: State<AppState>, ok: bool) {
 #[tauri::command]
 pub fn open_last_report(window: WebviewWindow, state: State<AppState>) -> Res<()> {
     main_only(&window)?;
-    let path = state.last_report.lock().unwrap().clone().ok_or("no report yet")?;
+    let path = state.last_report.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or("no report yet")?;
     crate::open_path(&path).map_err(err)
 }
 
@@ -1524,7 +1568,7 @@ pub fn hotkey_status(state: State<AppState>) -> HotkeyStatus {
     let desktop = crate::portal_shortcut::active();
     #[cfg(not(target_os = "linux"))]
     let desktop = false;
-    HotkeyStatus { hotkey: state.settings.read().unwrap().widget.hotkey.clone(), error: state.hotkey_error.lock().unwrap().clone(), desktop }
+    HotkeyStatus { hotkey: state.settings.read().unwrap().widget.hotkey.clone(), error: state.hotkey_error.lock().unwrap_or_else(|e| e.into_inner()).clone(), desktop }
 }
 
 /// Empty clears the shortcut; one owned by another program is refused and the old one restored.
@@ -1703,5 +1747,22 @@ mod tests {
         assert!(!in_hidden_project(&log("-Users-me-app"), &hidden));
         assert!(!in_hidden_project("/Users/me/.codex/sessions/2026/10/rollout-1.jsonl", &hidden));
         assert!(in_hidden_project(r"C:\Users\me\.claude\projects\-Users-me-secret\s.jsonl", &hidden));
+    }
+
+    #[test]
+    fn place_widget_checks_window_label_and_corner() {
+        for c in ["top-left", "top-right", "bottom-left", "bottom-right"] {
+            assert!(valid_corner(c), "{c}");
+        }
+        for bad in ["", "center", "TOP-LEFT", "top-left ", "bottom", "left"] {
+            assert!(!valid_corner(bad), "{bad}");
+        }
+        assert!(place_widget_allowed(windows::MAIN, true));
+        assert!(!place_widget_allowed(windows::WIDGET, true));
+        assert!(!place_widget_allowed(crate::panel::PANEL, true));
+        assert!(place_widget_allowed(windows::MAIN, false));
+        assert!(place_widget_allowed(windows::WIDGET, false));
+        assert!(!place_widget_allowed(crate::panel::PANEL, false));
+        assert!(!place_widget_allowed(crate::pdf::LABEL, false));
     }
 }

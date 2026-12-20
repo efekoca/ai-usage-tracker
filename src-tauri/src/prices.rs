@@ -56,7 +56,7 @@ pub async fn check(app: &AppHandle) -> Result<bool, String> {
         Err(e) => Err(e),
     };
     let state = app.state::<AppState>();
-    let mut st = state.prices.lock().unwrap();
+    let mut st = state.prices.lock().unwrap_or_else(|e| e.into_inner());
     st.last_check_ms = Some(chrono::Utc::now().timestamp_millis());
     st.last_error = result.as_ref().err().cloned();
     if let Err(e) = &result {

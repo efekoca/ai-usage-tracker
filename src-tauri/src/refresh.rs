@@ -7,6 +7,7 @@ use crate::state::AppState;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
@@ -153,9 +154,14 @@ fn on_its_way(b: &Book, session: &str) -> bool {
 /// Adds what the refresh side knows to each cache: whether it can be refreshed now, whether a
 /// refresh is on its way or came to nothing, its automatic refresh and how many refreshes it had.
 pub fn annotate(state: &AppState, s: &Settings, caches: &mut [Cache], now: i64) {
+    let epoch = state.capture.wipes.load(Ordering::SeqCst);
     let ready = installed(state);
     let dirs = hook_dirs(state);
-    let mut b = BOOK.lock().unwrap();
+    let _writing = state.writer_read();
+    if state.capture.wipes.load(Ordering::SeqCst) != epoch || !state.settings.read().unwrap().onboarded {
+        return;
+    }
+    let mut b = BOOK.lock().unwrap_or_else(|e| e.into_inner());
     load(state, &mut b);
     let mut changed = settle(&mut b, caches, &dirs, now);
     for c in caches.iter_mut() {
@@ -209,10 +215,15 @@ fn message(s: &Settings) -> &'static str {
 
 fn signal(app: &AppHandle, s: &Settings, c: &Cache, auto: bool) -> Result<(), String> {
     let state = app.state::<AppState>();
+    let epoch = state.capture.wipes.load(Ordering::SeqCst);
     let dirs = hook_dirs(&state);
     let dir = waiter_dir(&dirs, &c.session_id).ok_or("not_waiting")?;
+    let _writing = state.writer_read();
+    if state.capture.wipes.load(Ordering::SeqCst) != epoch || !state.settings.read().unwrap().onboarded {
+        return Err("discarded".into());
+    }
     // under the record's lock: the tick and a click at the same moment send one signal, not two
-    let mut b = BOOK.lock().unwrap();
+    let mut b = BOOK.lock().unwrap_or_else(|e| e.into_inner());
     load(&state, &mut b);
     if on_its_way(&b, &c.session_id) {
         return Err("refreshing".into());
@@ -225,6 +236,7 @@ fn signal(app: &AppHandle, s: &Settings, c: &Cache, auto: bool) -> Result<(), St
     b.log.push(Refresh { at_ms: now, session_id: c.session_id.clone(), usd: c.refresh_usd, auto, done: false, before_ms: c.expires_ms, stalled: false });
     save(&state, &mut b);
     drop(b);
+    drop(_writing);
     crate::tray::refresh_soon();
     let _ = app.emit("data-changed", ());
     Ok(())
@@ -252,6 +264,7 @@ pub fn tick(app: &AppHandle, s: &Settings, caches: &[Cache], now: i64) {
 /// Refreshes one conversation now: from its row, the panel or its notification.
 pub fn refresh_now(app: &AppHandle, session_id: &str) -> Result<(), String> {
     let state = app.state::<AppState>();
+    let epoch = state.capture.wipes.load(Ordering::SeqCst);
     let s = state.settings.read().unwrap().clone();
     let caches = crate::caches::followed(&state, &s, now_ms());
     let c = caches.iter().find(|c| c.session_id == session_id).ok_or("cache_gone")?;
@@ -260,6 +273,9 @@ pub fn refresh_now(app: &AppHandle, session_id: &str) -> Result<(), String> {
     }
     if !c.refreshable {
         return Err(if c.refreshing { "refreshing" } else { "not_waiting" }.into());
+    }
+    if state.capture.wipes.load(Ordering::SeqCst) != epoch {
+        return Err("discarded".into());
     }
     signal(app, &s, c, false)
 }
@@ -279,7 +295,7 @@ pub async fn set_cache_auto(window: WebviewWindow, app: AppHandle, session_id: S
     if window.label() != crate::windows::MAIN {
         return Err("not_allowed".into());
     }
-    BOOK.lock().unwrap().auto.insert(session_id, on);
+    BOOK.lock().unwrap_or_else(|e| e.into_inner()).auto.insert(session_id, on);
     crate::tray::refresh_soon();
     let _ = app.emit("data-changed", ());
     Ok(())
@@ -301,7 +317,7 @@ fn info(state: &AppState) -> RefreshInfo {
     let s = state.settings.read().unwrap().clone();
     // read before the lock: it can run a program on a Mac with managed settings
     let hooks_off = crate::capture::hooks_blocked(&s);
-    let mut b = BOOK.lock().unwrap();
+    let mut b = BOOK.lock().unwrap_or_else(|e| e.into_inner());
     load(state, &mut b);
     // a day whose clocks go forward at midnight starts at 01:00
     let midnight = tracker_core::analytics::start_of_day(&chrono::Local, chrono::Local::now().date_naive());
@@ -358,7 +374,7 @@ pub async fn set_cache_refresh(window: WebviewWindow, app: AppHandle, on: bool) 
             cs::uninstall_refresh_hook(&mut st, &state.data_dir).map_err(crate::capture::code)?;
             drop(guard);
             // switched by hand for one conversation: gone with the hook too
-            BOOK.lock().unwrap().auto.clear();
+            BOOK.lock().unwrap_or_else(|e| e.into_inner()).auto.clear();
             if state.settings.read().unwrap().cache_auto {
                 let s = state.update_settings(|s| s.cache_auto = false)?;
                 let _ = app.emit("settings-changed", &s);
@@ -374,7 +390,7 @@ pub async fn set_cache_refresh(window: WebviewWindow, app: AppHandle, on: bool) 
 
 /// "Delete all data" takes the refresh log and the prompt times the hooks kept too.
 pub fn forget(state: &AppState) {
-    let mut b = BOOK.lock().unwrap();
+    let mut b = BOOK.lock().unwrap_or_else(|e| e.into_inner());
     *b = Book { loaded: true, ..Default::default() };
     save(state, &mut b);
     drop(b);

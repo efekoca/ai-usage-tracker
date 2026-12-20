@@ -127,11 +127,11 @@ pub(crate) fn epoch() -> u64 {
 /// After "Delete all data" nothing seen before is told about later.
 pub(crate) fn forget(data_dir: &std::path::Path) {
     FORGOTTEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    SEEN.lock().unwrap().clear();
-    *BUDGET.lock().unwrap() = None;
-    SIGNED_OUT.lock().unwrap().clear();
-    *CACHE_TOLD.lock().unwrap() = Some(HashMap::new());
-    *UNUSED_TOLD.lock().unwrap() = Some(HashMap::new());
+    SEEN.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    *BUDGET.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    SIGNED_OUT.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    *CACHE_TOLD.lock().unwrap_or_else(|e| e.into_inner()) = Some(HashMap::new());
+    *UNUSED_TOLD.lock().unwrap_or_else(|e| e.into_inner()) = Some(HashMap::new());
     let _ = std::fs::remove_file(unused_file(data_dir));
     let _ = std::fs::remove_file(cache_file(data_dir));
 }
@@ -180,7 +180,7 @@ pub(crate) fn check(app: &AppHandle, s: &Settings, readings: &[Reading], caches:
     let providers = crate::commands::enabled_providers(s);
     // checked again under each lock: a wipe that lands meanwhile empties it after this check
     let alerts = {
-        let mut seen = SEEN.lock().unwrap();
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
         if epoch != self::epoch() {
             return;
         }
@@ -192,7 +192,7 @@ pub(crate) fn check(app: &AppHandle, s: &Settings, readings: &[Reading], caches:
     let live = |p| readings.iter().any(|r| r.active && r.provider == p && r.observed_ms.is_some_and(|t| now_ms - t < LIVE_READING_MS));
     let sign_ins = crate::capture::sign_ins(app, s);
     let signed_out = {
-        let mut seen = SIGNED_OUT.lock().unwrap();
+        let mut seen = SIGNED_OUT.lock().unwrap_or_else(|e| e.into_inner());
         if epoch != self::epoch() {
             return;
         }
@@ -201,7 +201,7 @@ pub(crate) fn check(app: &AppHandle, s: &Settings, readings: &[Reading], caches:
     // a cache refreshed by itself, or on its way to it, is not told about
     let caches: Vec<Cache> = caches.iter().filter(|c| !(c.auto && !c.auto_capped && (c.refreshable || c.refreshing))).cloned().collect();
     let cache = {
-        let mut told = CACHE_TOLD.lock().unwrap();
+        let mut told = CACHE_TOLD.lock().unwrap_or_else(|e| e.into_inner());
         if epoch != self::epoch() {
             return;
         }
@@ -216,7 +216,7 @@ pub(crate) fn check(app: &AppHandle, s: &Settings, readings: &[Reading], caches:
         due
     };
     let unused = {
-        let mut told = UNUSED_TOLD.lock().unwrap();
+        let mut told = UNUSED_TOLD.lock().unwrap_or_else(|e| e.into_inner());
         if epoch != self::epoch() {
             return;
         }
@@ -292,7 +292,7 @@ pub(crate) fn check(app: &AppHandle, s: &Settings, readings: &[Reading], caches:
 /// Only the record this notification made: a late answer must not take back a newer expiry told
 /// meanwhile, nor write a record again after "Delete all data".
 fn untell_cache(data_dir: &std::path::Path, session_id: &str, expires_ms: i64, epoch: u64) {
-    let mut told = CACHE_TOLD.lock().unwrap();
+    let mut told = CACHE_TOLD.lock().unwrap_or_else(|e| e.into_inner());
     if epoch == self::epoch()
         && let Some(told) = told.as_mut()
         && told.get(session_id) == Some(&expires_ms)
@@ -424,7 +424,7 @@ fn sign_in_text(p: Provider, tr: bool) -> (String, String) {
 }
 
 fn budget(app: &AppHandle, s: &Settings, now_ms: i64, epoch: u64) -> Option<BudgetAlert> {
-    let mut seen = BUDGET.lock().unwrap();
+    let mut seen = BUDGET.lock().unwrap_or_else(|e| e.into_inner());
     if epoch != self::epoch() {
         return None;
     }
@@ -880,7 +880,7 @@ fn register_category(buttons: Buttons) -> String {
     use objc2_foundation::{NSArray, NSSet, NSString};
     use objc2_user_notifications::{UNNotificationAction, UNNotificationActionOptions, UNNotificationCategory, UNNotificationCategoryOptions, UNUserNotificationCenter};
     let name = buttons.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join("-");
-    let mut known = CATEGORIES.lock().unwrap();
+    let mut known = CATEGORIES.lock().unwrap_or_else(|e| e.into_inner());
     known.insert(name.clone(), buttons);
     let categories: Vec<_> = known
         .iter()
@@ -900,7 +900,7 @@ type Done = std::sync::Arc<Mutex<Option<Box<dyn FnOnce(Sent) + Send>>>>;
 
 #[cfg(target_os = "macos")]
 fn finish(done: &Done, r: Sent) {
-    if let Some(f) = done.lock().unwrap().take() {
+    if let Some(f) = done.lock().unwrap_or_else(|e| e.into_inner()).take() {
         f(r);
     }
 }
@@ -1074,7 +1074,7 @@ fn send_with(app: &AppHandle, tag: &str, title: &str, body: &str, buttons: &[(&s
             Ok(())
         }))?;
         notifier.Show(&toast)?;
-        TOASTS.lock().unwrap().insert(tag.to_owned(), toast);
+        TOASTS.lock().unwrap_or_else(|e| e.into_inner()).insert(tag.to_owned(), toast);
         Ok(Sent::Shown)
     };
     match show() {
@@ -1129,7 +1129,7 @@ static SESSION: Mutex<Option<zbus::blocking::Connection>> = Mutex::new(None);
 
 #[cfg(target_os = "linux")]
 fn session() -> zbus::Result<zbus::blocking::Connection> {
-    let mut held = SESSION.lock().unwrap();
+    let mut held = SESSION.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(c) = held.as_ref() {
         return Ok(c.clone());
     }
@@ -1164,7 +1164,7 @@ fn send_with(app: &AppHandle, tag: &str, title: &str, body: &str, buttons: &[(&s
     let (app, tag, title, body) = (app.clone(), tag.to_owned(), title.to_owned(), body.to_owned());
     let buttons: Vec<String> = buttons.iter().flat_map(|(id, label)| [(*id).to_owned(), (*label).to_owned()]).collect();
     in_turn(move || {
-        let replaces = IDS.lock().unwrap().get(&tag).copied().unwrap_or(0);
+        let replaces = IDS.lock().unwrap_or_else(|e| e.into_inner()).get(&tag).copied().unwrap_or(0);
         let show = || -> zbus::Result<u32> {
             let hints = HashMap::from([("desktop-entry", Value::from("ai-usage-tracker"))]);
             let actions: Vec<&str> = ["default", ""].into_iter().chain(buttons.iter().map(String::as_str)).collect();
@@ -1173,7 +1173,7 @@ fn send_with(app: &AppHandle, tag: &str, title: &str, body: &str, buttons: &[(&s
         };
         match show() {
             Ok(id) => {
-                IDS.lock().unwrap().insert(tag, id);
+                IDS.lock().unwrap_or_else(|e| e.into_inner()).insert(tag, id);
                 LISTENING.call_once(|| listen_for_clicks(app));
                 done(Sent::Shown);
             }
@@ -1192,7 +1192,7 @@ fn listen_for_clicks(app: AppHandle) {
             let c = session()?;
             for m in zbus::blocking::Proxy::new(&c, BUS, BUS_PATH, BUS)?.receive_signal("ActionInvoked")? {
                 let (id, key): (u32, String) = m.body().deserialize()?;
-                let tag = IDS.lock().unwrap().iter().find(|(_, v)| **v == id).map(|(t, _)| t.clone());
+                let tag = IDS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(_, v)| **v == id).map(|(t, _)| t.clone());
                 if let Some(tag) = tag {
                     act(&app, &tag, &key);
                 }
@@ -1521,14 +1521,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let id = "late-answer-session";
         let epoch = epoch();
-        CACHE_TOLD.lock().unwrap().get_or_insert_with(HashMap::new).insert(id.into(), 2_000);
+        CACHE_TOLD.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(id.into(), 2_000);
         // the first notice (expiry 1,000) failed only after the next expiry was told
         untell_cache(dir.path(), id, 1_000, epoch);
-        assert_eq!(CACHE_TOLD.lock().unwrap().as_ref().unwrap().get(id), Some(&2_000));
+        assert_eq!(CACHE_TOLD.lock().unwrap_or_else(|e| e.into_inner()).as_ref().unwrap().get(id), Some(&2_000));
         untell_cache(dir.path(), id, 2_000, epoch.wrapping_sub(1));
-        assert_eq!(CACHE_TOLD.lock().unwrap().as_ref().unwrap().get(id), Some(&2_000), "from before a wipe");
+        assert_eq!(CACHE_TOLD.lock().unwrap_or_else(|e| e.into_inner()).as_ref().unwrap().get(id), Some(&2_000), "from before a wipe");
         untell_cache(dir.path(), id, 2_000, epoch);
-        assert_eq!(CACHE_TOLD.lock().unwrap().as_ref().unwrap().get(id), None);
+        assert_eq!(CACHE_TOLD.lock().unwrap_or_else(|e| e.into_inner()).as_ref().unwrap().get(id), None);
     }
 
     #[test]
@@ -1561,10 +1561,25 @@ mod tests {
         let _guard = GLOBAL_STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let before = epoch();
-        SIGNED_OUT.lock().unwrap().insert(Provider::OpenAI);
+        SIGNED_OUT.lock().unwrap_or_else(|e| e.into_inner()).insert(Provider::OpenAI);
         forget(dir.path());
         assert_ne!(epoch(), before);
-        assert!(SIGNED_OUT.lock().unwrap().is_empty());
+        assert!(SIGNED_OUT.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
+    }
+
+    #[test]
+    fn forget_recovers_from_poisoned_alert_mutexes() {
+        let _guard = GLOBAL_STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let _ = std::panic::catch_unwind(|| {
+            let mut g = SIGNED_OUT.lock().unwrap_or_else(|e| e.into_inner());
+            g.insert(Provider::Anthropic);
+            panic!("simulated panic while holding SIGNED_OUT");
+        });
+        assert!(SIGNED_OUT.is_poisoned());
+        forget(dir.path());
+        assert!(SIGNED_OUT.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
+        SIGNED_OUT.clear_poison();
     }
 
     #[test]

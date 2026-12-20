@@ -62,7 +62,7 @@ pub fn apply(app: &AppHandle, hotkey: &str, chosen: bool) -> Result<(), String> 
             if crate::gnome_shortcut::is_gnome() {
                 let _ = crate::gnome_shortcut::remove();
             }
-            *app.state::<AppState>().hotkey_error.lock().unwrap() = None;
+            *app.state::<AppState>().hotkey_error.lock().unwrap_or_else(PoisonError::into_inner) = None;
             let (app, hotkey) = (app.clone(), hotkey.to_owned());
             // the desktop may ask the user first, so the answer is awaited off the caller's thread
             std::thread::spawn(move || {
@@ -75,7 +75,7 @@ pub fn apply(app: &AppHandle, hotkey: &str, chosen: bool) -> Result<(), String> 
                     return;
                 }
                 match r {
-                    Ok(()) => *app.state::<AppState>().hotkey_error.lock().unwrap() = None,
+                    Ok(()) => *app.state::<AppState>().hotkey_error.lock().unwrap_or_else(PoisonError::into_inner) = None,
                     // the portal could not tell which app this is; the other ways still give a shortcut
                     Err(e) if e.starts_with(crate::portal_shortcut::UNREGISTERED) => {
                         log::warn!("{e}; using another way");
@@ -83,7 +83,7 @@ pub fn apply(app: &AppHandle, hotkey: &str, chosen: bool) -> Result<(), String> 
                     }
                     Err(e) => {
                         log::warn!("widget shortcut not registered through the portal: {e}");
-                        *app.state::<AppState>().hotkey_error.lock().unwrap() = Some(e);
+                        *app.state::<AppState>().hotkey_error.lock().unwrap_or_else(PoisonError::into_inner) = Some(e);
                     }
                 }
                 // Settings said "saved" before the desktop answered; it shows the answer now
@@ -106,7 +106,7 @@ fn without_portal(app: &AppHandle, hotkey: &str, chosen: bool) -> Result<(), Str
             let press = app.clone();
             match crate::kde_shortcut::bind(hotkey, chosen, move || crate::windows::handle_menu(&press, "tray:widget")) {
                 Ok(()) => {
-                    *app.state::<AppState>().hotkey_error.lock().unwrap() = None;
+                    *app.state::<AppState>().hotkey_error.lock().unwrap_or_else(PoisonError::into_inner) = None;
                     return Ok(());
                 }
                 Err(e) => log::warn!("KDE shortcut not registered, using an X11 one: {e}"),
@@ -118,7 +118,7 @@ fn without_portal(app: &AppHandle, hotkey: &str, chosen: bool) -> Result<(), Str
             }
             match crate::gnome_shortcut::apply(hotkey, chosen) {
                 Ok(()) => {
-                    *app.state::<AppState>().hotkey_error.lock().unwrap() = None;
+                    *app.state::<AppState>().hotkey_error.lock().unwrap_or_else(PoisonError::into_inner) = None;
                     return Ok(());
                 }
                 Err(e) => log::warn!("GNOME custom shortcut not set, using an X11 one: {e}"),
@@ -140,7 +140,7 @@ fn without_portal(app: &AppHandle, hotkey: &str, chosen: bool) -> Result<(), Str
     if let Err(e) = &result {
         log::warn!("widget shortcut not registered: {e}");
     }
-    *app.state::<AppState>().hotkey_error.lock().unwrap() = result.as_ref().err().cloned();
+    *app.state::<AppState>().hotkey_error.lock().unwrap_or_else(PoisonError::into_inner) = result.as_ref().err().cloned();
     result
 }
 

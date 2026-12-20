@@ -6,6 +6,7 @@ use crate::state::AppState;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tracker_core::insights;
@@ -30,8 +31,8 @@ const MONTH_MS: i64 = 30 * 86_400_000;
 
 /// "Delete all data": the names and transcript paths held in memory go with it.
 pub fn forget() {
-    DROPPED.lock().unwrap().clear();
-    TITLES.lock().unwrap().clear();
+    DROPPED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    TITLES.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -73,8 +74,12 @@ pub fn followed(state: &AppState, s: &Settings, now_ms: i64) -> Vec<Cache> {
     if !s.onboarded || !s.cache_timer {
         return Vec::new();
     }
-    let dropped = DROPPED.lock().unwrap().clone();
+    let epoch = state.capture.wipes.load(Ordering::SeqCst);
+    let dropped = DROPPED.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let mut out = listed(state, s, now_ms, |id| !dropped.iter().any(|d| d == id));
+    if state.capture.wipes.load(Ordering::SeqCst) != epoch {
+        return Vec::new();
+    }
     crate::refresh::annotate(state, s, &mut out, now_ms);
     out
 }
@@ -126,7 +131,16 @@ fn listed(state: &AppState, s: &Settings, now_ms: i64, keep: impl Fn(&str) -> bo
 /// holds no title for a while (a long tool result) keeps the name read before. Takes the store, so
 /// call it without holding it.
 pub fn title(state: &AppState, session_id: &str) -> Option<String> {
-    let known = TITLES.lock().unwrap().iter().find(|t| t.session_id == session_id).map(|t| (t.path.clone(), (t.len, t.modified), t.title.clone()));
+    let epoch = state.capture.wipes.load(Ordering::SeqCst);
+    if !state.settings.read().unwrap().onboarded {
+        return None;
+    }
+    let known = TITLES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|t| t.session_id == session_id)
+        .map(|t| (t.path.clone(), (t.len, t.modified), t.title.clone()));
     // a transcript moved or deleted since it was read is looked up again where the scan saw it, the
     // latest copy still on disk
     let moved = known.as_ref().is_some_and(|(path, ..)| !path.is_file());
@@ -143,7 +157,11 @@ pub fn title(state: &AppState, session_id: &str) -> Option<String> {
         return title.clone();
     }
     let title = tracker_core::sources::claude_code::conversation_title(&path).unwrap_or_else(|| known.and_then(|k| k.2));
-    let mut memo = TITLES.lock().unwrap();
+    let _writing = state.writer_read();
+    if state.capture.wipes.load(Ordering::SeqCst) != epoch || !state.settings.read().unwrap().onboarded {
+        return None;
+    }
+    let mut memo = TITLES.lock().unwrap_or_else(|e| e.into_inner());
     memo.retain(|t| t.session_id != session_id);
     if memo.len() >= 32 {
         memo.remove(0);
@@ -195,7 +213,7 @@ pub async fn drop_cache(window: WebviewWindow, app: AppHandle, session_id: Strin
     if window.label() != crate::windows::MAIN {
         return Err("not_allowed".into());
     }
-    let mut dropped = DROPPED.lock().unwrap();
+    let mut dropped = DROPPED.lock().unwrap_or_else(|e| e.into_inner());
     if !dropped.contains(&session_id) {
         dropped.push(session_id);
     }
@@ -211,7 +229,7 @@ pub async fn dropped_caches(app: AppHandle) -> Result<Vec<Cache>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let s = state.settings.read().unwrap().clone();
-        let dropped = DROPPED.lock().unwrap().clone();
+        let dropped = DROPPED.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if !s.cache_timer || dropped.is_empty() {
             return Vec::new();
         }
@@ -227,7 +245,7 @@ pub async fn restore_cache(window: WebviewWindow, app: AppHandle, session_id: St
     if window.label() != crate::windows::MAIN {
         return Err("not_allowed".into());
     }
-    DROPPED.lock().unwrap().retain(|d| *d != session_id);
+    DROPPED.lock().unwrap_or_else(|e| e.into_inner()).retain(|d| *d != session_id);
     crate::tray::refresh_soon();
     let _ = app.emit("data-changed", ());
     Ok(())
@@ -293,5 +311,18 @@ mod tests {
         assert_eq!(label(&cache("", Some("main"), Some("cli")), false), None, "a hidden project");
         let named = Cache { title: Some("Release notes".into()), ..cache("notes", Some("main"), Some("cli")) };
         assert_eq!(label(&named, true).as_deref(), Some("Release notes"));
+    }
+
+    #[test]
+    fn forget_recovers_from_poisoned_cache_mutexes() {
+        let _ = std::panic::catch_unwind(|| {
+            let mut g = DROPPED.lock().unwrap_or_else(|e| e.into_inner());
+            g.push("poison-test".into());
+            panic!("simulated panic while holding DROPPED");
+        });
+        assert!(DROPPED.is_poisoned());
+        forget();
+        assert!(DROPPED.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
+        DROPPED.clear_poison();
     }
 }

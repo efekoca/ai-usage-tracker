@@ -23,7 +23,7 @@ pub fn render(app: &AppHandle, from: &str, to: &str, out: &Path) -> Result<(), S
     let _one = RENDERING.lock().unwrap_or_else(|e| e.into_inner());
     close(app)?;
     let (tx, rx) = mpsc::channel::<bool>();
-    *app.state::<AppState>().report_ready.lock().unwrap() = Some(tx);
+    *app.state::<AppState>().report_ready.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
     let win = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(format!("report.html?from={from}&to={to}").into()))
         .title("AI Usage Tracker report")
         .on_navigation(crate::windows::app_page)
@@ -44,7 +44,7 @@ pub fn render(app: &AppHandle, from: &str, to: &str, out: &Path) -> Result<(), S
         place(&printed, out)
     })();
     let _ = win.destroy();
-    *app.state::<AppState>().report_ready.lock().unwrap() = None;
+    *app.state::<AppState>().report_ready.lock().unwrap_or_else(|e| e.into_inner()) = None;
     // the next render reuses the label, so the window must be gone before the lock is released
     if let Err(e) = close(app) {
         log::warn!("report window still open: {e}");
@@ -102,13 +102,19 @@ pub fn last_full_week(today: NaiveDate) -> (NaiveDate, NaiveDate) {
 /// The last week saved, so a file the user moved or deleted is not made again.
 const LAST_WEEK_SAVED: &str = "weekly_report.last_week";
 
+/// Clears the remembered week on "Delete all data" so the next weekly summary is not skipped.
+pub fn forget(store: &tracker_core::store::Store) -> tracker_core::rusqlite::Result<()> {
+    store.conn().execute("DELETE FROM setting WHERE key = ?1", [LAST_WEEK_SAVED])?;
+    Ok(())
+}
+
 /// The file name carries the week, so an existing file also means that week is done.
 pub fn start_weekly(app: AppHandle) {
     let _ = std::thread::Builder::new().name("weekly-report".into()).spawn(move || {
         std::thread::sleep(Duration::from_secs(90));
         // the first scan after login may still be reading the week's logs
         let scan_deadline = std::time::Instant::now() + Duration::from_secs(15 * 60);
-        while app.state::<AppState>().status.lock().unwrap().last_scan_ms.is_none() && std::time::Instant::now() < scan_deadline {
+        while app.state::<AppState>().status.lock().unwrap_or_else(|e| e.into_inner()).last_scan_ms.is_none() && std::time::Instant::now() < scan_deadline {
             std::thread::sleep(Duration::from_secs(5));
         }
         loop {
@@ -128,7 +134,7 @@ pub fn start_weekly(app: AppHandle) {
                         let r = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| render(&app, &from.to_string(), &to.to_string(), &file));
                         match r {
                             Ok(()) => {
-                                let _writing = state.writers.read().unwrap_or_else(|e| e.into_inner());
+                                let _writing = state.writer_read();
                                 let keep = {
                                     let current = state.settings.read().unwrap();
                                     state.capture.wipes.load(std::sync::atomic::Ordering::SeqCst) == epoch && current.onboarded && current.weekly_report_auto
@@ -233,6 +239,8 @@ fn print_to_pdf(win: &tauri::WebviewWindow, out: &Path) -> Result<(), String> {
             info.dictionary().setObject_forKey(&url, ProtocolObject::from_ref(NSPrintJobSavingURL));
         }
         let delegate = mac_print::Delegate::new(mtm);
+        // Retain before starting so a synchronous didRun callback finds and releases the delegate.
+        mac_print::keep(delegate.clone());
         // SAFETY: WebKit pages the document in another process, so the operation must run
         // asynchronously (the blocking `runOperation` never learns the page count).
         unsafe {
@@ -249,7 +257,6 @@ fn print_to_pdf(win: &tauri::WebviewWindow, out: &Path) -> Result<(), String> {
                 id as *mut std::ffi::c_void,
             );
         }
-        mac_print::keep(delegate);
     })
     .map_err(|e| {
         mac_print::finish(id);
@@ -289,13 +296,13 @@ mod mac_print {
 
     pub fn start(tx: Answer) -> usize {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        *DONE.lock().unwrap() = Some((id, tx));
+        *DONE.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, tx));
         id
     }
 
     /// The sender of render `id`, unless another render has taken its place.
     pub fn finish(id: usize) -> Option<Answer> {
-        let mut done = DONE.lock().unwrap();
+        let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
         if done.as_ref().is_some_and(|d| d.0 == id) { done.take().map(|d| d.1) } else { None }
     }
 
@@ -428,6 +435,16 @@ mod tests {
         assert_eq!(p.parent(), Some(dir.as_path()));
         assert_ne!(p, out);
         assert_eq!(p.extension().unwrap(), "pdf");
+    }
+
+    #[test]
+    fn forget_clears_last_week_saved_without_touching_other_settings() {
+        let store = tracker_core::store::Store::open_in_memory().unwrap();
+        store.set_setting(LAST_WEEK_SAVED, "2026-09-21").unwrap();
+        store.set_setting("other.key", "keep").unwrap();
+        store.wipe_data_and(forget).unwrap();
+        assert_eq!(store.setting(LAST_WEEK_SAVED).unwrap(), None);
+        assert_eq!(store.setting("other.key").unwrap().as_deref(), Some("keep"));
     }
 }
 

@@ -34,6 +34,8 @@ enum Anchor {
 }
 
 static ANCHOR: Mutex<Option<Anchor>> = Mutex::new(None);
+/// Two clicks at once would both find no panel and build one each.
+static BUILDING_PANEL: Mutex<()> = Mutex::new(());
 static HIDDEN_MS: AtomicI64 = AtomicI64::new(0);
 /// When the panel was asked for while its window was still being made; 0 when it was not.
 static SHOW_ON_LOAD_MS: AtomicI64 = AtomicI64::new(0);
@@ -49,15 +51,16 @@ pub fn toggle(app: &AppHandle, rect: Option<Rect>) {
         hide(&w);
         return;
     }
+    let now = now_ms();
     // the click on the icon took focus away and so already closed the panel
-    if now_ms() - HIDDEN_MS.load(Ordering::SeqCst) < 300 {
+    if now - HIDDEN_MS.load(Ordering::SeqCst) < 300 {
         return;
     }
     #[cfg(target_os = "macos")]
     let points = icon_points(app);
     #[cfg(not(target_os = "macos"))]
     let points = None;
-    *ANCHOR.lock().unwrap() = points.or_else(|| {
+    *ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = points.or_else(|| {
         rect.map(|r| {
             let p = r.position.to_physical::<f64>(1.0);
             let s = r.size.to_physical::<f64>(1.0);
@@ -66,17 +69,35 @@ pub fn toggle(app: &AppHandle, rect: Option<Rect>) {
     });
     // a panel just made shows once its page has loaded (see `build`), unless the page never does
     let asked = SHOW_ON_LOAD_MS.load(Ordering::SeqCst);
-    if asked != 0 && now_ms() - asked < 10_000 {
+    if asked != 0 && now - asked < 10_000 {
         return;
     }
     match app.get_webview_window(PANEL) {
-        Some(w) => show(&w),
+        Some(w) => {
+            SHOW_ON_LOAD_MS.store(0, Ordering::SeqCst);
+            show(&w);
+        }
         None => {
-            SHOW_ON_LOAD_MS.store(now_ms(), Ordering::SeqCst);
-            if !build(app) {
-                SHOW_ON_LOAD_MS.store(0, Ordering::SeqCst);
+            let ts = now.max(1);
+            if SHOW_ON_LOAD_MS.compare_exchange(asked, ts, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                return;
+            }
+            let app = app.clone();
+            if !crate::windows::off_main(move || build_panel(&app, ts)) {
+                let _ = SHOW_ON_LOAD_MS.compare_exchange(ts, 0, Ordering::SeqCst, Ordering::SeqCst);
             }
         }
+    }
+}
+
+fn build_panel(app: &AppHandle, ts: i64) {
+    let _one_at_a_time = BUILDING_PANEL.lock().unwrap_or_else(|e| e.into_inner());
+    if app.get_webview_window(PANEL).is_some() {
+        return;
+    }
+    SHOW_ON_LOAD_MS.store(ts, Ordering::SeqCst);
+    if !build(app) {
+        let _ = SHOW_ON_LOAD_MS.compare_exchange(ts, 0, Ordering::SeqCst, Ordering::SeqCst);
     }
 }
 
@@ -160,7 +181,7 @@ fn build(app: &AppHandle) -> bool {
 
 fn place(w: &WebviewWindow) {
     let Ok(size) = w.outer_size() else { return };
-    let anchor = *ANCHOR.lock().unwrap();
+    let anchor = *ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(Anchor::Points { icon, screen, work }) = anchor {
         let scale = w.scale_factor().unwrap_or(1.0);
         let (x, y) = spot((size.width as f64 / scale, size.height as f64 / scale), Some(icon), screen, work, GAP);
@@ -292,7 +313,7 @@ pub async fn panel_data(app: AppHandle) -> Result<PanelData, String> {
             })
             .collect();
         let (last_scan_ms, scanning) = {
-            let st = state.status.lock().unwrap();
+            let st = state.status.lock().unwrap_or_else(|e| e.into_inner());
             (st.last_scan_ms, st.running)
         };
         let mut order: Vec<Provider> = providers.into_iter().collect();
@@ -305,7 +326,7 @@ pub async fn panel_data(app: AppHandle) -> Result<PanelData, String> {
             last_scan_ms,
             scanning,
             widget_visible: s.widget.visible,
-            update: state.updates.lock().unwrap().available.as_ref().map(|a| a.version.clone()),
+            update: state.updates.lock().unwrap_or_else(|e| e.into_inner()).available.as_ref().map(|a| a.version.clone()),
             providers: order,
             signed_out,
             accounts,

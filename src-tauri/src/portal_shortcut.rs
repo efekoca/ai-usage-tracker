@@ -57,14 +57,14 @@ pub fn available() -> bool {
 
 /// Whether the desktop holds the shortcut, so it is changed in the desktop's own settings.
 pub fn active() -> bool {
-    SESSION.lock().unwrap().is_some()
+    SESSION.lock().unwrap_or_else(|e| e.into_inner()).is_some()
 }
 
 /// Ends the session, and with it any registration still waiting for the desktop. Returns the
 /// number a registration started next passes to `bind`.
 pub fn clear() -> u64 {
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-    SESSION.lock().unwrap().take();
+    SESSION.lock().unwrap_or_else(|e| e.into_inner()).take();
     generation
 }
 
@@ -106,7 +106,7 @@ pub fn bind(generation: u64, hotkey: &str, description: &str, on_press: impl Fn(
 
     let activated = portal.receive_signal("Activated").map_err(err)?;
     let mine = handle.clone();
-    let mut held = SESSION.lock().unwrap();
+    let mut held = SESSION.lock().unwrap_or_else(|e| e.into_inner());
     if !current(generation) {
         drop(held);
         drop(Session { conn, handle });

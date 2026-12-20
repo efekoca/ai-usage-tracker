@@ -2,11 +2,37 @@ use crate::capture::CaptureRuntime;
 use crate::settings::Settings;
 use crate::worker::Worker;
 use serde::Serialize;
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Mutex, MutexGuard, RwLock};
+use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
 use tracker_core::pricing::PriceBook;
 use tracker_core::store::Store;
+
+thread_local! {
+    /// Tracks `AppState::writers` locks already read-locked by the current thread so nested
+    /// callers (e.g. `tray::update` -> `caches::title` / `refresh::annotate`) never self-deadlock
+    /// on a writer-preferring `RwLock` when `wipe_all` is waiting for the exclusive lock.
+    static HELD_WRITERS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+pub struct WriterReadGuard<'a> {
+    _guard: Option<RwLockReadGuard<'a, ()>>,
+    ptr: Option<usize>,
+}
+
+impl Drop for WriterReadGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(ptr) = self.ptr {
+            HELD_WRITERS.with(|held| {
+                let mut held = held.borrow_mut();
+                if let Some(pos) = held.iter().rposition(|&p| p == ptr) {
+                    held.swap_remove(pos);
+                }
+            });
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ScanStatus {
@@ -52,6 +78,12 @@ impl AppState {
     /// An open transaction rolls back on drop, so a poisoned lock still holds a consistent SQLite.
     pub fn db(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Acquires a shared writer guard for this thread, re-entering without re-locking
+    /// `self.writers` when the current thread already holds it.
+    pub fn writer_read(&self) -> WriterReadGuard<'_> {
+        read_writers(&self.writers)
     }
 
     /// Holds the store for the whole read-change-save, so concurrent updates cannot undo each other.
@@ -100,4 +132,48 @@ pub fn opencode_catalog() -> std::collections::HashMap<String, tracker_core::pri
         .find_map(|d| std::fs::read_to_string(d.join("opencode").join("models.json")).ok())
         .map(|s| tracker_core::pricing::catalog_prices(&s))
         .unwrap_or_default()
+}
+
+pub(crate) fn read_writers(lock: &RwLock<()>) -> WriterReadGuard<'_> {
+    let ptr = std::ptr::from_ref(lock) as usize;
+    if HELD_WRITERS.with(|held| held.borrow().contains(&ptr)) {
+        return WriterReadGuard { _guard: None, ptr: None };
+    }
+    let guard = lock.read().unwrap_or_else(|e| e.into_inner());
+    HELD_WRITERS.with(|held| held.borrow_mut().push(ptr));
+    WriterReadGuard { _guard: Some(guard), ptr: Some(ptr) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    #[test]
+    fn nested_writer_read_does_not_deadlock_while_a_writer_waits() {
+        let lock = Arc::new(RwLock::new(()));
+        let outer = read_writers(&lock);
+        let writer_started = Arc::new(AtomicBool::new(false));
+        let writer_acquired = Arc::new(AtomicBool::new(false));
+        let (l, s, a) = (lock.clone(), writer_started.clone(), writer_acquired.clone());
+        let handle = std::thread::spawn(move || {
+            s.store(true, Ordering::SeqCst);
+            let _w = l.write().unwrap_or_else(|e| e.into_inner());
+            a.store(true, Ordering::SeqCst);
+        });
+        while !writer_started.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!writer_acquired.load(Ordering::SeqCst), "writer waits for outer reader");
+        // nested read on the same thread must not block behind the waiting writer
+        let inner = read_writers(&lock);
+        drop(inner);
+        assert!(!writer_acquired.load(Ordering::SeqCst), "dropping inner keeps outer held");
+        drop(outer);
+        handle.join().unwrap();
+        assert!(writer_acquired.load(Ordering::SeqCst));
+    }
 }

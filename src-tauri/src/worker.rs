@@ -70,7 +70,7 @@ fn run(app: AppHandle, db_path: PathBuf, rx: std::sync::mpsc::Receiver<Msg>, tx:
     // as a writer, so a "Delete all data" waits for it instead of finding the archive locked
     {
         let state = app.state::<AppState>();
-        let _writing = state.writers.read().unwrap_or_else(|e| e.into_inner());
+        let _writing = state.writer_read();
         if let Err(e) = tracker_core::accounts::resolve(&mut store) {
             log::warn!("accounts not resolved at start: {e}");
         }
@@ -153,7 +153,7 @@ fn scan(app: &AppHandle, store: &mut Store) {
     tracker_core::sources::antigravity::remove_stale_snapshots();
     let state = app.state::<AppState>();
     // "delete all data" waits for a running scan; one that waited for it sees onboarding undone
-    let _writing = state.writers.read().unwrap_or_else(|e| e.into_inner());
+    let _writing = state.writer_read();
     let settings = state.settings.read().unwrap().clone();
     if !settings.onboarded {
         return; // nothing is read until the user confirms sources in onboarding
@@ -171,7 +171,7 @@ fn scan(app: &AppHandle, store: &mut Store) {
         }
     }
     {
-        let mut st = state.status.lock().unwrap();
+        let mut st = state.status.lock().unwrap_or_else(|e| e.into_inner());
         st.running = true;
         st.done = 0;
         st.total = files.len();
@@ -182,7 +182,7 @@ fn scan(app: &AppHandle, store: &mut Store) {
         if big && (last_emit.elapsed() > Duration::from_millis(150) || p.done == p.total) {
             last_emit = Instant::now();
             {
-                let mut st = state.status.lock().unwrap();
+                let mut st = state.status.lock().unwrap_or_else(|e| e.into_inner());
                 st.done = p.done;
                 st.total = p.total;
             }
@@ -197,7 +197,7 @@ fn scan(app: &AppHandle, store: &mut Store) {
     }
     let changed = report.new_events() > 0 || report.limits_after != report.limits_before || report.records_written > 0;
     {
-        let mut st = state.status.lock().unwrap();
+        let mut st = state.status.lock().unwrap_or_else(|e| e.into_inner());
         st.running = false;
         st.done = files.len();
         st.last_scan_ms = Some(chrono::Utc::now().timestamp_millis());
@@ -206,7 +206,7 @@ fn scan(app: &AppHandle, store: &mut Store) {
         st.warnings = report.warning_count;
         st.errors = report.errors.len();
     }
-    let _ = app.emit("scan-finished", state.status.lock().unwrap().clone());
+    let _ = app.emit("scan-finished", state.status.lock().unwrap_or_else(|e| e.into_inner()).clone());
     if changed {
         let _ = app.emit("data-changed", ());
     }

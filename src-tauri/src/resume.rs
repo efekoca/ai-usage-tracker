@@ -180,7 +180,7 @@ pub fn tick(app: &AppHandle, s: &Settings, now: i64) {
     }
     let state = app.state::<AppState>();
     let dirs = crate::refresh::hook_dirs(&state);
-    let mut b = BOOK.lock().unwrap();
+    let mut b = BOOK.lock().unwrap_or_else(|e| e.into_inner());
     load(&state, &mut b);
     let went = taken(&mut b, &dirs, now);
     if !went.is_empty() {
@@ -240,7 +240,7 @@ fn info(state: &AppState) -> ResumeInfo {
     let now = now_ms();
     let dirs = crate::refresh::hook_dirs(state);
     let clock = SystemTime::now();
-    let mut b = BOOK.lock().unwrap();
+    let mut b = BOOK.lock().unwrap_or_else(|e| e.into_inner());
     load(state, &mut b);
     let mut waiting = Vec::new();
     for dir in &dirs {
@@ -328,7 +328,7 @@ pub async fn set_limit_resume(window: WebviewWindow, app: AppHandle, on: bool) -
                     rh::retire_limit(&dir, &session);
                 }
             }
-            BOOK.lock().unwrap().signaled.clear();
+            BOOK.lock().unwrap_or_else(|e| e.into_inner()).signaled.clear();
         }
         let s = state.update_settings(|s| s.limit_resume = on)?;
         let _ = app.emit("settings-changed", &s);
@@ -361,7 +361,7 @@ pub fn call_off(state: &AppState, session_id: &str) {
     for dir in crate::refresh::hook_dirs(state) {
         rh::retire_limit(&dir, session_id);
     }
-    BOOK.lock().unwrap().signaled.remove(session_id);
+    BOOK.lock().unwrap_or_else(|e| e.into_inner()).signaled.remove(session_id);
 }
 
 /// "Delete all data" takes the record of continued conversations too, and sends away the hooks
@@ -372,7 +372,7 @@ pub fn forget(state: &AppState) {
             rh::retire_limit(&dir, &session);
         }
     }
-    let mut b = BOOK.lock().unwrap();
+    let mut b = BOOK.lock().unwrap_or_else(|e| e.into_inner());
     *b = Book { loaded: true, ..Default::default() };
     save(state, &mut b);
 }

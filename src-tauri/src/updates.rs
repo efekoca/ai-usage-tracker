@@ -74,7 +74,7 @@ pub struct UpdateStatus {
 }
 
 pub fn status(app: &AppHandle) -> UpdateStatus {
-    let mut s = app.state::<AppState>().updates.lock().unwrap().clone();
+    let mut s = app.state::<AppState>().updates.lock().unwrap_or_else(|e| e.into_inner()).clone();
     s.current = app.package_info().version.to_string();
     s.configured = endpoint().is_some();
     s
@@ -83,7 +83,7 @@ pub fn status(app: &AppHandle) -> UpdateStatus {
 fn set(app: &AppHandle, f: impl FnOnce(&mut UpdateStatus)) {
     {
         let state = app.state::<AppState>();
-        let mut s = state.updates.lock().unwrap();
+        let mut s = state.updates.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut s);
     }
     let _ = app.emit("update-status", status(app));
@@ -176,7 +176,7 @@ async fn install_claimed(app: &AppHandle) -> Result<(), String> {
         .download(
             move |chunk, total| {
                 let state = handle.state::<AppState>();
-                let mut s = state.updates.lock().unwrap();
+                let mut s = state.updates.lock().unwrap_or_else(|e| e.into_inner());
                 s.downloaded += chunk as u64;
                 s.total = total;
                 drop(s);
@@ -320,7 +320,7 @@ pub fn start(app: AppHandle) {
                 tokio::time::sleep(UNTIL_ONBOARDED).await;
                 continue;
             }
-            let busy = state.updates.lock().unwrap().installing;
+            let busy = state.updates.lock().unwrap_or_else(|e| e.into_inner()).installing;
             if on && !busy {
                 let _ = check(&app).await;
             }
