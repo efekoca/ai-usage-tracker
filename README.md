@@ -255,7 +255,7 @@ The app changes the Claude Code and Codex files only after you turn a feature on
 | **Cache refresh** | A hook in `~/.claude/settings.json` | Turn the switch off on the **Automations** page |
 | **Continue after a limit resets** | A hook in `~/.claude/settings.json` | Turn the switch off on the **Automations** page |
 | **Handoff note before the limit** (Claude Code) | A hook and a write permission for the app's notes folder in `~/.claude/settings.json`. The hook adds a short sentence to the start of each conversation | Turn the switch off on the **Automations** page |
-| **Handoff note before the limit** (Codex) | A hook in `~/.codex/hooks.json`. Codex asks you once to trust it, and Codex's `config.toml` is never touched | Turn Codex off on the card, or turn the switch off on **Automations** |
+| **Handoff note before the limit** (Codex) | A hook in `~/.codex/hooks.json` (and in any extra or K2/T3 Code Codex home with its own `hooks.json`). Codex asks you once to trust it, and Codex's `config.toml` is never touched | Turn Codex off on the card, or turn the switch off on **Automations** |
 | **Claude Code status-line bridge** | `statusLine` in `~/.claude/settings.json`. An existing status line keeps running | Turn it off under **Sources → Live capture** |
 | **Local telemetry receiver** | Log-export variables in the `env` block of `~/.claude/settings.json` | Turn it off under **Sources → Live capture** |
 | **Start at login** | A start-at-login entry for the app | Turn off **Settings → General → Start at login** |
@@ -273,9 +273,9 @@ The Windows uninstaller and removing the Linux package undo these changes, excep
 
 | Method | What it does | What it needs |
 |---|---|---|
-| **Claude limit reads** | Reads your limits through Claude Code's own usage query, every 5 minutes while you use Claude. Use in Claude desktop, Cowork and on the web shows up too | Claude Code signed in with Pro, Max or Ultra (`claude` → `/login`) |
-| **Codex limit reads** | Reads your limits through Codex's official interface, every 5 minutes or as often as you set under **How often** | Codex, signed in |
-| **Antigravity limit reads** | Reads the Gemini and Claude/GPT limits through the `/usage` command of `agy`, every 5 minutes or as often as you set | The Antigravity CLI (`agy`). The app and IDE cannot do this read |
+| **Claude limit reads** | Reads your limits through Claude Code's own usage query, every 5 minutes while you use Claude, across your default, extra and K2/T3 Code Claude homes. Use in Claude desktop, Cowork and on the web shows up too | Claude Code signed in with Pro, Max or Ultra (`claude` → `/login`) |
+| **Codex limit reads** | Reads your limits through Codex's official interface, every 5 minutes or as often as you set under **How often**, across your default, extra and separate K2/T3 Code Codex homes | Codex, signed in |
+| **Antigravity limit reads** | Reads the Gemini and Claude/GPT limits through the `/usage` command of `agy`, every 5 minutes or as often as you set, across your default and K2/T3 Code Antigravity profiles | The Antigravity CLI (`agy`). The app and IDE cannot do this read |
 | **Claude Code status-line bridge** | Records limits and cache misses from Claude Code's official `statusLine` data, and can add the cache time and the conversation's cost to your status line | Claude Code with Pro, Max or Ultra, in the terminal. The Claude desktop Code tab runs no status lines |
 | **Local telemetry receiver** | Takes per-request token counts and the Claude account from Claude Code's official telemetry, including helper calls the logs lack. It listens on `127.0.0.1` only, with a key made for this install, and never turns prompt logging on | Claude Code |
 
