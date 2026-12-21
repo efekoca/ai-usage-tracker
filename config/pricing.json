@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-20",
+  "updated_at": "2026-12-21",
   "currency": "USD",
   "unit": "per_million_tokens",
   "sources": {
@@ -28,6 +28,8 @@
     "Models OpenCode can use from DeepSeek, Moonshot AI, Z.ai, Alibaba Cloud (international list), xAI, Mistral and MiniMax are priced from each vendor's own page; DeepSeek at half price outside its busy hours. A model missing here may be priced from OpenCode's own model catalog on this computer, which the app marks as unverified."
   ],
   "models": [
+    { "id": "claude-opus-5-6", "provider": "anthropic", "aliases": ["claude-opus-5-6-thinking", "claude-opus-5-6-low", "claude-opus-5-6-medium", "claude-opus-5-6-high", "claude-opus-5-6-xhigh"], "input": 4, "output": 20, "cache_read": 0.2, "cache_write_5m": 5, "cache_write_1h": 8,
+      "speed_multipliers": { "fast": 2 }, "geo_multipliers": { "us": 1.1 }, "web_search_per_1k": 10, "verified_at": "2026-12-21", "notes": "Cache hits are 0.05x the input price." },
     { "id": "claude-opus-5-5", "provider": "anthropic", "aliases": ["claude-opus-5-5-thinking", "claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high", "claude-opus-5-5-xhigh"], "input": 4, "output": 20, "cache_read": 0.2, "cache_write_5m": 5, "cache_write_1h": 8,
       "speed_multipliers": { "fast": 2 }, "geo_multipliers": { "us": 1.1 }, "web_search_per_1k": 10, "verified_at": "2026-10-02" },
     { "id": "claude-fable-5-2", "provider": "anthropic", "input": 8, "output": 40, "cache_read": 0.2, "cache_write_5m": 10, "cache_write_1h": 16,
@@ -38,6 +40,8 @@
       "geo_multipliers": { "us": 1.1 }, "web_search_per_1k": 10, "verified_at": "2026-11-10", "notes": "Legacy (still available)." },
     { "id": "claude-mythos-5-1", "provider": "anthropic", "input": 10, "output": 50, "cache_read": 0.25, "cache_write_5m": 12.5, "cache_write_1h": 20,
       "geo_multipliers": { "us": 1.1 }, "web_search_per_1k": 10, "verified_at": "2026-10-02", "notes": "Limited availability (Project Glasswing)." },
+    { "id": "claude-sonnet-5-6", "provider": "anthropic", "aliases": ["claude-sonnet-5-6-thinking", "claude-sonnet-5-6-low", "claude-sonnet-5-6-medium", "claude-sonnet-5-6-high", "claude-sonnet-5-6-xhigh"], "input": 2, "output": 10, "cache_read": 0.1, "cache_write_5m": 2.5, "cache_write_1h": 4,
+      "geo_multipliers": { "us": 1.1 }, "web_search_per_1k": 10, "verified_at": "2026-12-21", "notes": "Cache hits are 0.05x the input price." },
     { "id": "claude-sonnet-5-5", "provider": "anthropic", "aliases": ["claude-sonnet-5-5-thinking", "claude-sonnet-5-5-low", "claude-sonnet-5-5-medium", "claude-sonnet-5-5-high", "claude-sonnet-5-5-xhigh"], "input": 2, "output": 10, "cache_read": 0.1, "cache_write_5m": 2.5, "cache_write_1h": 4,
       "geo_multipliers": { "us": 1.1 }, "web_search_per_1k": 10, "verified_at": "2026-10-10", "notes": "Cache hits are 0.05x the input price." },
     { "id": "claude-haiku-5-5", "provider": "anthropic", "input": 0.1, "output": 0.5, "cache_read": 0.01, "cache_write_5m": 0.125, "cache_write_1h": 0.2,

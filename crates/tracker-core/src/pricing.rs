@@ -709,9 +709,12 @@ mod tests {
     #[test]
     fn anthropic_cache_ttl_tiers_are_priced_separately() {
         let b = PriceBook::default_book();
-        // opus 5.5: 1M input $4, 1M 5m-write $5, 1M 1h-write $8, 1M read $0.20, 1M output $20
+        // opus 5.5 & 5.6: 1M input $4, 1M 5m-write $5, 1M 1h-write $8, 1M read $0.20, 1M output $20
         let t = tokens(1_000_000, 1_000_000, 2_000_000, 1_000_000, 1_000_000);
         assert_eq!(cost(&b, "claude-opus-5-5", &t, 0, None, None), Some(4.0 + 0.2 + 5.0 + 8.0 + 20.0));
+        assert_eq!(cost(&b, "claude-opus-5-6", &t, 0, None, None), Some(4.0 + 0.2 + 5.0 + 8.0 + 20.0));
+        // sonnet 5.6: 1M input $2, 1M 5m-write $2.5, 1M 1h-write $4, 1M read $0.10, 1M output $10
+        assert_eq!(cost(&b, "claude-sonnet-5-6", &t, 0, None, None), Some(2.0 + 0.1 + 2.5 + 4.0 + 10.0));
     }
 
     #[test]
@@ -721,6 +724,9 @@ mod tests {
         assert_eq!(cost(&b, "claude-opus-5-5", &t, 0, Some("fast"), None), Some(8.0));
         assert_eq!(cost(&b, "claude-opus-5-5", &t, 0, Some("standard"), Some("us")), Some(4.4));
         assert_eq!(cost(&b, "claude-opus-5-5", &t, 0, None, Some("not_available")), Some(4.0));
+        assert_eq!(cost(&b, "claude-opus-5-6", &t, 0, Some("fast"), None), Some(8.0));
+        assert_eq!(cost(&b, "claude-opus-5-6", &t, 0, Some("standard"), Some("us")), Some(4.4));
+        assert_eq!(cost(&b, "claude-sonnet-5-6", &t, 0, Some("standard"), Some("us")), Some(2.2));
     }
 
     #[test]
@@ -790,6 +796,11 @@ mod tests {
             ("gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen"),
             ("gemini-4-hydrogen-tiered-xhigh", "gemini-4-hydrogen"),
             ("claude-opus-4-6-thinking", "claude-opus-4-6"),
+            ("claude-sonnet-5-6-thinking", "claude-sonnet-5-6"),
+            ("claude-sonnet-5-6-high", "claude-sonnet-5-6"),
+            ("claude-sonnet-5-6-xhigh", "claude-sonnet-5-6"),
+            ("claude-opus-5-6-low", "claude-opus-5-6"),
+            ("claude-opus-5-6-xhigh", "claude-opus-5-6"),
             ("claude-sonnet-5-5-thinking", "claude-sonnet-5-5"),
             ("claude-sonnet-5-5-high", "claude-sonnet-5-5"),
             ("claude-sonnet-5-5-xhigh", "claude-sonnet-5-5"),
