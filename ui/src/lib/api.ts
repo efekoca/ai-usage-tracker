@@ -224,10 +224,40 @@ export interface DayPoint {
   cache_savings_usd: number
 }
 
+export interface PreviousPoint {
+  date: string
+  tokens: number
+  cost_usd: number
+  by_tool?: Record<string, number>
+  cost_by_tool?: Record<string, number>
+}
+
+export interface ProjectDetail {
+  key: string
+  project_id: number | null
+  totals: Totals
+  active_days: number
+  sessions: number
+  last_seen_ms: number | null
+  by_tool: Group[]
+  top_models: Group[]
+  month_spent_usd: number
+  month_projected_usd: number | null
+}
+
+export interface ProjectDetails {
+  month: string
+  month_starts_ms: number
+  month_ends_ms: number
+  rows: ProjectDetail[]
+}
+
 export interface Report {
   range: { from_ms: number; to_ms: number }
   totals: Totals
   previous: Totals
+  previous_from_ms: number
+  previous_series: PreviousPoint[]
   by_tool: Group[]
   by_client: Group[]
   by_model: Group[]
@@ -236,6 +266,8 @@ export interface Report {
   /** A range of one local day by the hour, up to the current hour while the day runs; empty for longer ranges. */
   hourly: HourPoint[]
   heatmap: number[][]
+  heatmap_cost?: number[][]
+  heatmap_events?: number[][]
   peak_day: DayPoint | null
   peak_hour: number | null
   peak_weekday: number | null
@@ -657,6 +689,8 @@ export interface Settings {
   fx_rate: number
   /** API-equivalent USD per calendar month for every tool; 0 is off. */
   monthly_budget_usd: number
+  /** Optional per-project monthly API-equivalent budgets in USD, keyed by project id string. */
+  project_budgets?: Record<string, number>
   widget: WidgetSettings
   capture: CaptureSettings
   autostart: boolean
@@ -1390,8 +1424,8 @@ export const api = {
     invoke<SessionTimeline>('get_session_timeline', { tool, sessionId, fromMs, toMs, filter }),
   compareModels: (period: Period, filter?: Filter) => invoke<ModelCompare>('compare_models', { period, filter }),
   contextStats: (period: Period, filter?: Filter) => invoke<ContextStats>('context_stats', { period, filter }),
-  timeSeries: (kind: TimeSeriesKind, fromMs: number, toMs: number, filter?: Filter) =>
-    invoke<TimeSeries>('get_time_series', { kind, fromMs, toMs, filter }),
+  timeSeries: (kind: TimeSeriesKind, fromMs: number, toMs: number, filter?: Filter, shiftDays?: number) =>
+    invoke<TimeSeries>('get_time_series', { kind, fromMs, toMs, filter, shiftDays }),
   startingLoads: (period: Period, filter?: Filter) => invoke<StartingLoad[]>('starting_loads', { period, filter }),
   turnCosts: (period: Period, filter?: Filter) => invoke<Turns>('turn_costs', { period, filter }),
   experiments: () => invoke<MarkerView[]>('experiments'),
@@ -1403,6 +1437,7 @@ export const api = {
   copyImage: (bytes: Uint8Array) => invoke<void>('copy_image', { bytes: Array.from(bytes) }),
   earlierTotals: (current: Period, previous: Period) => invoke<Earlier>('earlier_totals', { current, previous }),
   monthSpend: () => invoke<MonthSpend>('get_month_spend'),
+  projectDetails: (period: Period, filter?: Filter) => invoke<ProjectDetails>('get_project_details', { period, filter }),
   exportReport: (from: string, to: string, path: string) => invoke<void>('export_report', { from, to, path }),
   openLastReport: () => invoke<void>('open_last_report'),
   widgetData: () => invoke<WidgetData>('get_widget_data'),

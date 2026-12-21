@@ -1,3 +1,13 @@
+<script lang="ts" module>
+  export type CompareSeries = {
+    label: string
+    values: (number | null)[]
+    /** Optional per-bucket values keyed by series key so hiding legend series filters the comparison curve too. */
+    byKey?: Record<string, number>[]
+    dates?: string[]
+  }
+</script>
+
 <script lang="ts">
   import { area, line, curveMonotoneX } from 'd3-shape'
   import { scaleLinear, scaleTime } from 'd3-scale'
@@ -5,6 +15,7 @@
   import { axisPicks, labelWidth, stepIndex } from '../../lib/axis'
   import { brushDiscrete, clampDiscrete, clampRange, computeYDomain, computeYTicks, dataMidpointRatio, isZoomed, panDiscrete, panRange, wheelZoomFactor, zoomDiscrete, zoomRange, type Range, type ScaleMode } from '../../lib/chartZoom'
   import { formatBucketTip, formatTimeRange, formatTimeTick, MIN_TIME_SPAN_MS, sameLocalDay, type TimeAxisProps } from '../../lib/timeZoom.svelte'
+  import { copyChartPng, saveChartPng, svgToPngBytes } from '../../lib/chartExport'
   import ChartControls from './ChartControls.svelte'
   import ChartNavigator from './ChartNavigator.svelte'
 
@@ -16,6 +27,7 @@
     format,
     height = 220,
     ariaLabel,
+    exportTitle = '',
     sum = true,
     xLabel = (d: string) => fmtDate(d, 'short'),
     tipLabel = (d: string) => fmtDate(d, 'long'),
@@ -27,6 +39,7 @@
     pct = false,
     interactive = true,
     timeAxis = null,
+    compare = null,
   }: {
     dates: string[]
     values: Record<string, number>[]
@@ -34,6 +47,8 @@
     format: (v: number) => string
     height?: number
     ariaLabel: string
+    /** Title drawn at the top of exported PNGs; falls back to `ariaLabel`. */
+    exportTitle?: string
     /** false when the series are statistics of one quantity (avg, p90), which do not add up */
     sum?: boolean
     xLabel?: (d: string) => string
@@ -50,14 +65,18 @@
     interactive?: boolean
     /** Continuous epoch-ms axis with backend multi-resolution drill-down. */
     timeAxis?: TimeAxisProps | null
+    /** Optional dashed comparison curve (e.g. previous period totals). */
+    compare?: CompareSeries | null
   } = $props()
 
   const uid = `ac-${Math.random().toString(36).slice(2, 9)}`
   let width = $state(600)
+  let svgEl: SVGSVGElement | undefined = $state()
   let hover: number | null = $state(null)
   let pinned: number | null = $state(null)
   let scaleOverride = $state<ScaleMode | null>(null)
   let zoomView = $state<Range | null>(null)
+  let hiddenKeys = $state<string[]>([])
   let drag = $state<
     | { kind: 'brush'; x0: number; x1: number; clientX0: number; moved: boolean }
     | { kind: 'pan'; startX: number; clientX0: number; range: Range; moved: boolean }
@@ -105,12 +124,69 @@
   const zoomed = $derived(isZoomed(vx, fullX))
   const canZoomIn = $derived(canZoom && (tm ? vx[1] - vx[0] > minSpan * 1.02 : vx[1] - vx[0] > minSpan))
 
+  // prune hidden series when the chart's available series change; never leave zero series visible
+  $effect(() => {
+    const valid = new Set(series.map((s) => s.key))
+    const next = hiddenKeys.filter((k) => valid.has(k))
+    const normalized = next.length >= series.length ? [] : next
+    if (normalized.length !== hiddenKeys.length) hiddenKeys = normalized
+  })
+  const activeSeries = $derived(series.filter((s) => !hiddenKeys.includes(s.key)))
+  let preLegClick: { key: string; hidden: string[]; at: number } | null = null
+  function toggleSeries(key: string) {
+    if (hiddenKeys.includes(key)) {
+      hiddenKeys = hiddenKeys.filter((k) => k !== key)
+    } else if (activeSeries.length <= 1) {
+      // clicking the last visible series restores every series instead of leaving an empty chart
+      hiddenKeys = []
+    } else {
+      hiddenKeys = [...hiddenKeys, key]
+    }
+  }
+  function onLegendClick(e: MouseEvent, key: string) {
+    // Ignore the second click of a double-click so `ondblclick` handles isolation cleanly
+    if (e.detail >= 2) return
+    preLegClick = { key, hidden: [...hiddenKeys], at: Date.now() }
+    toggleSeries(key)
+  }
+  function isolateSeries(key: string) {
+    if (series.length <= 1) return
+    // Evaluate against the state before click 1 of a real browser `click(1) -> click(2) -> dblclick`
+    const base = preLegClick && preLegClick.key === key && Date.now() - preLegClick.at < 600 ? preLegClick.hidden : hiddenKeys
+    preLegClick = null
+    const baseVisible = series.filter((s) => !base.includes(s.key))
+    if (baseVisible.length === 1 && baseVisible[0].key === key) {
+      hiddenKeys = []
+    } else {
+      hiddenKeys = series.filter((s) => s.key !== key).map((s) => s.key)
+    }
+  }
+
+  const compareValueAt = (i: number): number | null => {
+    if (!compare) return null
+    if (hiddenKeys.length > 0 && compare.byKey?.[i]) {
+      const row = compare.byKey[i]
+      return activeSeries.reduce((acc, s) => acc + (row[s.key] ?? 0), 0)
+    }
+    const v = compare.values[i]
+    return v != null && Number.isFinite(v) ? v : null
+  }
+
   // series are overlaid, not stacked, so every line reads as its own value
-  const layers = $derived(series.map((s) => values.slice(0, n).map((v) => [0, v[s.key] ?? 0] as [number, number])))
-  const pointPos = (i: number) => (tm ? (tm.starts[i] + tm.ends[i]) / 2 : i)
+  const layers = $derived(activeSeries.map((s) => values.slice(0, n).map((v) => [0, v[s.key] ?? 0] as [number, number])))
+  const compareLayer = $derived(
+    compare ? Array.from({ length: n }, (_, i) => [0, compareValueAt(i) ?? NaN] as [number, number]) : null,
+  )
+  // plot each bucket at its start timestamp so points sit directly above their date/clock ticks
+  const pointPos = (i: number) => (tm ? tm.starts[i] : i)
+  // unzoomed line charts span cleanly from first point to last point with zero half-bucket edge gap
+  const plotDomain = $derived<Range>(
+    tm && !zoomed && n > 1 && tm.starts[n - 1] > tm.starts[0] ? [tm.starts[0], tm.starts[n - 1]] : vx,
+  )
   const visBounds = $derived.by((): [number, number] => {
     if (!n) return [0, -1]
     if (!tm) return [Math.max(0, Math.round(vx[0])), Math.min(n - 1, Math.round(vx[1]))]
+    if (!zoomed) return [0, n - 1]
     let lo = n
     let hiIdx = -1
     for (let i = 0; i < n; i++) {
@@ -130,8 +206,11 @@
     const out: number[] = []
     for (let i = visStart; i <= visEnd; i++) {
       const row = values[i]
-      if (!row) continue
-      for (const s of series) out.push(row[s.key] ?? 0)
+      if (row) {
+        for (const s of activeSeries) out.push(row[s.key] ?? 0)
+      }
+      const cv = compareValueAt(i)
+      if (cv !== null) out.push(cv)
     }
     return out
   })
@@ -139,7 +218,7 @@
     const out: number[] = []
     for (let i = 0; i < n; i++) {
       const row = values[i]
-      if (row && series.some((s) => Number.isFinite(row[s.key] ?? NaN))) out.push(pointPos(i))
+      if (row && activeSeries.some((s) => Number.isFinite(row[s.key] ?? NaN))) out.push(pointPos(i))
     }
     return out
   })
@@ -147,18 +226,19 @@
     let count = 0
     for (let i = visStart; i <= visEnd; i++) {
       const row = values[i]
-      if (row && series.some((s) => Number.isFinite(row[s.key] ?? NaN))) count++
+      if (row && activeSeries.some((s) => Number.isFinite(row[s.key] ?? NaN))) count++
     }
     return count
   })
   const showPointDots = $derived((zoomed || (tm !== null && tm.resolution !== 'day')) && visFiniteCount > 0 && visFiniteCount <= 96)
-  const miniSeries = $derived.by(() =>
-    values.slice(0, n).map((row) => {
-      const vs = series.map((s) => row?.[s.key] ?? NaN).filter(Number.isFinite)
+  const miniSeries = $derived.by(() => {
+    const rows = tm?.overviewRows ?? values.slice(0, n)
+    return rows.map((row) => {
+      const vs = activeSeries.map((s) => row?.[s.key] ?? NaN).filter(Number.isFinite)
       if (!vs.length) return NaN
-      return sum && series.length > 1 ? vs.reduce((a, v) => a + v, 0) : vs[0]
-    }),
-  )
+      return sum && activeSeries.length > 1 ? vs.reduce((a, v) => a + v, 0) : vs[0]
+    })
+  })
   const rangeText = $derived.by(() => {
     if (!zoomed) return ''
     if (tm) return formatTimeRange(vx[0], vx[1], tm.resolution)
@@ -172,7 +252,7 @@
   const leftMargin = $derived(Math.max(52, Math.max(0, ...ticks.map((tk) => labelWidth(tk.label))) + 14))
   const m = $derived({ top: frame?.top ?? 12, right: 12, bottom: frame?.bottom ?? 26, left: leftMargin })
   const iw = $derived(Math.max(10, width - m.left - m.right))
-  const x = $derived(scaleLinear().domain(vx).range([0, iw]))
+  const x = $derived(scaleLinear().domain(plotDomain).range([0, iw]))
   const pxOf = (i: number) => x(pointPos(i))
 
   const areaGen = $derived(
@@ -194,14 +274,32 @@
   // spaced cleanly without overlapping labels
   const xTickMarks = $derived.by((): { key: string | number; px: number; label: string }[] => {
     if (tm) {
-      const span = Math.max(1, vx[1] - vx[0])
-      const multiDay = !sameLocalDay(vx[0], Math.max(vx[0], vx[1] - 1))
-      const raw = scaleTime().domain([new Date(vx[0]), new Date(vx[1])]).range([0, iw]).ticks(8)
+      const [d0, d1] = plotDomain
+      // Daily resolution always renders date-only ticks aligned to bucket starts (no noon/clock ticks on 2–5 day ranges)
+      if (tm.resolution === 'day' && visEnd >= visStart) {
+        const out: { key: number; px: number; label: string }[] = []
+        let lastRight = -Infinity
+        for (let i = visStart; i <= visEnd; i++) {
+          const ms = tm.starts[i]
+          if (ms < d0 - 1 || ms > d1 + 1) continue
+          const px = x(ms)
+          const label = fmtDate(ms, 'short')
+          const w = labelWidth(label)
+          const left = px < 24 ? px : px > iw - 24 ? px - w : px - w / 2
+          if (left < lastRight + 10) continue
+          lastRight = left + w
+          out.push({ key: ms, px, label })
+        }
+        return out
+      }
+      const span = Math.max(1, d1 - d0)
+      const multiDay = !sameLocalDay(d0, Math.max(d0, d1 - 1))
+      const raw = scaleTime().domain([new Date(d0), new Date(d1)]).range([0, iw]).ticks(8)
       const out: { key: number; px: number; label: string }[] = []
       let lastRight = -Infinity
       for (const dt of raw) {
         const ms = dt.getTime()
-        if (ms < vx[0] - 1 || ms > vx[1] + 1) continue
+        if (ms < d0 - 1 || ms > d1 + 1) continue
         const px = x(ms)
         const label = formatTimeTick(ms, span, multiDay)
         const w = labelWidth(label)
@@ -270,24 +368,39 @@
     if (!n || visEnd < visStart) return null
     if (tm) {
       const target = x.invert(px)
-      let best = visStart
+      const [d0, d1] = plotDomain
+      let best: number | null = null
       let bestDist = Infinity
+      // Prefer points strictly inside the visible plot domain so offscreen left-edge buckets never draw over Y-axis labels
       for (let i = visStart; i <= visEnd; i++) {
-        if (target >= tm.starts[i] && target < tm.ends[i]) return i
-        const d = Math.abs(pointPos(i) - target)
+        const pos = pointPos(i)
+        if (pos < d0 - 1 || pos > d1 + 1) continue
+        const d = Math.abs(pos - target)
         if (d < bestDist) {
           bestDist = d
           best = i
         }
       }
-      return best
+      if (best !== null) return best
+      let fallback = visStart
+      for (let i = visStart; i <= visEnd; i++) {
+        const d = Math.abs(pointPos(i) - target)
+        if (d < bestDist) {
+          bestDist = d
+          fallback = i
+        }
+      }
+      return fallback
     }
     const i = Math.round(x.invert(px))
     return Math.max(visStart, Math.min(visEnd, i))
   }
   const brushRange = (x0: number, x1: number) => {
-    const a = Math.max(vx[0], Math.min(vx[1], x.invert(Math.min(x0, x1))))
-    const b = Math.max(vx[0], Math.min(vx[1], x.invert(Math.max(x0, x1))))
+    const [d0, d1] = plotDomain
+    const a = Math.max(d0, Math.min(d1, x.invert(Math.min(x0, x1))))
+    let b = Math.max(d0, Math.min(d1, x.invert(Math.max(x0, x1))))
+    // dragging up to the last unzoomed point includes the rest of that final bucket up to fullX[1]
+    if (tm && !zoomed && n > 1 && b >= tm.starts[n - 1] - 1000) b = fullX[1]
     return tm ? clampRange([a, b], fullX, minSpan) : brushDiscrete(a, b, vx, minSpan, 'points')
   }
   const brushPreview = $derived.by(() => {
@@ -376,7 +489,8 @@
       e.preventDefault()
       const factor = wheelZoomFactor(e)
       if (tm) {
-        const next = zoomRange(vx, fullX, factor, plotX(e) / iw, minSpan)
+        const anchor = Math.max(0, Math.min(1, (x.invert(plotX(e)) - vx[0]) / Math.max(1e-9, vx[1] - vx[0])))
+        const next = zoomRange(vx, fullX, factor, anchor, minSpan)
         tm.onview(isZoomed(next, fullX) ? next : null, false)
       } else {
         doZoom(factor, plotX(e) / iw)
@@ -406,7 +520,7 @@
   const shown = (v: number) => (Number.isFinite(v) ? format(v) : '—')
   // highest finite value first so tooltip order matches visual line height top-to-bottom
   function sortedSeries(i: number): Series[] {
-    return series
+    return activeSeries
       .map((s, idx) => ({ s, idx, v: val(i, s.key) }))
       .sort((a, b) => {
         const af = Number.isFinite(a.v)
@@ -420,11 +534,17 @@
   const tipTitle = (i: number) => (tm ? formatBucketTip(tm.starts[i], tm.ends[i], tm.resolution) : tipLabel(dates[i]))
   // a series with no value at a point adds nothing to its sum
   const total = (i: number) => {
-    const vs = series.map((s) => val(i, s.key)).filter(Number.isFinite)
+    const vs = activeSeries.map((s) => val(i, s.key)).filter(Number.isFinite)
     return vs.length ? vs.reduce((a, v) => a + v, 0) : NaN
   }
+  const compareVal = (i: number) => compareValueAt(i)
   const spoken = (i: number) =>
-    [tipTitle(i), ...sortedSeries(i).map((s) => `${s.label} ${shown(val(i, s.key))}`), ...(sum && series.length > 1 ? [`${t('metric.total')} ${shown(total(i))}`] : [])].join(', ')
+    [
+      tipTitle(i),
+      ...sortedSeries(i).map((s) => `${s.label} ${shown(val(i, s.key))}`),
+      ...(sum && activeSeries.length > 1 ? [`${t('metric.total')} ${shown(total(i))}`] : []),
+      ...(compare && compareVal(i) !== null ? [`${compare.label} ${shown(compareVal(i)!)}`] : []),
+    ].join(', ')
   const zoomInFactor = $derived(tm ? 0.5 : 0.65)
   const zoomOutFactor = $derived(tm ? 2 : 1 / 0.65)
   // the arrow keys move along the points, and +/-/0 zoom when interactive
@@ -469,18 +589,50 @@
     tm ? formatTimeTick(Math.max(fullX[0], fullX[1] - 1), fullX[1] - fullX[0], !sameLocalDay(fullX[0], Math.max(fullX[0], fullX[1] - 1))) : n ? xLabel(dates[n - 1]) : '',
   )
 
-  const showLegend = $derived(legend && series.length > 1)
+  const showLegend = $derived(legend && (series.length > 1 || !!compare))
   const showBar = $derived(showLegend || interactive)
+
+  function exportOpts() {
+    const items = [
+      ...activeSeries.map((s) => ({ label: s.label, color: s.color })),
+      ...(compare ? [{ label: compare.label, color: 'var(--ink-3)', dashed: true }] : []),
+    ]
+    return { title: exportTitle || ariaLabel, subtitle: rangeText, legend: items }
+  }
+  async function copyPng() {
+    if (!svgEl) return
+    await copyChartPng(await svgToPngBytes(svgEl, exportOpts()))
+  }
+  async function savePng() {
+    if (!svgEl) return false
+    return saveChartPng(await svgToPngBytes(svgEl, exportOpts()), exportTitle || ariaLabel)
+  }
 </script>
 
 <div class="wrap" bind:clientWidth={width}>
   {#if showBar}
     <div class="bar">
       {#if showLegend}
-        <div class="legend" aria-hidden="true">
-          {#each series as s (s.key)}
-            <span><i style="background:{s.color}"></i>{s.label}</span>
-          {/each}
+        <div class="legend" role="group" aria-label={t('chart.legend.label')}>
+          {#if series.length > 1}
+            {#each series as s (s.key)}
+              {@const off = hiddenKeys.includes(s.key)}
+              <button
+                type="button"
+                class="leg-btn"
+                class:off
+                aria-pressed={!off}
+                title={t('chart.legend.hint')}
+                onclick={(e) => onLegendClick(e, s.key)}
+                ondblclick={() => isolateSeries(s.key)}
+              ><i style="background:{s.color}"></i><span>{s.label}</span></button>
+            {/each}
+          {:else if series.length === 1}
+            <span class="leg-static"><i style="background:{series[0].color}"></i>{series[0].label}</span>
+          {/if}
+          {#if compare}
+            <span class="leg-static cmp"><i class="dash"></i>{compare.label}</span>
+          {/if}
         </div>
       {/if}
       {#if interactive}
@@ -494,12 +646,15 @@
           onzoomin={() => doZoom(zoomInFactor)}
           onzoomout={() => doZoom(zoomOutFactor)}
           onreset={resetZoom}
+          oncopy={copyPng}
+          onsave={savePng}
         />
       {/if}
     </div>
   {/if}
   <div class="plot">
     <svg
+      bind:this={svgEl}
       {width}
       {height}
       role="slider"
@@ -532,25 +687,28 @@
           <text class="axis" x="-8" y={y(tk.value)} dy="0.32em" text-anchor="end">{tk.label}</text>
         {/each}
         <g clip-path="url(#{uid}-area-clip)">
-          {#each layers as layer, li (series[li].key)}
-            <path d={areaGen(layer) ?? ''} fill={series[li].color} fill-opacity="0.1" />
+          {#each layers as layer, li (activeSeries[li].key)}
+            <path d={areaGen(layer) ?? ''} fill={activeSeries[li].color} fill-opacity="0.1" />
           {/each}
         </g>
         <g clip-path="url(#{uid}-line-clip)">
-          {#each layers as layer, li (series[li].key)}
-            <path d={lineGen(layer) ?? ''} fill="none" stroke={series[li].color} stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
+          {#if compareLayer}
+            <path class="compare-line" d={lineGen(compareLayer) ?? ''} />
+          {/if}
+          {#each layers as layer, li (activeSeries[li].key)}
+            <path d={lineGen(layer) ?? ''} fill="none" stroke={activeSeries[li].color} stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
           {/each}
         </g>
         <g clip-path="url(#{uid}-dot-clip)">
-          {#each layers as layer, li (series[li].key)}
+          {#each layers as layer, li (activeSeries[li].key)}
             <!-- isolated points always show as dots; zoomed/sub-day views also mark every real bucket -->
             {#each layer as d, i (i)}
               {#if i >= visStart && i <= visEnd && Number.isFinite(d[1])}
                 {@const isolated = !Number.isFinite(layer[i - 1]?.[1] ?? NaN) && !Number.isFinite(layer[i + 1]?.[1] ?? NaN)}
                 {#if isolated}
-                  <circle cx={pxOf(i)} cy={y(d[1])} r="3.5" fill={series[li].color} />
+                  <circle cx={pxOf(i)} cy={y(d[1])} r="3.5" fill={activeSeries[li].color} />
                 {:else if showPointDots}
-                  <circle cx={pxOf(i)} cy={y(d[1])} r="2.4" fill={series[li].color} stroke="var(--surface)" stroke-width="1" />
+                  <circle cx={pxOf(i)} cy={y(d[1])} r="2.4" fill={activeSeries[li].color} stroke="var(--surface)" stroke-width="1" />
                 {/if}
               {/if}
             {/each}
@@ -561,20 +719,24 @@
           <text class="axis" x={tk.px} y={ih + 18} text-anchor={tk.px < 24 ? 'start' : tk.px > iw - 24 ? 'end' : 'middle'}>{tk.label}</text>
         {/each}
         {#if brushPreview}
-          <rect class="brush" x={brushPreview.left} y="0" width={brushPreview.width} height={ih} />
+          <rect data-export-ignore="true" class="brush" x={brushPreview.left} y="0" width={brushPreview.width} height={ih} />
         {/if}
-        {#if hi !== null && !brushPreview}
-          <line class="cross" class:pinned={activePin === hi} x1={pxOf(hi)} x2={pxOf(hi)} y1="0" y2={ih} />
-          {#each layers as layer, li (series[li].key)}
+        {#if hi !== null && !brushPreview && pxOf(hi) >= -1 && pxOf(hi) <= iw + 1}
+          <line data-export-ignore="true" class="cross" class:pinned={activePin === hi} x1={pxOf(hi)} x2={pxOf(hi)} y1="0" y2={ih} />
+          {#if compareVal(hi) !== null}
+            <circle data-export-ignore="true" cx={pxOf(hi)} cy={y(compareVal(hi)!)} r="3.5" fill="var(--surface)" stroke="var(--ink-3)" stroke-width="1.75" />
+          {/if}
+          {#each layers as layer, li (activeSeries[li].key)}
             {#if Number.isFinite(layer[hi]?.[1] ?? NaN)}
               {#if activePin === hi}
-                <circle class="pin-ring" cx={pxOf(hi)} cy={y(layer[hi][1])} r="7.5" stroke={series[li].color} />
+                <circle data-export-ignore="true" class="pin-ring" cx={pxOf(hi)} cy={y(layer[hi][1])} r="7.5" stroke={activeSeries[li].color} />
               {/if}
-              <circle cx={pxOf(hi)} cy={y(layer[hi][1])} r="4.5" fill={series[li].color} stroke="var(--surface)" stroke-width="2" />
+              <circle data-export-ignore="true" cx={pxOf(hi)} cy={y(layer[hi][1])} r="4.5" fill={activeSeries[li].color} stroke="var(--surface)" stroke-width="2" />
             {/if}
           {/each}
         {/if}
         <rect
+          data-export-ignore="true"
           class="hit"
           class:can-zoom={canZoomIn}
           class:can-pan={canZoom && zoomed && !canZoomIn}
@@ -609,8 +771,15 @@
         {#each sortedSeries(hi) as s (s.key)}
           <div class="tip-row"><i style="background:{s.color}"></i><span>{s.label}</span><b class="num">{shown(val(hi, s.key))}</b></div>
         {/each}
-        {#if sum && series.length > 1}
+        {#if sum && activeSeries.length > 1}
           <div class="tip-row total"><span>Σ</span><b class="num">{shown(total(hi))}</b></div>
+        {/if}
+        {#if compare && compareVal(hi) !== null}
+          <div class="tip-row cmp">
+            <i class="dash"></i>
+            <span>{compare.dates?.[hi] ? `${compare.label} (${compare.dates[hi]})` : compare.label}</span>
+            <b class="num">{shown(compareVal(hi)!)}</b>
+          </div>
         {/if}
       </div>
     {/if}
@@ -622,7 +791,7 @@
       {minSpan}
       discrete={!tm}
       kind="line"
-      series={tm?.overviewSeries ?? miniSeries}
+      series={tm?.overviewRows ? miniSeries : (tm?.overviewSeries ?? miniSeries)}
       leftInset={m.left}
       rightInset={m.right}
       startLabel={navStartLabel}
@@ -722,18 +891,56 @@
   .hit.panning {
     cursor: grabbing;
   }
+  .compare-line {
+    fill: none;
+    stroke: var(--ink-3);
+    stroke-width: 1.5;
+    stroke-dasharray: 4 4;
+    stroke-linecap: round;
+    opacity: 0.78;
+    pointer-events: none;
+  }
   .legend {
     display: flex;
     flex-wrap: wrap;
-    gap: 14px;
+    gap: 4px 10px;
     font-size: 12px;
     color: var(--ink-2);
   }
-  .legend span,
+  .leg-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    padding: 2px 5px;
+    margin: -2px -5px;
+    border-radius: 5px;
+    cursor: pointer;
+    transition:
+      opacity var(--dur) var(--ease),
+      background var(--dur) var(--ease);
+  }
+  .leg-btn:hover {
+    background: var(--surface-hover);
+    color: var(--ink);
+  }
+  .leg-btn.off {
+    opacity: 0.4;
+  }
+  .leg-btn.off span {
+    text-decoration: line-through;
+  }
+  .leg-static,
   .tip-row {
     display: inline-flex;
     align-items: center;
     gap: 6px;
+  }
+  .leg-static.cmp {
+    color: var(--ink-3);
   }
   .legend i,
   .tip-row i {
@@ -741,6 +948,23 @@
     height: 3px;
     border-radius: 2px;
     display: inline-block;
+    flex: none;
+  }
+  .legend i.dash,
+  .tip-row i.dash {
+    height: 0;
+    border-radius: 0;
+    border-top: 2px dashed var(--ink-3);
+    background: transparent;
+  }
+  .tip-row.cmp {
+    border-top: 0.5px solid var(--hairline);
+    margin-top: 4px;
+    padding-top: 4px;
+    color: var(--ink-3);
+  }
+  .tip-row.cmp b {
+    font-weight: 500;
   }
   .tip {
     position: absolute;

@@ -14,6 +14,8 @@
     onzoomin,
     onzoomout,
     onreset,
+    oncopy,
+    onsave,
   }: {
     scaleMode?: ScaleMode
     onscale?: (mode: ScaleMode) => void
@@ -26,10 +28,73 @@
     onzoomin?: () => void
     onzoomout?: () => void
     onreset?: () => void
+    oncopy?: () => Promise<void> | void
+    onsave?: () => Promise<boolean | void> | boolean | void
   } = $props()
+
+  let copyState = $state<'idle' | 'ok' | 'err'>('idle')
+  let saveState = $state<'idle' | 'ok' | 'err'>('idle')
+  let copyBusy = $state(false)
+  let saveBusy = $state(false)
+  let copyTimer: ReturnType<typeof setTimeout> | undefined
+  let saveTimer: ReturnType<typeof setTimeout> | undefined
+  let alive = true
+  $effect(() => () => {
+    alive = false
+    clearTimeout(copyTimer)
+    clearTimeout(saveTimer)
+  })
+
+  async function doCopy() {
+    if (!oncopy || copyBusy) return
+    copyBusy = true
+    try {
+      await oncopy()
+      if (!alive) return
+      copyState = 'ok'
+    } catch {
+      if (!alive) return
+      copyState = 'err'
+    } finally {
+      if (alive) copyBusy = false
+    }
+    if (!alive) return
+    clearTimeout(copyTimer)
+    copyTimer = setTimeout(() => {
+      if (alive) copyState = 'idle'
+    }, copyState === 'err' ? 2800 : 1600)
+  }
+
+  async function doSave() {
+    if (!onsave || saveBusy) return
+    saveBusy = true
+    let cancelled = false
+    try {
+      const saved = await onsave()
+      if (!alive) return
+      if (saved === false) {
+        cancelled = true
+        saveState = 'idle'
+      } else {
+        saveState = 'ok'
+      }
+    } catch {
+      if (!alive) return
+      saveState = 'err'
+    } finally {
+      if (alive) saveBusy = false
+    }
+    if (!alive) return
+    clearTimeout(saveTimer)
+    if (!cancelled) {
+      saveTimer = setTimeout(() => {
+        if (alive) saveState = 'idle'
+      }, saveState === 'err' ? 2800 : 1600)
+    }
+  }
 </script>
 
-{#if showScale || canZoom}
+{#if showScale || canZoom || oncopy || onsave}
   <div class="ctrls">
     {#if zoomed && rangeText}
       <span class="range" title={t('chart.zoom.nav')}>{rangeText}</span>
@@ -80,6 +145,32 @@
             title={t('chart.zoom.resetHelp')}
             onclick={() => onreset?.()}
           >{t('chart.zoom.reset')}</button>
+        {/if}
+      </div>
+    {/if}
+    {#if oncopy || onsave}
+      <div class="pill" role="group" aria-label={t('chart.export.group')}>
+        {#if oncopy}
+          <button
+            type="button"
+            class="zbtn"
+            class:ok={copyState === 'ok'}
+            class:err={copyState === 'err'}
+            aria-label={copyState === 'ok' ? t('chart.export.copied') : copyState === 'err' ? t('chart.export.failed') : t('chart.export.copy')}
+            title={copyState === 'ok' ? t('chart.export.copied') : copyState === 'err' ? t('chart.export.failed') : t('chart.export.copy')}
+            onclick={doCopy}
+          ><Icon name={copyState === 'ok' ? 'check' : copyState === 'err' ? 'warning' : 'copy'} size={12} /></button>
+        {/if}
+        {#if onsave}
+          <button
+            type="button"
+            class="zbtn"
+            class:ok={saveState === 'ok'}
+            class:err={saveState === 'err'}
+            aria-label={saveState === 'ok' ? t('chart.export.saved') : saveState === 'err' ? t('chart.export.failed') : t('chart.export.save')}
+            title={saveState === 'ok' ? t('chart.export.saved') : saveState === 'err' ? t('chart.export.failed') : t('chart.export.save')}
+            onclick={doSave}
+          ><Icon name={saveState === 'ok' ? 'check' : saveState === 'err' ? 'warning' : 'download'} size={12} /></button>
         {/if}
       </div>
     {/if}
@@ -160,5 +251,11 @@
     width: auto;
     padding: 0 7px;
     color: var(--accent-text);
+  }
+  .zbtn.ok {
+    color: var(--good-ink, var(--accent-text));
+  }
+  .zbtn.err {
+    color: var(--bad-ink);
   }
 </style>

@@ -249,12 +249,28 @@ pub(crate) fn day_hours() -> Vec<HourPoint> {
     (0..24).map(|hour| HourPoint { hour, ..HourPoint::default() }).collect()
 }
 
+/// One bucket of the period immediately before `Report::range`, aligned index-for-index with
+/// `Report::hourly` (single-day ranges) or `Report::daily` (multi-day ranges).
+#[derive(Debug, Clone, Serialize)]
+pub struct PreviousPoint {
+    /// Local calendar date of this comparison bucket, `YYYY-MM-DD`.
+    pub date: String,
+    pub tokens: u64,
+    pub cost_usd: f64,
+    pub by_tool: BTreeMap<String, u64>,
+    pub cost_by_tool: BTreeMap<String, f64>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Report {
     pub range: Range,
     pub totals: Totals,
     /// Same-length period immediately before `range`, for trend arrows.
     pub previous: Totals,
+    /// Local start timestamp of the full comparison period before `range` (for zoomed overlays).
+    pub previous_from_ms: i64,
+    /// Bucket-aligned totals of the comparison period before `range`; empty when that period has no use.
+    pub previous_series: Vec<PreviousPoint>,
     pub by_tool: Vec<Group>,
     pub by_client: Vec<Group>,
     pub by_model: Vec<Group>,
@@ -264,6 +280,10 @@ pub struct Report {
     pub hourly: Vec<HourPoint>,
     /// `[weekday Mon=0..Sun=6][hour 0..23]` total tokens, local time.
     pub heatmap: Vec<Vec<u64>>,
+    /// `[weekday Mon=0..Sun=6][hour 0..23]` API-equivalent cost in USD, local time.
+    pub heatmap_cost: Vec<Vec<f64>>,
+    /// `[weekday Mon=0..Sun=6][hour 0..23]` request count, local time.
+    pub heatmap_events: Vec<Vec<u64>>,
     pub peak_day: Option<DayPoint>,
     pub peak_hour: Option<u32>,
     pub peak_weekday: Option<u32>,
@@ -339,6 +359,8 @@ pub fn report<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Range, filte
     let last = local_date(tz, range.to_ms - 1);
     let mut hours = if first == last { day_hours() } else { Vec::new() };
     let mut heat = vec![vec![0u64; 24]; 7];
+    let mut heat_cost = vec![vec![0.0f64; 24]; 7];
+    let mut heat_events = vec![vec![0u64; 24]; 7];
     let mut unpriced = BTreeMap::new();
     let mut catalog = std::collections::BTreeSet::new();
     let mut by_accuracy = BTreeMap::new();
@@ -369,22 +391,71 @@ pub fn report<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Range, filte
 
         if let Some(local) = tz.timestamp_millis_opt(e.ts_ms).single() {
             let d = days.entry(local.date_naive()).or_default();
+            let usd = c.as_ref().map(Cost::total).unwrap_or(0.0);
             d.0.add_counted(e, c.as_ref(), sv, reuse);
             *d.1.entry(e.tool.as_str().to_owned()).or_insert(0) += e.tokens.total();
-            *d.2.entry(e.tool.as_str().to_owned()).or_insert(0.0) += c.as_ref().map(Cost::total).unwrap_or(0.0);
-            heat[local.weekday().num_days_from_monday() as usize][local.hour() as usize] += e.tokens.total();
-            if let Some(h) = hours.get_mut(local.hour() as usize) {
+            *d.2.entry(e.tool.as_str().to_owned()).or_insert(0.0) += usd;
+            let wd = local.weekday().num_days_from_monday() as usize;
+            let hr = local.hour() as usize;
+            heat[wd][hr] += e.tokens.total();
+            heat_cost[wd][hr] += usd;
+            heat_events[wd][hr] += 1;
+            if let Some(h) = hours.get_mut(hr) {
                 h.add(e, c.as_ref());
             }
         }
     }
 
-    let previous = totals_in(store, book, range.previous_until(tz, now_ms), filter)?;
-
     if (range.from_ms..range.to_ms).contains(&now_ms)
         && let Some(now) = tz.timestamp_millis_opt(now_ms).single()
     {
         hours.truncate(now.hour() as usize + 1);
+    }
+
+    // One read for the full period before `range`: feeds both the elapsed-matched `previous` totals
+    // and the bucket-aligned `previous_series` for the chart comparison overlay.
+    let prev_full = range.previous(tz);
+    let prev_until = range.previous_until(tz, now_ms);
+    let prev_events = if prev_full.from_ms < prev_full.to_ms {
+        store.events_between(prev_full.from_ms, prev_full.to_ms)?
+    } else {
+        Vec::new()
+    };
+    let prev_writers = cache_writers(prev_events.iter().filter(|e| e.ts_ms < prev_until.to_ms && filter.matches(e)));
+    let mut previous = Totals::default();
+    let mut prev_any = false;
+    type PrevAcc = (u64, f64, BTreeMap<String, u64>, BTreeMap<String, f64>);
+    let mut prev_days: HashMap<NaiveDate, PrevAcc> = HashMap::new();
+    let mut prev_hours: Vec<PrevAcc> = if first == last { vec![(0, 0.0, BTreeMap::new(), BTreeMap::new()); 24] } else { Vec::new() };
+    for e in prev_events.iter().filter(|e| filter.matches(e)) {
+        let c = cost_of(book, e);
+        let usd = c.as_ref().map(Cost::total).unwrap_or(0.0);
+        if e.ts_ms < prev_until.to_ms {
+            previous.add_counted(e, c.as_ref(), savings_of(book, e), prev_writers(e));
+        }
+        if let Some(local) = tz.timestamp_millis_opt(e.ts_ms).single() {
+            let tool = e.tool.as_str().to_owned();
+            if first == last {
+                let hr = local.hour() as usize;
+                // Only flag prior data on a running single-day range if it falls within the visible hours
+                if hr < hours.len() {
+                    prev_any = true;
+                }
+                if let Some(slot) = prev_hours.get_mut(hr) {
+                    slot.0 += e.tokens.total();
+                    slot.1 += usd;
+                    *slot.2.entry(tool.clone()).or_default() += e.tokens.total();
+                    *slot.3.entry(tool).or_default() += usd;
+                }
+            } else {
+                prev_any = true;
+                let slot = prev_days.entry(local.date_naive()).or_default();
+                slot.0 += e.tokens.total();
+                slot.1 += usd;
+                *slot.2.entry(tool.clone()).or_default() += e.tokens.total();
+                *slot.3.entry(tool).or_default() += usd;
+            }
+        }
     }
 
     // dense daily series over the whole range
@@ -408,6 +479,27 @@ pub fn report<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Range, filte
         let Some(next) = d.succ_opt() else { break };
         d = next;
     }
+
+    let previous_series = if !prev_any {
+        Vec::new()
+    } else if first == last {
+        let prev_date = local_date(tz, prev_full.from_ms).to_string();
+        prev_hours
+            .into_iter()
+            .take(hours.len())
+            .map(|(tokens, cost_usd, by_tool, cost_by_tool)| PreviousPoint { date: prev_date.clone(), tokens, cost_usd, by_tool, cost_by_tool })
+            .collect()
+    } else {
+        let mut out = Vec::with_capacity(daily.len());
+        let mut pd = local_date(tz, prev_full.from_ms);
+        for _ in 0..daily.len() {
+            let (tokens, cost_usd, by_tool, cost_by_tool) = prev_days.remove(&pd).unwrap_or_default();
+            out.push(PreviousPoint { date: pd.to_string(), tokens, cost_usd, by_tool, cost_by_tool });
+            let Some(next) = pd.succ_opt() else { break };
+            pd = next;
+        }
+        out
+    };
     let days_in_range = daily.len() as u32;
     let active_days = daily.iter().filter(|p| p.events > 0).count() as u32;
     let peak_day = daily.iter().filter(|p| p.tokens > 0).max_by_key(|p| p.tokens).cloned();
@@ -423,6 +515,8 @@ pub fn report<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Range, filte
         avg_daily_cost: totals.cost_usd / denom,
         totals,
         previous,
+        previous_from_ms: prev_full.from_ms,
+        previous_series,
         by_tool: sorted_groups(by_tool),
         by_client: sorted_groups(by_client),
         by_model: sorted_groups(by_model),
@@ -430,6 +524,8 @@ pub fn report<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Range, filte
         daily,
         hourly: hours,
         heatmap: heat,
+        heatmap_cost: heat_cost,
+        heatmap_events: heat_events,
         peak_day,
         peak_hour,
         peak_weekday,
@@ -1131,6 +1227,128 @@ pub fn month_spend<Tz: TimeZone>(store: &Store, book: &PriceBook, tz: &Tz, now_m
     })
 }
 
+/// Per-project breakdown for the Projects view: period efficiency metrics plus current-month spend
+/// for optional per-project monthly budgets.
+#[derive(Debug, Clone, Serialize)]
+pub struct ProjectDetail {
+    /// Project id as string (`"42"`), or `"none"` for requests without a project folder.
+    pub key: String,
+    pub project_id: Option<i64>,
+    pub totals: Totals,
+    pub active_days: u32,
+    pub sessions: u32,
+    pub last_seen_ms: Option<i64>,
+    pub by_tool: Vec<Group>,
+    pub top_models: Vec<Group>,
+    /// Unfiltered current calendar month spend in USD (matches `MonthSpend`).
+    pub month_spent_usd: f64,
+    pub month_projected_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProjectDetails {
+    pub month: String,
+    pub month_starts_ms: i64,
+    pub month_ends_ms: i64,
+    pub rows: Vec<ProjectDetail>,
+}
+
+pub fn project_details<Tz: TimeZone>(
+    store: &Store,
+    book: &PriceBook,
+    range: Range,
+    filter: &Filter,
+    tz: &Tz,
+    now_ms: i64,
+) -> Result<ProjectDetails> {
+    let first = local_date(tz, now_ms).with_day(1).expect("every month has a first day");
+    let next = first.checked_add_months(Months::new(1)).unwrap_or(first + Days::new(31));
+    let (month_starts_ms, month_ends_ms) = (start_of_day(tz, first), start_of_day(tz, next));
+    let month_share = (now_ms - month_starts_ms) as f64 / (month_ends_ms - month_starts_ms).max(1) as f64;
+
+    // Period metrics (respecting toolbar filter)
+    #[derive(Default)]
+    struct Acc {
+        project_id: Option<i64>,
+        totals: Totals,
+        days: HashSet<NaiveDate>,
+        sessions: HashSet<String>,
+        last_seen_ms: Option<i64>,
+        by_tool: HashMap<String, (String, bool, Totals)>,
+        by_model: HashMap<String, (String, bool, Totals)>,
+    }
+    let events = store.events_between(range.from_ms, range.to_ms)?;
+    let writers = cache_writers(events.iter().filter(|e| filter.matches(e)));
+    let mut accs: HashMap<String, Acc> = HashMap::new();
+    for e in events.iter().filter(|e| filter.matches(e)) {
+        let key = e.project_id.map_or_else(|| "none".into(), |id| id.to_string());
+        let c = cost_of(book, e);
+        let sv = savings_of(book, e);
+        let reuse = writers(e);
+        let a = accs.entry(key).or_insert_with(|| Acc { project_id: e.project_id, ..Default::default() });
+        a.totals.add_counted(e, c.as_ref(), sv, reuse);
+        if let Some(local) = tz.timestamp_millis_opt(e.ts_ms).single() {
+            a.days.insert(local.date_naive());
+        }
+        if let Some(s) = e.session_id.as_deref().filter(|s| !s.is_empty()) {
+            a.sessions.insert(format!("{}:{s}", e.tool.as_str()));
+        }
+        a.last_seen_ms = Some(a.last_seen_ms.map_or(e.ts_ms, |prev| prev.max(e.ts_ms)));
+        let tk = e.tool.as_str().to_owned();
+        a.by_tool.entry(tk.clone()).or_insert_with(|| (tk, false, Totals::default())).2.add_counted(e, c.as_ref(), sv, reuse);
+        a.by_model.entry(e.model.clone()).or_insert_with(|| (e.model.clone(), false, Totals::default())).2.add_counted(e, c.as_ref(), sv, reuse);
+    }
+
+    // Current calendar month spend per project (unfiltered, like `month_spend`)
+    let month_events = store.events_between(month_starts_ms, now_ms + 1)?;
+    let mut month_spend_by_key: HashMap<String, f64> = HashMap::new();
+    for e in &month_events {
+        if let Some(c) = cost_of(book, e) {
+            let key = e.project_id.map_or_else(|| "none".into(), |id| id.to_string());
+            *month_spend_by_key.entry(key).or_default() += c.total();
+        }
+    }
+    // Ensure projects with current-month spend also appear when idle in the chosen period (e.g. Today)
+    for (key, &spent) in &month_spend_by_key {
+        if spent > 0.0 && !accs.contains_key(key) {
+            let project_id = if key == "none" { None } else { key.parse::<i64>().ok() };
+            accs.insert(key.clone(), Acc { project_id, ..Default::default() });
+        }
+    }
+
+    let mut rows: Vec<ProjectDetail> = accs
+        .into_iter()
+        .map(|(key, a)| {
+            let month_spent_usd = month_spend_by_key.get(&key).copied().unwrap_or(0.0);
+            let month_projected_usd = (month_share >= 0.1 && month_spent_usd > 0.0).then(|| month_spent_usd / month_share);
+            let mut top_models = sorted_groups(a.by_model);
+            top_models.truncate(5);
+            ProjectDetail {
+                key,
+                project_id: a.project_id,
+                totals: a.totals,
+                active_days: a.days.len() as u32,
+                sessions: a.sessions.len() as u32,
+                last_seen_ms: a.last_seen_ms,
+                by_tool: sorted_groups(a.by_tool),
+                top_models,
+                month_spent_usd,
+                month_projected_usd,
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        b.totals.cost_usd.total_cmp(&a.totals.cost_usd).then(b.totals.total_tokens.cmp(&a.totals.total_tokens)).then(a.key.cmp(&b.key))
+    });
+
+    Ok(ProjectDetails {
+        month: first.format("%Y-%m-%d").to_string(),
+        month_starts_ms,
+        month_ends_ms,
+        rows,
+    })
+}
+
 pub fn age_minutes(now_ms: i64, ts_ms: i64) -> i64 {
     (now_ms - ts_ms).max(0) / 60_000
 }
@@ -1283,10 +1501,45 @@ fn nearest_rank_p90(sorted: &[u64]) -> u64 {
     sorted[rank.clamp(1, sorted.len()) - 1]
 }
 
+/// Shifts a half-open `[from_ms, to_ms)` interval backwards by `days` local calendar days,
+/// preserving local wall-clock times across DST transitions.
+pub fn shift_range_back_days<Tz: TimeZone>(range: Range, days: u64, tz: &Tz) -> Range {
+    if days == 0 {
+        return range;
+    }
+    let shift_ts = |ms: i64| -> i64 {
+        let Some(local) = tz.timestamp_millis_opt(ms).single() else {
+            return ms.saturating_sub((days as i64).saturating_mul(86_400_000));
+        };
+        let naive = local.naive_local();
+        let target_date = naive.date().checked_sub_days(Days::new(days)).unwrap_or(naive.date());
+        let target_naive = target_date.and_time(naive.time());
+        tz.from_local_datetime(&target_naive)
+            .earliest()
+            .or_else(|| (1..=120).find_map(|m| tz.from_local_datetime(&(target_naive + chrono::Duration::minutes(m))).earliest()))
+            .map_or_else(|| ms.saturating_sub((days as i64).saturating_mul(86_400_000)), |t| t.timestamp_millis())
+    };
+    Range { from_ms: shift_ts(range.from_ms), to_ms: shift_ts(range.to_ms) }
+}
+
 /// Multi-resolution time-series drill-down for zoomed charts: picks an appropriate bucket width
 /// (`day`, `6h`, `1h`, `15m`, `5m`, or `1m`) for `range` and aggregates aligned buckets over full
 /// bucket boundaries so edge buckets are never clipped.
 pub fn time_series<Tz: TimeZone>(store: &Store, book: &PriceBook, kind: TimeSeriesKind, range: Range, filter: &Filter, tz: &Tz) -> Result<TimeSeries> {
+    time_series_with_resolution(store, book, kind, range, None, filter, tz)
+}
+
+/// Same as [`time_series`], optionally pinning the bucket resolution (used for DST-safe shifted
+/// comparison overlays so comparison buckets always match the primary chart's resolution).
+pub fn time_series_with_resolution<Tz: TimeZone>(
+    store: &Store,
+    book: &PriceBook,
+    kind: TimeSeriesKind,
+    range: Range,
+    forced_resolution: Option<TimeResolution>,
+    filter: &Filter,
+    tz: &Tz,
+) -> Result<TimeSeries> {
     let max_span = (MAX_RANGE_DAYS as i64).saturating_mul(86_400_000);
     let clamped = if range.to_ms <= range.from_ms {
         range
@@ -1295,7 +1548,7 @@ pub fn time_series<Tz: TimeZone>(store: &Store, book: &PriceBook, kind: TimeSeri
     } else {
         range
     };
-    let resolution = TimeResolution::for_span(clamped.to_ms.saturating_sub(clamped.from_ms));
+    let resolution = forced_resolution.unwrap_or_else(|| TimeResolution::for_span(clamped.to_ms.saturating_sub(clamped.from_ms)));
     let buckets = time_buckets(clamped, resolution, tz);
     let Some(&(aligned_from, _)) = buckets.first() else {
         return Ok(TimeSeries { from_ms: clamped.from_ms, to_ms: clamped.to_ms, resolution, bucket_ms: resolution.bucket_ms(), points: Vec::new() });
@@ -1544,5 +1797,98 @@ mod tests {
         assert_eq!(TimeResolution::for_span(6 * DAY_MS), TimeResolution::Hours6);
         assert_eq!(TimeResolution::for_span(10 * DAY_MS), TimeResolution::Day);
         assert_eq!(TimeResolution::for_span(90 * MIN), TimeResolution::Min5);
+    }
+
+    #[test]
+    fn report_includes_previous_series_heatmaps_and_project_details() {
+        use crate::model::{Accuracy, Tokens, UsageEvent};
+        let tz = FixedOffset::east_opt(3 * 3600).unwrap();
+        let mut store = Store::open_in_memory().unwrap();
+        let book = PriceBook::default_book();
+        let at = |m, d, h| tz.with_ymd_and_hms(2026, m, d, h, 0, 0).unwrap().timestamp_millis();
+
+        let mk = |id: &str, ts_ms: i64, tool: Tool, proj: &str, sess: &str, input: u64, cache_read: u64| UsageEvent {
+            key: id.into(),
+            ts_ms,
+            tool,
+            client: Some("cli".into()),
+            model: "claude-sonnet-4-5".into(),
+            project_path: Some(proj.into()),
+            session_id: Some(sess.into()),
+            tokens: Tokens { input, cache_read, cache_write: 0, cache_write_1h: 0, output: 100, reasoning: 0 },
+            request_input: input + cache_read,
+            web_search_requests: 0,
+            speed: None,
+            service_tier: None,
+            inference_geo: None,
+            request_id: None,
+            accuracy: Accuracy::Exact,
+            source: "test".into(),
+            branch: None,
+            agent: None,
+            thread_id: None,
+            limit_reset: None,
+            creator: None,
+            turn: None,
+        };
+        {
+            let mut tx = store.transaction().unwrap();
+            tx.upsert_events(&[
+                // Previous 7-day window (Dec 8..14): Dec 9 10:00
+                mk("p1", at(12, 9, 10), Tool::ClaudeCode, "/work/alpha", "s0", 2_000, 1_000),
+                // Current 7-day window (Dec 15..21): Dec 15 14:00 & Dec 17 09:00
+                mk("c1", at(12, 15, 14), Tool::ClaudeCode, "/work/alpha", "s1", 1_000, 4_000),
+                mk("c2", at(12, 17, 9), Tool::Codex, "/work/alpha", "s2", 500, 0),
+                mk("c3", at(12, 17, 9), Tool::ClaudeCode, "/work/beta", "s3", 1_000, 2_000),
+                // Earlier in the same calendar month (Dec 2), outside 7d window -> tests month_spent_usd for idle project
+                mk("m1", at(12, 2, 11), Tool::ClaudeCode, "/work/gamma", "s4", 3_000, 0),
+            ])
+            .unwrap();
+            tx.commit().unwrap();
+        }
+
+        let now = at(12, 21, 12);
+        let range = period_range(Period::Days7, &tz, now, None);
+        let rep = report(&store, &book, range, &Filter::default(), &tz, now).unwrap();
+
+        // Previous series aligned 1-to-1 with daily (7 days), Dec 9 is index 1
+        assert_eq!(rep.previous_series.len(), 7);
+        assert_eq!(rep.previous_series[1].date, "2026-12-09");
+        assert_eq!(rep.previous_series[1].tokens, 3_100);
+        assert!(rep.previous_series[1].cost_usd > 0.0);
+        assert_eq!(rep.previous_from_ms, at(12, 8, 0));
+
+        // Cost & event heatmaps match Dec 17 09:00 (Thursday = index 3, hour 9 -> 2 requests)
+        assert_eq!(rep.heatmap_events[3][9], 2);
+        assert!(rep.heatmap_cost[3][9] > 0.0);
+
+        // Project details include active days, sessions, tools, top models, and calendar-month spend
+        let det = project_details(&store, &book, range, &Filter::default(), &tz, now).unwrap();
+        assert_eq!(det.month, "2026-12-01");
+        let projects = store.projects().unwrap();
+        let id_of = |name: &str| projects.iter().find(|p| p.name == name).unwrap().id.to_string();
+        let alpha = det.rows.iter().find(|r| r.key == id_of("alpha")).unwrap();
+        assert_eq!((alpha.active_days, alpha.sessions, alpha.totals.events), (2, 2, 2));
+        assert_eq!(alpha.by_tool.len(), 2);
+        assert_eq!(alpha.top_models.len(), 1);
+        assert!(alpha.month_spent_usd > alpha.totals.cost_usd, "includes Dec 9 spend from same calendar month");
+        assert!(alpha.month_projected_usd.is_some());
+
+        let gamma = det.rows.iter().find(|r| r.key == id_of("gamma")).unwrap();
+        assert_eq!(gamma.totals.events, 0, "idle in 7d window");
+        assert!(gamma.month_spent_usd > 0.0, "still included for monthly budget tracking");
+
+        // Running Today range with yesterday usage only AFTER current hour yields empty previous_series
+        let today_morning = at(12, 16, 8);
+        let today_range = period_range(Period::Today, &tz, today_morning, None);
+        let today_rep = report(&store, &book, today_range, &Filter::default(), &tz, today_morning).unwrap();
+        assert!(today_rep.previous_series.is_empty(), "yesterday 14:00 is past today's 08:xx cutoff");
+
+        // PreviousPoint preserves per-tool breakdown
+        assert_eq!(rep.previous_series[1].by_tool.get("claude_code"), Some(&3_100));
+
+        // shift_range_back_days preserves local calendar boundaries
+        let shifted = shift_range_back_days(Range { from_ms: at(12, 15, 0), to_ms: at(12, 22, 0) }, 7, &tz);
+        assert_eq!((shifted.from_ms, shifted.to_ms), (at(12, 8, 0), at(12, 15, 0)));
     }
 }

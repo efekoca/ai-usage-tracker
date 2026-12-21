@@ -1,11 +1,14 @@
 <script lang="ts">
   import { fmtDate, fmtMonth, weekdayNames } from '../../lib/i18n.svelte'
+  import { copyChartPng, saveChartPng, svgToPngBytes } from '../../lib/chartExport'
+  import ChartControls from './ChartControls.svelte'
 
   let {
     days,
     value,
     format,
     ariaLabel,
+    exportTitle = '',
     onselect,
     selected = null,
   }: {
@@ -13,6 +16,7 @@
     value: (i: number) => number
     format: (v: number) => string
     ariaLabel: string
+    exportTitle?: string
     onselect?: (date: string) => void
     selected?: string | null
   } = $props()
@@ -90,9 +94,20 @@
     const at = selected ? days.findIndex((d) => d.date === selected) : -1
     hover = at >= 0 ? at : days.length - 1
   }
+  async function copyPng() {
+    if (!svg) return
+    await copyChartPng(await svgToPngBytes(svg, { title: exportTitle || ariaLabel }))
+  }
+  async function savePng() {
+    if (!svg) return false
+    return saveChartPng(await svgToPngBytes(svg, { title: exportTitle || ariaLabel }), exportTitle || ariaLabel)
+  }
 </script>
 
 <div class="wrap">
+  <div class="bar">
+    <ChartControls showScale={false} canZoom={false} oncopy={copyPng} onsave={savePng} />
+  </div>
   <div class="scroller">
     <svg bind:this={svg} width={svgW} height={svgH} role="listbox" aria-label={ariaLabel} aria-activedescendant={hi !== null ? `${uid}-${hi}` : undefined} tabindex="0" onkeydown={key} onfocus={start} onblur={() => (hover = null)}>
       {#each months as m (m.c)}
@@ -142,6 +157,11 @@
 <style>
   .wrap {
     width: 100%;
+  }
+  .bar {
+    display: flex;
+    justify-content: flex-end;
+    margin-bottom: 6px;
   }
   .scroller {
     overflow-x: auto;

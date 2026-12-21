@@ -320,6 +320,18 @@ pub async fn get_month_spend(app: AppHandle) -> Res<analytics::MonthSpend> {
     .await
 }
 
+#[tauri::command]
+pub async fn get_project_details(app: AppHandle, period: Period, filter: Option<Filter>) -> Res<analytics::ProjectDetails> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let store = state.db();
+        let book = state.book.read().unwrap();
+        let range = range_for(&store, period)?;
+        analytics::project_details(&store, &book, range, &filter.unwrap_or_default(), &chrono::Local, now_ms()).map_err(err)
+    })
+    .await
+}
+
 /// Accounts worth switching to now (see `analytics::route`).
 pub(crate) fn routes(state: &AppState) -> Res<Vec<analytics::Route>> {
     let settings = state.settings.read().unwrap().clone();
@@ -773,8 +785,9 @@ fn wipe_all(app: &AppHandle) -> Res<Vec<String>> {
             let store = state.db();
             let mut s = state.settings.read().unwrap().clone();
             s.onboarded = false;
-            // they mark days of the use that is deleted
+            // they mark days and project IDs of the use that is deleted
             s.markers.clear();
+            s.project_budgets.clear();
             // with the data in one transaction: the archive is never emptied while scans stay on
             store
                 .wipe_data_and(|db| {
@@ -1191,13 +1204,21 @@ pub async fn get_time_series(
     from_ms: i64,
     to_ms: i64,
     filter: Option<Filter>,
+    shift_days: Option<u64>,
 ) -> Res<analytics::TimeSeries> {
     main_only(&window)?;
     blocking(move || {
         let state = app.state::<AppState>();
         let store = state.db();
         let book = state.book.read().unwrap();
-        analytics::time_series(&store, &book, kind, analytics::Range { from_ms, to_ms }, &filter.unwrap_or_default(), &chrono::Local).map_err(err)
+        let base = analytics::Range { from_ms, to_ms };
+        if let Some(days) = shift_days.filter(|&d| d > 0) {
+            let res = analytics::TimeResolution::for_span(base.to_ms.saturating_sub(base.from_ms));
+            let shifted = analytics::shift_range_back_days(base, days, &chrono::Local);
+            analytics::time_series_with_resolution(&store, &book, kind, shifted, Some(res), &filter.unwrap_or_default(), &chrono::Local).map_err(err)
+        } else {
+            analytics::time_series(&store, &book, kind, base, &filter.unwrap_or_default(), &chrono::Local).map_err(err)
+        }
     })
     .await
 }

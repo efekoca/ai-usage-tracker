@@ -82,6 +82,8 @@ export interface TimeAxisProps {
   /** Full-period overview series for the minimap navigator while zoomed. */
   overviewSeries?: number[]
   /** Called on zoom, brush, pan, minimap scrub, or reset (`null`). */
+  /** Optional per-bucket values by series key so the minimap reacts to hidden legend series. */
+  overviewRows?: Record<string, number>[]
   onview: (next: Range | null, immediate?: boolean) => void
   /** Optional minimum zoom span in ms (defaults to 5 minutes). */
   minSpanMs?: number

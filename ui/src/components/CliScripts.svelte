@@ -69,10 +69,11 @@
   </div>
   <div class="panel" role="tabpanel" id="cli-panel" aria-labelledby="cli-tab-{tab.kind}">
     {#each tab.files as f, i (tab.kind + f.name)}
+      {@const title = f.labelKey ? t(f.labelKey) : f.name}
       <div class="file">
         <div class="bar">
-          <span class="name">{f.name}</span>
-          <button class="copy" class:done={copied === i && !failed} class:bad={copied === i && failed} onclick={() => copy(i, f.code)} aria-label="{copyText(i)}: {f.name}">
+          <span class="name">{title}</span>
+          <button class="copy" class:done={copied === i && !failed} class:bad={copied === i && failed} onclick={() => copy(i, f.code)} aria-label="{copyText(i)}: {title}">
             <Icon name={copied === i && !failed ? 'check' : 'copy'} size={13} />{copyText(i)}
           </button>
         </div>

@@ -1,5 +1,5 @@
 export type ScriptKind = 'command' | 'tmux' | 'sketchybar' | 'raycast' | 'powershell'
-export type ScriptFile = { name: string; code: string }
+export type ScriptFile = { name: string; labelKey?: string; code: string }
 export type ScriptTab = { kind: ScriptKind; label: string; files: ScriptFile[] }
 
 /** One line for a status bar: Claude's five-hour and weekly use, and today's cost. A reading with use
@@ -15,9 +15,22 @@ const STATUS_LINE = String.raw`jq -r '
 
 /** `command` is the installation's own JSON command, so every script carries its real path. */
 export function cliScripts(command: string, platform: string): ScriptTab[] {
+  // Replace only the trailing `--json` argument so an install path containing `--json` stays intact.
+  const summary = command.replace(/ --json(?=(?: \| Out-String)?$)/, ' --summary')
+  const filtered = command.includes(' | Out-String')
+    ? command.replace(/ \| Out-String$/, ' --period 7d --tool claude_code | Out-String')
+    : `${command} --period 7d --tool claude_code`
   if (platform === 'windows') {
     return [
-      { kind: 'command', label: 'PowerShell', files: [{ name: 'PowerShell', code: command }] },
+      {
+        kind: 'command',
+        label: 'PowerShell',
+        files: [
+          { name: 'PowerShell', code: command },
+          { name: 'Summary', labelKey: 'settings.cli.summary', code: summary },
+          { name: 'Filter', labelKey: 'settings.cli.filter', code: filtered },
+        ],
+      },
       {
         kind: 'powershell',
         label: 'PowerShell',
@@ -32,7 +45,15 @@ export function cliScripts(command: string, platform: string): ScriptTab[] {
   }
   const status = `${command} | ${STATUS_LINE}`
   const tabs: ScriptTab[] = [
-    { kind: 'command', label: 'Terminal', files: [{ name: 'Terminal', code: command }] },
+    {
+      kind: 'command',
+      label: 'Terminal',
+      files: [
+        { name: 'Terminal', code: command },
+        { name: 'Summary', labelKey: 'settings.cli.summary', code: summary },
+        { name: 'Filter', labelKey: 'settings.cli.filter', code: filtered },
+      ],
+    },
     {
       kind: 'tmux',
       label: 'tmux',

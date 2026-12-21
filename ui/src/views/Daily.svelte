@@ -10,6 +10,7 @@
   import Icon from '../components/Icon.svelte'
   import RowMore from '../components/RowMore.svelte'
   import CalendarHeatmap from '../components/charts/CalendarHeatmap.svelte'
+  import HourHeatmap from '../components/charts/HourHeatmap.svelte'
   import Columns from '../components/charts/Columns.svelte'
   import BarList from '../components/charts/BarList.svelte'
 
@@ -58,6 +59,7 @@
           starts: dayZoom.series ? dayZoom.series.points.map((p) => p.start_ms) : dayBaseBounds.map((b) => b[0]),
           ends: dayZoom.series ? dayZoom.series.points.map((p) => p.end_ms) : dayBaseBounds.map((b) => b[1]),
           overviewSeries: dayOverviewSeries,
+          overviewRows: colValues,
           onview: dayZoom.setView,
         }
       : null,
@@ -131,6 +133,19 @@
     return weekdayNames().map((label, i) => ({ label, value: n[i] ? sum[i] / n[i] : 0, n: n[i] }))
   })
   const weekdayTop = $derived(Math.max(1e-9, ...weekdays.map((w) => w.value)))
+  const heatGrid = $derived.by(() => {
+    if (!r) return []
+    if (metric === 'cost' && r.heatmap_cost?.length) return r.heatmap_cost
+    if (metric === 'events' && r.heatmap_events?.length) return r.heatmap_events
+    return r.heatmap ?? []
+  })
+  const heatFormat = $derived(
+    metric === 'tokens'
+      ? (v: number) => t('breakdown.hoursTokens', { v: fmtCompact(v) })
+      : metric === 'cost'
+        ? (v: number) => fmtMoney(v)
+        : (v: number) => t('days.heatmapRequests', { n: fmtInt(v) }),
+  )
 
   const dv = (x: { tokens: number; cost_usd: number; events: number }) => (metric === 'tokens' ? x.tokens : metric === 'cost' ? x.cost_usd : x.events)
   const hourKeys = Array.from({ length: 24 }, (_, h) => String(h))
@@ -184,6 +199,7 @@
           starts: hourZoom.series ? hourZoom.series.points.map((p) => p.start_ms) : hourBaseBounds.map((b) => b[0]),
           ends: hourZoom.series ? hourZoom.series.points.map((p) => p.end_ms) : hourBaseBounds.map((b) => b[1]),
           overviewSeries: hourOverviewSeries,
+          overviewRows: hourValues,
           onview: hourZoom.setView,
         }
       : null,
@@ -347,6 +363,18 @@
       </section>
     </div>
   </div>
+
+  {#if heatGrid.length}
+    <section class="card">
+      <h2>{t('days.heatmap')}</h2>
+      <p class="subtle small help">{t('days.heatmapHelp')}</p>
+      {#if metric === 'cost' && r.totals.events > 0 && r.totals.unpriced_events === r.totals.events}
+        <p class="muted small">{t('settings.pricing.noPrice')}</p>
+      {:else}
+        <HourHeatmap grid={heatGrid} format={heatFormat} ariaLabel={t('days.heatmap')} exportTitle={t('days.heatmap')} />
+      {/if}
+    </section>
+  {/if}
 {:else}
   <section class="card table-card" use:fitColumns={['opt']}>
     <table data-tools={Math.min(tools.length, 6)}>
