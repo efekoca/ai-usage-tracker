@@ -25,12 +25,21 @@
   }
 
   let gen = 0
+  let scanEpoch = 0
+  let scanEnded = false
+  let lastScanEndedMs: number | null = null
   async function load() {
     const mine = ++gen
+    const startEpoch = scanEpoch
     try {
       const d = await api.panelData()
       if (mine === gen) {
-        data = d
+        if (scanEnded && scanEpoch > startEpoch && d.scanning) {
+          const last = Math.max(d.last_scan_ms ?? 0, lastScanEndedMs ?? 0)
+          data = { ...d, scanning: false, last_scan_ms: last || d.last_scan_ms }
+        } else {
+          data = d
+        }
         now = loadedAt = Date.now()
       }
     } catch {
@@ -93,6 +102,24 @@
 
   // a hidden panel reads nothing and its clock stands still; opening it reads at once (focus)
   const update = () => page.visible && load()
+  let debounceTimer: ReturnType<typeof setTimeout> | undefined
+  let waitingSince = 0
+  function updateSoon() {
+    if (!page.visible) return
+    clearTimeout(debounceTimer)
+    const ts = Date.now()
+    waitingSince ||= ts
+    const at = Math.min(ts + 500, waitingSince + 1500)
+    debounceTimer = setTimeout(() => {
+      waitingSince = 0
+      update()
+    }, Math.max(0, at - ts))
+  }
+  function updateNow() {
+    clearTimeout(debounceTimer)
+    waitingSince = 0
+    update()
+  }
   $effect(() => {
     if (!page.visible) return
     now = Date.now()
@@ -126,23 +153,38 @@
       }
     })()
     const subs = [
-      on('data-changed', update),
-      on('scan-progress', () => data && !data.scanning && update()),
+      on('data-changed', updateSoon),
+      on('scan-progress', () => {
+        scanEpoch++
+        scanEnded = false
+        if (data && !data.scanning) data = { ...data, scanning: true }
+      }),
       // a scan that could not read some files, or not open the archive, ends without the check mark
       on<ScanStatus>('scan-finished', (s) => {
-        update()
+        scanEpoch++
+        scanEnded = true
+        if (s?.last_scan_ms != null) lastScanEndedMs = s.last_scan_ms
+        if (data) {
+          data = { ...data, scanning: false, last_scan_ms: s?.last_scan_ms ?? data.last_scan_ms }
+        } else {
+          updateNow()
+        }
         finished(!s?.errors)
       }),
-      on('update-status', update),
+      on('update-status', updateNow),
       on<Settings>('settings-changed', (s) => {
         settings = s
         failed = ''
         apply(s)
-        update()
+        updateNow()
       }),
     ]
     // opened again: show fresh values at once
-    const focus = () => load()
+    const focus = () => {
+      clearTimeout(debounceTimer)
+      waitingSince = 0
+      load()
+    }
     window.addEventListener('focus', focus)
     const keys = (e: KeyboardEvent) => e.key === 'Escape' && act('close')
     window.addEventListener('keydown', keys)
@@ -152,6 +194,7 @@
     return () => {
       alive = false
       ro.disconnect()
+      clearTimeout(debounceTimer)
       timers.forEach(clearTimeout)
       clearInterval(refresh)
       window.removeEventListener('focus', focus)

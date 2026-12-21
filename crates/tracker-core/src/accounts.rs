@@ -89,7 +89,7 @@ pub struct Account {
 fn rows_of(provider: Provider) -> (&'static str, &'static str) {
     match provider {
         Provider::Anthropic => ("tool = 'claude_code'", "provider = 'anthropic'"),
-        Provider::OpenAI => ("tool = 'codex'", "tool = 'codex'"),
+        Provider::OpenAI => ("tool = 'codex'", "provider = 'openai' AND tool = 'codex'"),
         Provider::Google => ("tool = 'antigravity'", "provider = 'google'"),
     }
 }
@@ -108,9 +108,71 @@ pub fn accounts(store: &Store) -> Result<Vec<Account>> {
     Ok(out)
 }
 
-/// The providers with more than one account.
+fn has_multiple_owners(provider: Provider, named: usize, has_null: bool) -> bool {
+    match provider {
+        // Antigravity logs do not carry per-event accounts (`usage_event.owner` is always NULL),
+        // so a single named profile alongside unowned usage events is still one account.
+        Provider::Google => named >= 2,
+        _ => named > 0 && named + usize::from(has_null) >= 2,
+    }
+}
+
+/// The providers with more than one account. Uses covering index scans and short-circuits once a
+/// provider has proven multiple accounts, avoiding the full `accounts()` aggregation on every view.
 pub fn several(store: &Store) -> Result<HashSet<Provider>> {
-    Ok(accounts(store)?.into_iter().map(|a| a.provider).collect())
+    let conn = store.conn();
+    let mut out = HashSet::new();
+    for provider in PROVIDERS {
+        let (requests, readings) = rows_of(provider);
+        let mut named: HashSet<String> = HashSet::new();
+        let mut has_null = false;
+        let mut st = conn.prepare_cached(&format!("SELECT DISTINCT owner FROM limit_snapshot WHERE {readings} AND owner IS NOT ?1"))?;
+        for row in st.query_map([NAMELESS], |r| r.get::<_, Option<String>>(0))? {
+            match row? {
+                Some(id) => {
+                    named.insert(id);
+                }
+                None => has_null = true,
+            }
+        }
+        if has_multiple_owners(provider, named.len(), has_null) {
+            out.insert(provider);
+            continue;
+        }
+        // Only check distinct candidate owners from the `(tool, owner)` covering index, and stop
+        // at the first non-superseded row per unseen owner instead of scanning every event.
+        let event_candidates = if provider == Provider::Google {
+            format!("SELECT DISTINCT owner FROM usage_event WHERE {requests} AND owner IS NOT NULL")
+        } else {
+            format!("SELECT DISTINCT owner FROM usage_event WHERE {requests}")
+        };
+        let mut cand_st = conn.prepare_cached(&event_candidates)?;
+        let candidates: Vec<Option<String>> = cand_st.query_map([], |r| r.get(0))?.collect::<Result<_>>()?;
+        let mut exists_st = conn.prepare_cached(&format!(
+            "SELECT EXISTS (SELECT 1 FROM usage_event u WHERE {requests} AND u.owner IS ?1 AND {})",
+            crate::store::NOT_SUPERSEDED
+        ))?;
+        for owner in candidates {
+            match &owner {
+                Some(id) if named.contains(id) => continue,
+                None if has_null => continue,
+                _ => {}
+            }
+            if exists_st.query_row([&owner], |r| r.get::<_, bool>(0))? {
+                match owner {
+                    Some(id) => {
+                        named.insert(id);
+                    }
+                    None => has_null = true,
+                }
+                if has_multiple_owners(provider, named.len(), has_null) {
+                    out.insert(provider);
+                    break;
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn provider_accounts(store: &Store, provider: Provider) -> Result<Vec<Account>> {
@@ -137,18 +199,12 @@ fn provider_accounts(store: &Store, provider: Provider) -> Result<Vec<Account>> 
         note(id, first, last, 0);
     }
     let named = seen.keys().filter(|k| k.is_some()).count();
-    let multi = match provider {
-        // Antigravity logs do not carry per-event accounts (`usage_event.owner` is always NULL),
-        // so a single named profile alongside unowned usage events is still one account.
-        Provider::Google => named >= 2,
-        _ => named > 0 && named + usize::from(seen.contains_key(&None)) >= 2,
-    };
-    if !multi {
+    if !has_multiple_owners(provider, named, seen.contains_key(&None)) {
         return Ok(Vec::new());
     }
     // SQLite takes the bare `plan` from the row holding the newest reading; rows dated ahead of the clock are ignored
     let mut st = conn.prepare(&format!(
-        "SELECT owner, plan, MAX(ts_ms) FROM limit_snapshot WHERE {readings} AND plan IS NOT NULL AND owner IS NOT NULL AND ts_ms BETWEEN 0 AND ?1 GROUP BY owner"
+        "SELECT owner, plan, MAX(ts_ms) FROM limit_snapshot WHERE {readings} AND plan IS NOT NULL AND owner IS NOT NULL AND +ts_ms BETWEEN 0 AND ?1 GROUP BY owner"
     ))?;
     for row in st.query_map([crate::store::latest_accepted_ms()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
         let (id, plan) = row?;
@@ -168,53 +224,293 @@ fn provider_accounts(store: &Store, provider: Provider) -> Result<Vec<Account>> 
 
 /// Claude's own reads can pause for hours (a long read interval, failures, a throttled service);
 /// a newer reading from elsewhere only takes over after this long.
-const OWN_READ_LAG_MS: i64 = 24 * 3_600_000;
+pub(crate) const OWN_READ_LAG_MS: i64 = 24 * 3_600_000;
 
-/// The account in use (`None` inside: an unknown account): the one whose reading is newest. For
-/// Claude, the account Claude Code is signed in to right now, once it has readings, and else the
-/// app's own read: the desktop app's history can describe another sign-in, and would make the two
-/// take turns. Folders signed in to different accounts at once also leave it to the app's own read.
-pub fn in_use(store: &Store, provider: Provider, now_ms: i64) -> Result<Option<Option<String>>> {
-    let (_, readings) = rows_of(provider);
-    if provider == Provider::Anthropic {
-        // each folder's latest look; an older sign-in no longer counts
-        let signed_in: Vec<String> = store
-            .conn()
-            .prepare(
-                &format!(
-                    "SELECT DISTINCT s.account FROM signin_span s
-                     WHERE s.account IS NOT NULL AND s.to_ms BETWEEN ?1 AND ?2 AND s.root NOT LIKE '{IMPORTED_ROOT}%'
-                       AND s.from_ms = (SELECT max(from_ms) FROM signin_span t WHERE t.root = s.root)"
-                ),
-            )?
-            .query_map(params![now_ms - crate::store::SIGNIN_GAP_MS, now_ms], |r| r.get(0))?
-            .collect::<Result<_>>()?;
-        if let [account] = signed_in.as_slice()
-            && store.conn().query_row("SELECT EXISTS (SELECT 1 FROM limit_snapshot WHERE provider = 'anthropic' AND owner = ?1)", [account], |r| r.get(0))?
-        {
-            return Ok(Some(Some(account.clone())));
+/// Readings within this span belong to one simultaneous multi-profile poll round so whichever
+/// profile happened to finish last does not steal the active-account choice from the profile
+/// actually being used.
+const POLL_ROUND_MS: i64 = 60_000;
+
+/// Lightweight summary of a provider's latest valid reading, shared between `limits_view` and
+/// [`pick_in_use`] to avoid redundant full scans.
+pub(crate) struct LatestReading {
+    pub ts_ms: i64,
+    pub owner: Option<String>,
+    pub source: String,
+    pub used_pct: Option<f64>,
+}
+
+/// All Claude accounts currently signed in to active local config folders that have at least one
+/// recorded Anthropic limit snapshot.
+fn active_claude_signins(store: &Store, now_ms: i64) -> Result<Vec<String>> {
+    // each folder's latest look; an older sign-in no longer counts
+    let signed_in: Vec<String> = store
+        .conn()
+        .prepare_cached(&format!(
+            "SELECT DISTINCT s.account FROM signin_span s
+             WHERE s.account IS NOT NULL AND s.to_ms BETWEEN ?1 AND ?2 AND s.root NOT LIKE '{IMPORTED_ROOT}%'
+               AND s.from_ms = (SELECT max(from_ms) FROM signin_span t WHERE t.root = s.root)"
+        ))?
+        .query_map(params![now_ms - crate::store::SIGNIN_GAP_MS, now_ms], |r| r.get(0))?
+        .collect::<Result<_>>()?;
+    let mut out = Vec::new();
+    let mut exists = store.conn().prepare_cached("SELECT EXISTS (SELECT 1 FROM limit_snapshot WHERE provider = 'anthropic' AND owner = ?1)")?;
+    for account in signed_in {
+        if exists.query_row([&account], |r| r.get::<_, bool>(0))? {
+            out.push(account);
         }
     }
-    let newest = |extra: &str| -> Result<Option<(i64, Option<String>)>> {
+    Ok(out)
+}
+
+/// Same filter as [`rows_of`]'s second element, with unary `+` on `provider`/`tool` so SQLite
+/// walks `limit_snapshot_ts` backwards for `ORDER BY ts_ms DESC LIMIT 1` instead of scanning a
+/// provider index and temp-sorting every historical reading.
+fn readings_for_ts_scan(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Anthropic => "+provider = 'anthropic'",
+        Provider::OpenAI => "+provider = 'openai' AND +tool = 'codex'",
+        Provider::Google => "+provider = 'google'",
+    }
+}
+
+/// Walks `usage_event_ts` backwards from `now_ms` and returns the owner of the newest owned,
+/// non-superseded event matching one of `candidates`.
+fn newest_event_owner(store: &Store, provider: Provider, now_ms: i64, candidates: &[Option<String>]) -> Result<Option<Option<String>>> {
+    let tool = match provider {
+        Provider::Anthropic => Tool::ClaudeCode.as_str(),
+        Provider::OpenAI => Tool::Codex.as_str(),
+        Provider::Google => return Ok(None),
+    };
+    let named: HashSet<&str> = candidates.iter().filter_map(|o| o.as_deref()).collect();
+    if named.is_empty() {
+        return Ok(None);
+    }
+    // `+tool` keeps SQLite on `usage_event_ts` descending, stopping at the very first matching row.
+    let mut st = store.conn().prepare_cached(&format!(
+        "SELECT u.owner FROM usage_event u
+         WHERE +u.tool = ?1 AND u.owner IS NOT NULL AND u.ts_ms <= ?2 AND {}
+         ORDER BY u.ts_ms DESC",
+        crate::store::NOT_SUPERSEDED
+    ))?;
+    let mut rows = st.query(params![tool, now_ms])?;
+    while let Some(row) = rows.next()? {
+        let owner: String = row.get(0)?;
+        if named.contains(owner.as_str()) {
+            return Ok(Some(Some(owner)));
+        }
+    }
+    Ok(None)
+}
+
+/// Newest non-poll live reading (`claude_statusline` or `codex_rollout`) belonging to one of `candidates`.
+fn newest_live_reading_owner(store: &Store, provider: Provider, now_ms: i64, candidates: &[Option<String>]) -> Result<Option<Option<String>>> {
+    let (readings, source) = match provider {
+        Provider::Anthropic => (readings_for_ts_scan(provider), crate::capture::statusline::SOURCE),
+        Provider::OpenAI => (readings_for_ts_scan(provider), "codex_rollout"),
+        Provider::Google => return Ok(None),
+    };
+    let wanted: HashSet<Option<&str>> = candidates.iter().map(|o| o.as_deref()).collect();
+    let mut st = store.conn().prepare_cached(&format!(
+        "SELECT owner FROM limit_snapshot
+         WHERE {readings} AND source = ?1 AND owner IS NOT ?2 AND ts_ms <= ?3
+           AND NOT (resets_at IS NOT NULL AND resets_at * 1000 + ?4 < ts_ms)
+         ORDER BY ts_ms DESC"
+    ))?;
+    let mut rows = st.query(params![source, NAMELESS, now_ms, crate::model::SHOWN_AFTER_RESET_MS])?;
+    while let Some(row) = rows.next()? {
+        let owner: Option<String> = row.get(0)?;
+        if wanted.contains(&owner.as_deref()) {
+            return Ok(Some(owner));
+        }
+    }
+    Ok(None)
+}
+
+/// Lookback horizon for detecting which profile's quota rose most recently when a multi-profile
+/// poll round has no per-event or live-reading signal (e.g. Antigravity).
+const ACTIVITY_LOOKBACK_MS: i64 = 14 * 24 * 60 * 60 * 1000;
+
+/// Most recent timestamp within [`ACTIVITY_LOOKBACK_MS`] where `(provider, owner)`'s `used_pct`
+/// increased across its snapshots, plus its earliest snapshot timestamp for deterministic
+/// default-first fallback.
+fn usage_activity_rank(store: &Store, provider: Provider, owner: Option<&str>, now_ms: i64) -> Result<(i64, i64)> {
+    let tool_filter = if provider == Provider::OpenAI { "AND +tool = 'codex'" } else { "" };
+    let since = now_ms.saturating_sub(ACTIVITY_LOOKBACK_MS);
+    let mut prev: HashMap<(String, String), (i64, f64)> = HashMap::new();
+    let mut last_increase = i64::MIN;
+    let mut scan = |rows: &mut rusqlite::Rows<'_>| -> Result<()> {
+        while let Some(row) = rows.next()? {
+            let key: (String, String) = (row.get(0)?, row.get(1)?);
+            let ts: i64 = row.get(2)?;
+            let pct: f64 = row.get(3)?;
+            if let Some(&(newer_ts, newer_pct)) = prev.get(&key)
+                && pct + 0.05 < newer_pct
+            {
+                last_increase = last_increase.max(newer_ts);
+            }
+            prev.insert(key, (ts, pct));
+            // Rows arrive in descending `ts_ms` order; once every seen key's latest timestamp and
+            // the current cursor are at or below `last_increase`, no older row can improve it.
+            if last_increase != i64::MIN && ts <= last_increase && prev.values().all(|&(t, _)| t <= last_increase) {
+                break;
+            }
+        }
+        Ok(())
+    };
+    let first_seen: i64 = if let Some(o) = owner {
+        let mut st = store.conn().prepare_cached(&format!(
+            "SELECT limit_id, window, ts_ms, used_pct FROM limit_snapshot
+             WHERE provider = ?1 AND owner = ?2 {tool_filter} AND used_pct IS NOT NULL AND ts_ms BETWEEN ?3 AND ?4
+               AND NOT (resets_at IS NOT NULL AND resets_at * 1000 + ?5 < ts_ms)
+             ORDER BY ts_ms DESC"
+        ))?;
+        let mut rows = st.query(params![provider.as_str(), o, since, now_ms, crate::model::SHOWN_AFTER_RESET_MS])?;
+        scan(&mut rows)?;
         store
             .conn()
-            .query_row(
-                &format!(
-                    "SELECT ts_ms, owner FROM limit_snapshot WHERE {readings} {extra} AND owner IS NOT ?1 AND ts_ms <= ?2 AND NOT (resets_at IS NOT NULL AND resets_at * 1000 + ?3 < ts_ms) ORDER BY ts_ms DESC LIMIT 1"
-                ),
-                params![NAMELESS, now_ms, crate::model::SHOWN_AFTER_RESET_MS],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
+            .prepare_cached(&format!("SELECT COALESCE(MIN(ts_ms), 0) FROM limit_snapshot WHERE provider = ?1 AND owner = ?2 {tool_filter}"))?
+            .query_row(params![provider.as_str(), o], |r| r.get(0))?
+    } else {
+        let mut st = store.conn().prepare_cached(&format!(
+            "SELECT limit_id, window, ts_ms, used_pct FROM limit_snapshot
+             WHERE provider = ?1 AND owner IS NULL {tool_filter} AND used_pct IS NOT NULL AND ts_ms BETWEEN ?2 AND ?3
+               AND NOT (resets_at IS NOT NULL AND resets_at * 1000 + ?4 < ts_ms)
+             ORDER BY ts_ms DESC"
+        ))?;
+        let mut rows = st.query(params![provider.as_str(), since, now_ms, crate::model::SHOWN_AFTER_RESET_MS])?;
+        scan(&mut rows)?;
+        store
+            .conn()
+            .prepare_cached(&format!("SELECT COALESCE(MIN(ts_ms), 0) FROM limit_snapshot WHERE provider = ?1 AND owner IS NULL {tool_filter}"))?
+            .query_row([provider.as_str()], |r| r.get(0))?
     };
-    let any = newest("")?;
-    if provider == Provider::Anthropic
-        && let (Some(own), Some(any)) = (newest(&format!("AND source = '{}'", crate::capture::claude_usage::SOURCE))?, &any)
-        && own.0 >= any.0 - OWN_READ_LAG_MS
-    {
-        return Ok(Some(own.1));
+    Ok((last_increase, first_seen))
+}
+
+/// Tie-breaks simultaneous multi-profile poll readings: newest owned usage event, else newest
+/// non-poll live reading, else most recently active / highest non-zero usage (default profile first,
+/// with deterministic owner tie-break).
+fn tie_break_round(store: &Store, provider: Provider, now_ms: i64, round: &[(Option<String>, f64)]) -> Result<Option<String>> {
+    let candidates: Vec<Option<String>> = round.iter().map(|(o, _)| o.clone()).collect();
+    if let Some(owner) = newest_event_owner(store, provider, now_ms, &candidates)? {
+        return Ok(owner);
     }
-    Ok(any.map(|n| n.1))
+    if let Some(owner) = newest_live_reading_owner(store, provider, now_ms, &candidates)? {
+        return Ok(owner);
+    }
+    type RoundScore<'a> = (bool, i64, i64, std::cmp::Reverse<i64>, bool, std::cmp::Reverse<&'a str>);
+    let mut best: Option<(RoundScore<'_>, Option<String>)> = None;
+    for (owner, max_pct) in round {
+        let (last_increase, first_seen) = usage_activity_rank(store, provider, owner.as_deref(), now_ms)?;
+        let pct_key = (*max_pct * 100.0).round() as i64;
+        let score: RoundScore<'_> = (
+            *max_pct > 0.05,
+            last_increase,
+            pct_key,
+            std::cmp::Reverse(first_seen),
+            owner.is_some(),
+            std::cmp::Reverse(owner.as_deref().unwrap_or("")),
+        );
+        if best.as_ref().is_none_or(|(b, _)| score > *b) {
+            best = Some((score, owner.clone()));
+        }
+    }
+    Ok(best.map(|(_, o)| o).unwrap_or_else(|| round[0].0.clone()))
+}
+
+/// Shared implementation of [`in_use`] that optionally reuses already-loaded latest readings from
+/// `limits_view_inner` while keeping the exact same selection rules everywhere.
+pub(crate) fn pick_in_use(store: &Store, provider: Provider, now_ms: i64, latest_hint: Option<&[LatestReading]>) -> Result<Option<Option<String>>> {
+    if provider == Provider::Anthropic {
+        let signed_in = active_claude_signins(store, now_ms)?;
+        if let [account] = signed_in.as_slice() {
+            return Ok(Some(Some(account.clone())));
+        }
+        if signed_in.len() >= 2 {
+            let candidates: Vec<Option<String>> = signed_in.into_iter().map(Some).collect();
+            if let Some(owner) = newest_event_owner(store, provider, now_ms, &candidates)? {
+                return Ok(Some(owner));
+            }
+            if let Some(owner) = newest_live_reading_owner(store, provider, now_ms, &candidates)? {
+                return Ok(Some(owner));
+            }
+        }
+    }
+
+    let round: Vec<(Option<String>, f64)> = if let Some(hint) = latest_hint {
+        let own_src = crate::capture::claude_usage::SOURCE;
+        let any_top = hint.iter().filter(|r| r.ts_ms <= now_ms).map(|r| r.ts_ms).max();
+        let Some(any_ts) = any_top else { return Ok(None) };
+        let own_top = if provider == Provider::Anthropic {
+            hint.iter().filter(|r| r.ts_ms <= now_ms && r.source == own_src).map(|r| r.ts_ms).max()
+        } else {
+            None
+        };
+        let (use_own, top_ts) = match own_top {
+            Some(ts) if ts >= any_ts - OWN_READ_LAG_MS => (true, ts),
+            _ => (false, any_ts),
+        };
+        let cutoff = top_ts - POLL_ROUND_MS;
+        let mut by_owner: std::collections::BTreeMap<Option<String>, f64> = std::collections::BTreeMap::new();
+        for r in hint.iter().filter(|r| r.ts_ms >= cutoff && r.ts_ms <= top_ts && (!use_own || r.source == own_src)) {
+            let pct = r.used_pct.unwrap_or(0.0);
+            by_owner.entry(r.owner.clone()).and_modify(|cur| *cur = cur.max(pct)).or_insert(pct);
+        }
+        by_owner.into_iter().collect()
+    } else {
+        let readings = readings_for_ts_scan(provider);
+        let newest = |extra: &str| -> Result<Option<(i64, Option<String>)>> {
+            store
+                .conn()
+                .prepare_cached(&format!(
+                    "SELECT ts_ms, owner FROM limit_snapshot WHERE {readings} {extra} AND owner IS NOT ?1 AND ts_ms <= ?2 AND NOT (resets_at IS NOT NULL AND resets_at * 1000 + ?3 < ts_ms) ORDER BY ts_ms DESC LIMIT 1"
+                ))?
+                .query_row(params![NAMELESS, now_ms, crate::model::SHOWN_AFTER_RESET_MS], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()
+        };
+        let Some(any) = newest("")? else { return Ok(None) };
+        let (extra, top_ts, top_owner) = if provider == Provider::Anthropic
+            && let Some(own) = newest(&format!("AND source = '{}'", crate::capture::claude_usage::SOURCE))?
+            && own.0 >= any.0 - OWN_READ_LAG_MS
+        {
+            (format!("AND source = '{}'", crate::capture::claude_usage::SOURCE), own.0, own.1)
+        } else {
+            (String::new(), any.0, any.1)
+        };
+        let cutoff = top_ts - POLL_ROUND_MS;
+        let mut by_owner: std::collections::BTreeMap<Option<String>, f64> = std::collections::BTreeMap::new();
+        let mut st = store.conn().prepare_cached(&format!(
+            "SELECT owner, used_pct FROM limit_snapshot
+             WHERE {readings} {extra} AND owner IS NOT ?1 AND ts_ms BETWEEN ?2 AND ?3
+               AND NOT (resets_at IS NOT NULL AND resets_at * 1000 + ?4 < ts_ms)"
+        ))?;
+        let mut rows = st.query(params![NAMELESS, cutoff, top_ts, crate::model::SHOWN_AFTER_RESET_MS])?;
+        while let Some(row) = rows.next()? {
+            let owner: Option<String> = row.get(0)?;
+            let pct: f64 = row.get::<_, Option<f64>>(1)?.unwrap_or(0.0);
+            by_owner.entry(owner).and_modify(|cur| *cur = cur.max(pct)).or_insert(pct);
+        }
+        if by_owner.len() <= 1 {
+            return Ok(Some(top_owner));
+        }
+        by_owner.into_iter().collect()
+    };
+
+    match round.as_slice() {
+        [] => Ok(None),
+        [(only, _)] => Ok(Some(only.clone())),
+        _ => Ok(Some(tie_break_round(store, provider, now_ms, &round)?)),
+    }
+}
+
+/// The account in use (`None` inside: an unknown account): the one whose reading is newest, with
+/// multi-profile poll rounds broken by actual usage events / live readings rather than poll order.
+/// For Claude, a single active local sign-in wins once it has readings; when multiple folders are
+/// signed in at once, actual requests/status-line readings pick the active one before falling back
+/// to the app's own read.
+pub fn in_use(store: &Store, provider: Provider, now_ms: i64) -> Result<Option<Option<String>>> {
+    pick_in_use(store, provider, now_ms, None)
 }
 
 struct Request {
@@ -366,7 +662,7 @@ pub fn resolve_google(store: &mut Store) -> Result<()> {
 pub fn resolve_codex(store: &mut Store) -> Result<()> {
     apply_resolved(
         store,
-        |conn| Ok((load_codex_requests(conn)?, load_readings(conn, "tool = 'codex'", |limit, _| limit == MAIN_LIMIT, 0)?)),
+        |conn| Ok((load_codex_requests(conn)?, load_readings(conn, "provider = 'openai' AND tool = 'codex'", |limit, _| limit == MAIN_LIMIT, 0)?)),
         |(requests, readings)| compute_codex(&requests, &readings),
         |tx, (event_updates, limit_updates)| apply_row_updates(tx, &event_updates, &limit_updates),
     )
@@ -743,7 +1039,7 @@ type OwnerSpan = (i64, i64, Option<String>);
 
 enum ClaudeData {
     Single {
-        id: String,
+        id: Option<String>,
         needs_events: bool,
         needs_limits: bool,
     },
@@ -757,28 +1053,32 @@ enum ClaudeData {
 }
 
 enum ClaudePlan {
-    Single { id: String, needs_events: bool, needs_limits: bool },
+    Single { id: Option<String>, needs_events: bool, needs_limits: bool },
     Rows(RowUpdates),
 }
 
 fn load_claude_data(conn: &rusqlite::Connection) -> Result<ClaudeData> {
-    // only a weekly window marks an account's window: a five-hour reading alone (the line Claude
-    // Code logs at a five-hour limit) would look like a window of its own
-    let readings = load_readings(conn, "provider = 'anthropic'", |limit, window| limit.is_empty() && matches!(window, "five_hour" | "seven_day"), 7 * 24 * 60)?;
-
-    // every account any evidence names
-    let distinct = |sql: &str| -> Result<Vec<String>> { conn.prepare(sql)?.query_map([], |r| r.get(0))?.collect() };
-    let mut known: HashSet<String> = readings.iter().filter_map(|r| r.account.clone()).collect();
+    // Check distinct named accounts BEFORE loading all `limit_snapshot` and `usage_event` rows
+    // into memory: 0- or 1-account archives skip the multi-account resolver and full-history reads.
+    let distinct = |sql: &str| -> Result<Vec<String>> { conn.prepare_cached(sql)?.query_map([], |r| r.get(0))?.collect() };
+    let mut known: HashSet<String> = distinct("SELECT DISTINCT account FROM limit_snapshot WHERE provider = 'anthropic' AND account != ''")?.into_iter().collect();
     known.extend(distinct("SELECT DISTINCT creator FROM usage_event WHERE tool = 'claude_code' AND creator IS NOT NULL")?);
     known.extend(distinct("SELECT DISTINCT account FROM account_session WHERE tool = 'claude_code'")?);
     known.extend(distinct("SELECT DISTINCT account FROM signin_span WHERE account IS NOT NULL")?);
-    if known.len() == 1
-        && let Some(id) = known.into_iter().next()
-    {
-        let needs_events: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM usage_event WHERE tool = 'claude_code' AND owner IS NOT ?1)", [&id], |r| r.get(0))?;
-        let needs_limits: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM limit_snapshot WHERE provider = 'anthropic' AND owner IS NOT ?1)", [&id], |r| r.get(0))?;
+    if known.len() <= 1 {
+        let id = known.into_iter().next();
+        let needs_events: bool = conn
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM usage_event WHERE tool = 'claude_code' AND owner IS NOT ?1)")?
+            .query_row([&id], |r| r.get(0))?;
+        let needs_limits: bool = conn
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM limit_snapshot WHERE provider = 'anthropic' AND owner IS NOT ?1)")?
+            .query_row([&id], |r| r.get(0))?;
         return Ok(ClaudeData::Single { id, needs_events, needs_limits });
     }
+
+    // only a weekly window marks an account's window: a five-hour reading alone (the line Claude
+    // Code logs at a five-hour limit) would look like a window of its own
+    let readings = load_readings(conn, "provider = 'anthropic'", |limit, window| limit.is_empty() && matches!(window, "five_hour" | "seven_day"), 7 * 24 * 60)?;
 
     let requests: Vec<ClaudeRequest> = conn
         .prepare("SELECT rowid, ts_ms, session_id, request_id, client, creator, owner FROM usage_event WHERE tool = 'claude_code' ORDER BY ts_ms, rowid")?

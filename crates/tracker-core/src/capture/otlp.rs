@@ -428,6 +428,38 @@ impl Drop for Slot {
     }
 }
 
+/// Returns `true` when every event in `events` naming a `creator` belongs to a `(session_id, creator)`
+/// pair already present in `usage_event` at or before `ts_ms`, with no conflicting creator on any
+/// shared `request_id`. In that steady-state case, stamping `owner = creator` directly on the batch
+/// and matching `request_id` rows is exact and avoids a full `resolve_claude` scan.
+fn can_stamp_otlp_directly(conn: &rusqlite::Connection, events: &[UsageEvent]) -> rusqlite::Result<bool> {
+    // Unary `+tool` keeps SQLite on `usage_event_session` / `usage_event_req` instead of scanning
+    // every Claude row via `usage_event_tool_owner(tool)`.
+    let mut seen_session = conn.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM usage_event WHERE +tool = 'claude_code' AND session_id = ?1 AND creator = ?2 AND ts_ms <= ?3)",
+    )?;
+    let mut conflict_req = conn.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM usage_event WHERE +tool = 'claude_code' AND request_id = ?1 AND creator IS NOT NULL AND creator <> ?2)",
+    )?;
+    let mut batch_reqs: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    for e in events {
+        let Some(creator) = e.creator.as_deref() else { return Ok(false) };
+        let Some(sid) = e.session_id.as_deref() else { return Ok(false) };
+        if !seen_session.query_row(rusqlite::params![sid, creator, e.ts_ms], |r| r.get::<_, bool>(0))? {
+            return Ok(false);
+        }
+        if let Some(rid) = e.request_id.as_deref() {
+            if batch_reqs.insert(rid, creator).is_some_and(|prev| prev != creator) {
+                return Ok(false);
+            }
+            if conflict_req.query_row(rusqlite::params![rid, creator], |r| r.get::<_, bool>(0))? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// The HTTP status: 503 asks the exporter to send the batch again (the archive was busy), 400
 /// tells it the body was not OTLP JSON.
 fn store_batch(store: &mut Store, body: &[u8], st: &ReceiverStats, on_events: &impl Fn(usize)) -> u16 {
@@ -436,17 +468,32 @@ fn store_batch(store: &mut Store, body: &[u8], st: &ReceiverStats, on_events: &i
     if events.is_empty() {
         return 200;
     }
+    let has_creator = events.iter().any(|e| e.creator.is_some());
     let stored = store.transaction().and_then(|mut tx| {
+        let direct = has_creator && can_stamp_otlp_directly(tx.conn(), &events)?;
         tx.upsert_events(&events)?;
-        tx.commit()
+        if direct {
+            let mut by_key = tx.conn().prepare_cached("UPDATE usage_event SET owner = ?1 WHERE key = ?2 AND owner IS NOT ?1")?;
+            let mut by_req = tx.conn().prepare_cached(
+                "UPDATE usage_event SET owner = ?1 WHERE +tool = 'claude_code' AND request_id = ?2 AND creator IS NULL AND owner IS NOT ?1",
+            )?;
+            for e in &events {
+                if let Some(creator) = e.creator.as_deref() {
+                    by_key.execute(rusqlite::params![creator, e.key])?;
+                    if let Some(rid) = e.request_id.as_deref() {
+                        by_req.execute(rusqlite::params![creator, rid])?;
+                    }
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(direct)
     });
     match stored {
-        Ok(()) => {
+        Ok(direct) => {
             // an event's organization names its request's account; nothing else would settle it
             // if no log or limit read follows
-            if events.iter().any(|e| e.creator.is_some())
-                && let Err(e) = crate::accounts::resolve_claude(store)
-            {
+            if has_creator && !direct && let Err(e) = crate::accounts::resolve_claude(store) {
                 log::warn!("claude accounts not resolved after telemetry: {e}");
             }
             st.events.fetch_add(events.len() as u64, Ordering::Relaxed);
@@ -715,5 +762,84 @@ mod tests {
             assert_eq!(ev.len(), 1, "{raw}");
             assert_eq!(ev[0].model, want, "{raw}");
         }
+    }
+
+    #[test]
+    fn steady_state_otlp_batch_stamps_owner_directly_and_falls_back_on_new_session_or_conflict() {
+        let mut store = Store::open_in_memory().unwrap();
+        let st = ReceiverStats::default();
+        let org_a = crate::model::claude_account("7c8d9e0f-1a2b-4c3d-9e4f-5a6b7c8d9e0f");
+        let org_b_uuid = "11111111-2222-4333-8444-555555555555";
+        let org_b = crate::model::claude_account(org_b_uuid);
+
+        let make_batch = |req_id: &str, sess: &str, org_uuid: &str, ts: &str| {
+            let mut doc = sample(req_id, "claude-haiku-4-5", 10);
+            let attrs = doc["resourceLogs"][0]["scopeLogs"][0]["logRecords"][1]["attributes"].as_array_mut().unwrap();
+            for a in attrs.iter_mut() {
+                match a["key"].as_str() {
+                    Some("session.id") => a["value"]["stringValue"] = json!(sess),
+                    Some("organization.id") => a["value"]["stringValue"] = json!(org_uuid),
+                    Some("event.timestamp") => a["value"]["stringValue"] = json!(ts),
+                    _ => {}
+                }
+            }
+            doc
+        };
+
+        // First event for sess-1 is unseen -> direct fast path returns false and falls back to resolve_claude.
+        let b1 = make_batch("req_1", "sess-1", "7C8D9E0F-1A2B-4C3D-9E4F-5A6B7C8D9E0F", "2026-10-02T17:25:50.000Z");
+        assert!(!can_stamp_otlp_directly(store.conn(), &parse_logs(&b1)).unwrap());
+        assert_eq!(store_batch(&mut store, b1.to_string().as_bytes(), &st, &|_| {}), 200);
+        let owner_of = |s: &Store, key: &str| -> Option<String> { s.conn().query_row("SELECT owner FROM usage_event WHERE key = ?1", [key], |r| r.get(0)).unwrap() };
+        assert_eq!(owner_of(&store, "otel:req_1"), Some(org_a.clone()));
+
+        // Insert a matching exact JSONL row for req_2 (creator = None, owner = None).
+        {
+            let mut exact = parse_logs(&make_batch("req_2", "sess-1", "7C8D9E0F-1A2B-4C3D-9E4F-5A6B7C8D9E0F", "2026-10-02T17:26:00.000Z")).pop().unwrap();
+            exact.key = "cc:msg_2".into();
+            exact.accuracy = Accuracy::Exact;
+            exact.creator = None;
+            exact.client = Some("cli".into());
+            let mut tx = store.transaction().unwrap();
+            tx.upsert_events(&[exact]).unwrap();
+            tx.commit().unwrap();
+        }
+        assert_eq!(owner_of(&store, "cc:msg_2"), None);
+
+        // Second event on the same (sess-1, org_a) at a later timestamp takes the direct path and stamps both rows.
+        let b2 = make_batch("req_2", "sess-1", "7C8D9E0F-1A2B-4C3D-9E4F-5A6B7C8D9E0F", "2026-10-02T17:26:00.000Z");
+        assert!(can_stamp_otlp_directly(store.conn(), &parse_logs(&b2)).unwrap());
+        assert_eq!(store_batch(&mut store, b2.to_string().as_bytes(), &st, &|_| {}), 200);
+        assert_eq!(owner_of(&store, "otel:req_2"), Some(org_a.clone()));
+        assert_eq!(owner_of(&store, "cc:msg_2"), Some(org_a.clone()));
+
+        // A new session on org_b falls back to resolve_claude (cannot stamp directly).
+        let b3 = make_batch("req_3", "sess-2", org_b_uuid, "2026-10-02T17:27:00.000Z");
+        assert!(!can_stamp_otlp_directly(store.conn(), &parse_logs(&b3)).unwrap());
+        assert_eq!(store_batch(&mut store, b3.to_string().as_bytes(), &st, &|_| {}), 200);
+        assert_eq!(owner_of(&store, "otel:req_3"), Some(org_b.clone()));
+
+        // Conflicting creator on an existing request_id refuses direct stamping.
+        let b_conflict = make_batch("req_2", "sess-2", org_b_uuid, "2026-10-02T17:28:00.000Z");
+        assert!(!can_stamp_otlp_directly(store.conn(), &parse_logs(&b_conflict)).unwrap());
+
+        // Verify all three OTLP fast-path statements stay on session/request indexes (never scanning usage_event_tool_owner).
+        let plan = |sql: &str| -> String {
+            store
+                .conn()
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([], |r| r.get::<_, String>(3))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect::<Vec<_>>()
+                .join(" | ")
+        };
+        let p_sess = plan("SELECT EXISTS (SELECT 1 FROM usage_event WHERE +tool = 'claude_code' AND session_id = 's' AND creator = 'c' AND ts_ms <= 1)");
+        let p_conf = plan("SELECT EXISTS (SELECT 1 FROM usage_event WHERE +tool = 'claude_code' AND request_id = 'r' AND creator IS NOT NULL AND creator <> 'c')");
+        let p_upd = plan("UPDATE usage_event SET owner = 'c' WHERE +tool = 'claude_code' AND request_id = 'r' AND creator IS NULL AND owner IS NOT 'c'");
+        assert!(p_sess.contains("usage_event_session") && !p_sess.contains("usage_event_tool_owner"), "{p_sess}");
+        assert!(p_conf.contains("usage_event_req") && !p_conf.contains("usage_event_tool_owner"), "{p_conf}");
+        assert!(p_upd.contains("usage_event_req") && !p_upd.contains("usage_event_tool_owner"), "{p_upd}");
     }
 }

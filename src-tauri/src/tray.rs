@@ -226,14 +226,18 @@ fn limits_views(app: &AppHandle, now_ms: i64) -> Option<Vec<analytics::LimitView
     let state = app.state::<AppState>();
     let store = state.db();
     let book = state.book.read().unwrap();
-    analytics::limits_view(&store, &book, now_ms, &[]).ok()
+    analytics::limits_summary(&store, &book, now_ms, &[]).ok()
 }
 
 fn readings_from(views: &[analytics::LimitView], s: &Settings) -> Vec<Reading> {
     let providers = crate::commands::enabled_providers(s);
     views
         .iter()
-        .filter(|v| (v.active || v.account.is_some()) && providers.contains(&v.provider) && matches!(v.window.as_str(), "five_hour" | "seven_day" | "seven_day_fable"))
+        .filter(|v| {
+            (v.active || v.account.is_some())
+                && providers.contains(&v.provider)
+                && matches!(v.window.as_str(), "five_hour" | "one_day" | "seven_day" | "thirty_day" | "seven_day_fable")
+        })
         .filter(|v| matches!(v.state, LimitState::Fresh | LimitState::Behind))
         .filter_map(|v| {
             let (fills_at_ms, at_reset) = match &v.forecast {
@@ -270,7 +274,7 @@ pub(crate) fn readings(app: &AppHandle, s: &Settings) -> Option<Vec<Reading>> {
 /// week (Claude's Fable) leaves the others usable, so it stays out.
 pub(crate) fn current_limits(readings: &[Reading]) -> Vec<Current> {
     let mut out: Vec<Current> = Vec::new();
-    for r in readings.iter().filter(|r| r.active && (r.window == "five_hour" || r.window == "seven_day")) {
+    for r in readings.iter().filter(|r| r.active && matches!(r.window.as_str(), "five_hour" | "one_day" | "seven_day" | "thirty_day")) {
         // the icon has no room for a lock: five hours behind a full week show as full
         let c = Current { provider: r.provider, window: r.window.clone(), used: if r.blocked { 100.0 } else { r.used }, behind: r.behind, blocked: r.blocked };
         match out.iter_mut().find(|x| x.provider == c.provider && x.window == c.window) {
@@ -288,38 +292,64 @@ pub(crate) fn usage(app: &AppHandle, s: &Settings) -> Option<([Usage; 3], Option
     let providers = crate::commands::enabled_providers(s);
     let opencode = s.enabled_sources.contains(&SourceId::OpenCode);
     let store = state.db();
-    let book = state.book.read().unwrap();
     let now = chrono::Utc::now().timestamp_millis();
     let starts = [Period::Today, Period::Days7, Period::Month1].map(|p| analytics::period_range(p, &chrono::Local, now, None).from_ms);
+    let providers_mask = u8::from(providers.contains(&Provider::Anthropic))
+        | (u8::from(providers.contains(&Provider::OpenAI)) << 1)
+        | (u8::from(providers.contains(&Provider::Google)) << 2);
+    let key = store.change_token().ok().map(|change_token| crate::state::UsageCacheKey {
+        change_token,
+        price_gen: state.price_gen.load(Ordering::Acquire),
+        minute_bucket: now / 60_000,
+        starts,
+        providers_mask,
+        opencode,
+    });
+    if let Some(ref k) = key {
+        let cache = state.read_cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((cached_key, val)) = &cache.tray_usage
+            && cached_key == k
+        {
+            return Some(*val);
+        }
+    }
+    let book = state.book.read().unwrap();
     let mut out = [Usage::default(); 3];
     let mut oc = [Usage::default(); 3];
     let mut sessions: [std::collections::HashSet<String>; 3] = Default::default();
     let mut oc_sessions: [std::collections::HashSet<String>; 3] = Default::default();
-    for e in store.events_between(starts[2], now + 1).ok()? {
-        if !e.tool.provider().map_or(opencode, |p| providers.contains(&p)) {
-            continue;
-        }
-        let cost = book.cost(&tracker_core::pricing::CostInput {
-            model: &e.model,
-            tokens: &e.tokens,
-            request_input: e.request_input,
-            web_search_requests: e.web_search,
-            speed: e.speed.as_deref(),
-            inference_geo: e.inference_geo.as_deref(),
-            ts_ms: Some(e.ts_ms),
-        });
-        let c = cost.as_ref().map(|c| c.total());
-        for i in (0..3).filter(|&i| e.ts_ms >= starts[i]) {
-            add(&mut out[i], &mut sessions[i], &e, c);
-            if e.tool == Tool::OpenCode {
-                add(&mut oc[i], &mut oc_sessions[i], &e, c);
+    store
+        .for_each_event_between(starts[2], now + 1, |e| {
+            if !e.tool.provider().map_or(opencode, |p| providers.contains(&p)) {
+                return;
             }
-        }
-    }
+            let cost = book.cost(&tracker_core::pricing::CostInput {
+                model: &e.model,
+                tokens: &e.tokens,
+                request_input: e.request_input,
+                web_search_requests: e.web_search,
+                speed: e.speed.as_deref(),
+                inference_geo: e.inference_geo.as_deref(),
+                ts_ms: Some(e.ts_ms),
+            });
+            let c = cost.as_ref().map(|c| c.total());
+            for i in (0..3).filter(|&i| e.ts_ms >= starts[i]) {
+                add(&mut out[i], &mut sessions[i], &e, c);
+                if e.tool == Tool::OpenCode {
+                    add(&mut oc[i], &mut oc_sessions[i], &e, c);
+                }
+            }
+        })
+        .ok()?;
     for (u, ids) in out.iter_mut().zip(&sessions).chain(oc.iter_mut().zip(&oc_sessions)) {
         u.sessions = ids.len() as u64;
     }
-    Some((out, opencode.then_some(oc)))
+    let result = (out, opencode.then_some(oc));
+    if let Some(k) = key {
+        let mut cache = state.read_cache.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.tray_usage = Some((k, result));
+    }
+    Some(result)
 }
 
 fn add(u: &mut Usage, sessions: &mut std::collections::HashSet<String>, e: &EventRow, cost: Option<f64>) {
@@ -343,15 +373,15 @@ pub(crate) fn data(app: &AppHandle, s: &Settings, cfg: &TraySettings, readings: 
 /// Each account's short name: the user's, else "Account" and its number among its provider's
 /// accounts in order of first use, as the Limits page numbers them.
 pub(crate) fn account_tags(app: &AppHandle, s: &Settings) -> std::collections::HashMap<String, String> {
-    let list = tracker_core::accounts::accounts(&app.state::<AppState>().db()).unwrap_or_default();
+    let state = app.state::<AppState>();
+    let list = crate::commands::known_accounts_cached(&state, &state.db()).unwrap_or_default();
     let mut counts: std::collections::HashMap<Provider, usize> = std::collections::HashMap::new();
     list.into_iter()
-        .filter_map(|a| Some((a.provider, a.id?)))
-        .map(|(provider, id)| {
-            let n = counts.entry(provider).or_default();
+        .map(|a| {
+            let n = counts.entry(a.provider).or_default();
             *n += 1;
-            let tag = s.account_names.get(&id).cloned().unwrap_or_else(|| format!("{} {n}", if turkish(s) { "Hesap" } else { "Account" }));
-            (id, tag)
+            let tag = s.account_names.get(&a.id).cloned().unwrap_or_else(|| format!("{} {n}", if turkish(s) { "Hesap" } else { "Account" }));
+            (a.id, tag)
         })
         .collect()
 }
@@ -475,7 +505,7 @@ fn tooltip(limits: &[Current], s: &Settings, update: Option<&str>, cache: Option
     let mut lines = vec!["AI Usage Tracker".to_owned()];
     for (p, name) in [(Provider::Anthropic, "Claude"), (Provider::OpenAI, "Codex"), (Provider::Google, "Antigravity")] {
         let mut parts = Vec::new();
-        for (w, en, tr_) in [("five_hour", "5h", "5 sa"), ("seven_day", "week", "haftalık")] {
+        for (w, en, tr_) in [("five_hour", "5h", "5 sa"), ("one_day", "day", "günlük"), ("seven_day", "week", "haftalık"), ("thirty_day", "30d", "30 günlük")] {
             let Some(c) = limits.iter().find(|c| c.provider == p && c.window == w) else { continue };
             if c.blocked {
                 parts.push(if tr { format!("{tr_} 🔒 haftalık dolu") } else { format!("{en} 🔒 week full") });

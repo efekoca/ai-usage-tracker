@@ -26,6 +26,8 @@
 use super::{ParseOutput, SubagentLink};
 use crate::model::{Accuracy, Tokens, Tool, ToolCall, UsageEvent};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -120,7 +122,6 @@ fn text(buf: &[u8], field: u64) -> Option<String> {
     msg(buf, field).and_then(|b| std::str::from_utf8(b).ok()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
-/// `google.protobuf.Timestamp` → epoch milliseconds.
 /// More tokens than any real request has; a larger count means a damaged record.
 const MAX_COUNT: u64 = 1_000_000_000_000;
 
@@ -348,6 +349,8 @@ impl Snapshot {
         }
         let conn = Connection::open_with_flags(&copy, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)
             .map_err(std::io::Error::other)?;
+        // Avoid writing the WAL back into the throwaway temp copy right before `TempDir` deletes it.
+        let _ = conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
         snap.conn = Some(conn);
         Ok(snap)
     }
@@ -501,11 +504,15 @@ struct Step {
 }
 
 pub fn parse_file(path: &Path) -> std::io::Result<ParseOutput> {
-    read(path, None).map_err(std::io::Error::other)
+    read(path, None, &Value::Null).map_err(std::io::Error::other)
 }
 
 pub fn parse_file_with_cache(path: &Path, cache: &mut SummaryCache) -> std::io::Result<ParseOutput> {
-    read(path, Some(cache)).map_err(std::io::Error::other)
+    read(path, Some(cache), &Value::Null).map_err(std::io::Error::other)
+}
+
+pub fn parse_file_with_state(path: &Path, cache: Option<&mut SummaryCache>, state: &Value) -> std::io::Result<ParseOutput> {
+    read(path, cache, state).map_err(std::io::Error::other)
 }
 
 /// The summary DB written after a subagent's own conversation: its links alone, so a parent named
@@ -513,18 +520,147 @@ pub fn parse_file_with_cache(path: &Path, cache: &mut SummaryCache) -> std::io::
 /// A read that fails (the database is locked or busy) is an error, so the file is read again next
 /// time rather than taken as naming no one.
 pub fn parse_summary(path: &Path) -> std::io::Result<ParseOutput> {
-    read_summary(path, None)
+    read_summary(path, None, &Value::Null)
 }
 
 pub fn parse_summary_with_cache(path: &Path, cache: &mut SummaryCache) -> std::io::Result<ParseOutput> {
-    read_summary(path, Some(cache))
+    read_summary(path, Some(cache), &Value::Null)
 }
 
-fn read_summary(path: &Path, cache: Option<&mut SummaryCache>) -> std::io::Result<ParseOutput> {
+pub fn parse_summary_with_state(path: &Path, cache: Option<&mut SummaryCache>, state: &Value) -> std::io::Result<ParseOutput> {
+    read_summary(path, cache, state)
+}
+
+const DIGEST_KEY: &str = "digest";
+/// Bump whenever `output_digest` or the Antigravity parser changes any emitted field so stored
+/// checkpoints re-write updated columns without needing a separate DB migration.
+const DIGEST_VERSION: u32 = 1;
+
+fn hash_str(h: &mut Sha256, s: &str) {
+    h.update((s.len() as u64).to_le_bytes());
+    h.update(s.as_bytes());
+}
+
+fn hash_opt_str(h: &mut Sha256, s: Option<&str>) {
+    match s {
+        Some(v) => {
+            h.update([1u8]);
+            hash_str(h, v);
+        }
+        None => h.update([0u8]),
+    }
+}
+
+fn hash_opt_i64(h: &mut Sha256, v: Option<i64>) {
+    match v {
+        Some(n) => {
+            h.update([1u8]);
+            h.update(n.to_le_bytes());
+        }
+        None => h.update([0u8]),
+    }
+}
+
+fn hash_links(h: &mut Sha256, links: &[SubagentLink]) {
+    h.update((links.len() as u64).to_le_bytes());
+    for l in links {
+        hash_str(h, &l.events);
+        hash_str(h, &l.calls);
+        hash_str(h, &l.thread);
+        hash_str(h, &l.session);
+        hash_opt_str(h, l.agent.as_deref());
+    }
+}
+
+/// Stable SHA-256 digest of every record an Antigravity parse writes to SQLite. When the live
+/// database changes only non-usage state (e.g. UI/WAL metadata), matching the previous digest lets
+/// ingestion skip redundant SQLite upserts and avoid spurious `data-changed` broadcasts.
+fn output_digest(out: &ParseOutput) -> String {
+    let mut h = Sha256::new();
+    h.update(DIGEST_VERSION.to_le_bytes());
+    h.update((out.events.len() as u64).to_le_bytes());
+    for e in &out.events {
+        hash_str(&mut h, &e.key);
+        h.update(e.ts_ms.to_le_bytes());
+        hash_str(&mut h, e.tool.as_str());
+        hash_opt_str(&mut h, e.client.as_deref());
+        hash_str(&mut h, &e.model);
+        hash_opt_str(&mut h, e.project_path.as_deref());
+        hash_opt_str(&mut h, e.session_id.as_deref());
+        for n in [
+            e.tokens.input,
+            e.tokens.cache_read,
+            e.tokens.cache_write,
+            e.tokens.cache_write_1h,
+            e.tokens.output,
+            e.tokens.reasoning,
+            e.request_input,
+        ] {
+            h.update(n.to_le_bytes());
+        }
+        h.update(e.web_search_requests.to_le_bytes());
+        hash_opt_str(&mut h, e.speed.as_deref());
+        hash_opt_str(&mut h, e.service_tier.as_deref());
+        hash_opt_str(&mut h, e.inference_geo.as_deref());
+        hash_opt_str(&mut h, e.request_id.as_deref());
+        hash_str(&mut h, e.accuracy.as_str());
+        hash_str(&mut h, &e.source);
+        hash_opt_str(&mut h, e.branch.as_deref());
+        hash_opt_str(&mut h, e.agent.as_deref());
+        hash_opt_str(&mut h, e.thread_id.as_deref());
+        hash_opt_i64(&mut h, e.limit_reset);
+        hash_opt_str(&mut h, e.creator.as_deref());
+        hash_opt_str(&mut h, e.turn.as_deref());
+    }
+    h.update((out.tool_calls.len() as u64).to_le_bytes());
+    for c in &out.tool_calls {
+        hash_str(&mut h, &c.key);
+        h.update(c.ts_ms.to_le_bytes());
+        hash_str(&mut h, c.tool.as_str());
+        hash_opt_str(&mut h, c.session_id.as_deref());
+        hash_opt_str(&mut h, c.project_path.as_deref());
+        hash_opt_str(&mut h, c.agent.as_deref());
+        hash_str(&mut h, &c.name);
+        h.update([match c.failed {
+            None => 0u8,
+            Some(false) => 1u8,
+            Some(true) => 2u8,
+        }]);
+        hash_opt_str(&mut h, c.turn.as_deref());
+        hash_opt_str(&mut h, c.request.as_deref());
+    }
+    hash_links(&mut h, &out.links);
+    h.update((out.stale_events.len() as u64).to_le_bytes());
+    for k in &out.stale_events {
+        hash_str(&mut h, k);
+    }
+    let bytes = h.finalize();
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+fn apply_digest(out: &mut ParseOutput, prev_state: &Value) {
+    let digest = output_digest(out);
+    let unchanged = prev_state.get("_hold_until").is_none()
+        && prev_state.get(DIGEST_KEY).and_then(Value::as_str) == Some(digest.as_str());
+    out.state = serde_json::json!({ DIGEST_KEY: digest });
+    if unchanged {
+        out.events.clear();
+        out.tool_calls.clear();
+        out.links.clear();
+        out.stale_events.clear();
+    }
+}
+
+fn read_summary(path: &Path, cache: Option<&mut SummaryCache>, prev_state: &Value) -> std::io::Result<ParseOutput> {
     let mut out = ParseOutput::default();
     let data_dir = path.parent().unwrap_or(Path::new(""));
     let links_from = |found: &SubagentMap| {
-        found
+        let mut links: Vec<SubagentLink> = found
             .iter()
             .map(|(conversation, (parent, agent))| SubagentLink {
                 events: format!("ag:{conversation}:"),
@@ -533,7 +669,9 @@ fn read_summary(path: &Path, cache: Option<&mut SummaryCache>) -> std::io::Resul
                 session: parent.clone(),
                 agent: agent.clone(),
             })
-            .collect()
+            .collect();
+        links.sort_by(|a, b| a.thread.cmp(&b.thread).then(a.session.cmp(&b.session)).then(a.agent.cmp(&b.agent)));
+        links
     };
     match cache {
         Some(c) => match c.for_summary(data_dir).map_err(std::io::Error::other)? {
@@ -545,10 +683,11 @@ fn read_summary(path: &Path, cache: Option<&mut SummaryCache>) -> std::io::Resul
             None => out.warn("antigravity_summary_unknown"),
         },
     }
+    apply_digest(&mut out, prev_state);
     Ok(out)
 }
 
-fn read(path: &Path, cache: Option<&mut SummaryCache>) -> Result<ParseOutput, Box<dyn std::error::Error + Send + Sync>> {
+fn read(path: &Path, cache: Option<&mut SummaryCache>, prev_state: &Value) -> Result<ParseOutput, Box<dyn std::error::Error + Send + Sync>> {
     let mut out = ParseOutput::default();
     let id = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let data_dir = path.parent().and_then(Path::parent).unwrap_or(Path::new(""));
@@ -735,6 +874,7 @@ fn read(path: &Path, cache: Option<&mut SummaryCache>) -> Result<ParseOutput, Bo
         });
     }
     out.next_offset = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    apply_digest(&mut out, prev_state);
     Ok(out)
 }
 

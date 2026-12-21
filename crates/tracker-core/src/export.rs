@@ -104,9 +104,9 @@ where
 
     let mut rows: Vec<Row> = Vec::new();
     let mut daily: std::collections::BTreeMap<(String, String, String, Option<i64>, String), Row> = Default::default();
-    for e in store.events_between(range.from_ms, range.to_ms)? {
+    store.for_each_event_between(range.from_ms, range.to_ms, |e| {
         if !filter.matches(&e) {
-            continue;
+            return;
         }
         let cost = book
             .cost(&CostInput {
@@ -156,7 +156,7 @@ where
                 };
             }
         }
-    }
+    })?;
     if granularity == Granularity::Daily {
         rows = daily.into_values().collect();
     }

@@ -1,6 +1,8 @@
 mod alerts;
 mod caches;
 mod cli;
+#[cfg(target_os = "macos")]
+pub mod macos_alloc;
 mod opener;
 mod refresh;
 mod resume;
@@ -27,8 +29,8 @@ mod windows;
 mod worker;
 
 use settings::Settings;
-use state::{load_price_book, AppState, ScanStatus};
-use std::sync::atomic::{AtomicBool, Ordering};
+use state::{load_price_book, AppState, ReadCache, ScanStatus};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 use tauri::{Manager, RunEvent};
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
@@ -285,7 +287,6 @@ fn relaunched_outside_package() -> bool {
     false
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// Wayland lets no app place its windows, keep one on top or grab a key for itself, so under a
 /// Wayland session the app runs through XWayland, which allows all three. GTK falls back to
 /// Wayland when XWayland cannot be reached, and `GDK_BACKEND` overrides the choice.
@@ -385,6 +386,7 @@ fn database_failed(app: &tauri::AppHandle, data_dir: &std::path::Path, error: &t
     app.dialog().message(text).title(title).kind(MessageDialogKind::Error).show(move |_| handle.exit(1));
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "linux")]
     prefer_xwayland();
@@ -452,7 +454,9 @@ pub fn run() {
                 store: Mutex::new(store),
                 book: RwLock::new(book),
                 pricing_origin: RwLock::new(origin),
+                price_gen: AtomicU64::new(0),
                 prices: Mutex::new(prices::PriceStatus::default()),
+                read_cache: Mutex::new(ReadCache::default()),
                 settings: RwLock::new(settings.clone()),
                 status: Mutex::new(ScanStatus::default()),
                 worker,

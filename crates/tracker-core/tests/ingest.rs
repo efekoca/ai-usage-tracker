@@ -1912,3 +1912,81 @@ fn ingest_records_written_counts_turns_limit_stops_and_carried_sessions() {
     assert_eq!(r4.records, 1, "limit stop increments read.records");
     assert_eq!(store.limit_stops(id, 0, i64::MAX).unwrap().len(), 1);
 }
+
+#[test]
+fn pruned_project_ids_are_never_reused_by_new_projects_or_backup_merge() {
+    use tracker_core::model::{Accuracy, Tokens, Tool, UsageEvent};
+
+    let ev = |key: &str, path: &str| UsageEvent {
+        key: key.into(),
+        ts_ms: 1_794_217_860_000,
+        tool: Tool::ClaudeCode,
+        client: Some("cli".into()),
+        model: "claude-sonnet-4-5".into(),
+        project_path: Some(path.into()),
+        session_id: Some("s1".into()),
+        tokens: Tokens { input: 10, output: 5, ..Default::default() },
+        request_input: 10,
+        web_search_requests: 0,
+        speed: None,
+        service_tier: None,
+        inference_geo: None,
+        request_id: None,
+        accuracy: Accuracy::Exact,
+        source: "test".into(),
+        branch: None,
+        agent: None,
+        thread_id: None,
+        limit_reset: None,
+        creator: None,
+        turn: None,
+    };
+
+    let mut store = Store::open_in_memory().unwrap();
+    {
+        let mut tx = store.transaction().unwrap();
+        tx.upsert_events(&[ev("e1", "/work/alpha"), ev("e2", "/work/beta")]).unwrap();
+        tx.commit().unwrap();
+    }
+    let id_of = |s: &Store, path: &str| -> i64 { s.conn().query_row("SELECT id FROM project WHERE path = ?1", [path], |r| r.get(0)).unwrap() };
+    let id_a = id_of(&store, "/work/alpha");
+    let id_b = id_of(&store, "/work/beta");
+    assert_eq!((id_a, id_b), (1, 2));
+
+    // Delete beta's events and prune the empty project (highest id = 2).
+    store.conn().execute("DELETE FROM usage_event WHERE key = 'e2'", []).unwrap();
+    store.prune_projects().unwrap();
+
+    // Inserting a new unrelated project must NOT reuse id 2 (which may still be referenced by a budget or marker).
+    {
+        let mut tx = store.transaction().unwrap();
+        tx.upsert_events(&[ev("e3", "/work/gamma")]).unwrap();
+        tx.commit().unwrap();
+    }
+    let id_c = id_of(&store, "/work/gamma");
+    assert_eq!(id_c, 3, "new project skips pruned id 2");
+
+    // Merging a backup with another unseen project after pruning gamma must also respect the high-water mark.
+    store.conn().execute("DELETE FROM usage_event WHERE key = 'e3'", []).unwrap();
+    store.prune_projects().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let backup = dir.path().join("backup.db");
+    {
+        let mut src = Store::open(&backup).unwrap();
+        let mut tx = src.transaction().unwrap();
+        tx.upsert_events(&[ev("e4", "/work/delta")]).unwrap();
+        tx.commit().unwrap();
+    }
+    store.merge_from(&backup).unwrap();
+    let id_d = id_of(&store, "/work/delta");
+    assert_eq!(id_d, 4, "merged project skips pruned id 3 too");
+
+    // Wiping all data resets the high-water mark cleanly.
+    store.wipe_data_and(|_| Ok(())).unwrap();
+    {
+        let mut tx = store.transaction().unwrap();
+        tx.upsert_events(&[ev("e5", "/work/fresh")]).unwrap();
+        tx.commit().unwrap();
+    }
+    assert_eq!(id_of(&store, "/work/fresh"), 1);
+}

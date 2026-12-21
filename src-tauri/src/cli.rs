@@ -464,7 +464,7 @@ where
         .collect();
     // the account in use, as the widget and the menu bar show it
     let providers = matching_providers(settings, filter);
-    let limits: Vec<Value> = analytics::limits_view(store, book, now_ms, &settings.thresholds)?
+    let limits: Vec<Value> = analytics::limits_summary(store, book, now_ms, &settings.thresholds)?
         .into_iter()
         .filter(|l| l.active && providers.contains(&l.provider))
         .map(|l| {
@@ -575,7 +575,7 @@ where
     if filter.projects.is_empty() {
         let providers = matching_providers(settings, filter);
         let remaining = settings.limit_display == "remaining";
-        let views = analytics::limits_view(store, book, now_ms, &settings.thresholds)?;
+        let views = analytics::limits_summary(store, book, now_ms, &settings.thresholds)?;
         // `(window_key, raw_effective_used_pct, formatted_text)`
         let mut by_provider: BTreeMap<Provider, Vec<(String, f64, String)>> = BTreeMap::new();
         for l in views.into_iter().filter(|l| l.active && providers.contains(&l.provider)) {
@@ -585,7 +585,9 @@ where
             let Some(used) = l.used_pct else { continue };
             let win = match l.window.as_str() {
                 "five_hour" => "5h",
+                "one_day" => "1d",
                 "seven_day" => "7d",
+                "thirty_day" => "30d",
                 _ => continue,
             };
             let effective_used = if l.blocked { 100.0 } else { used.clamp(0.0, 100.0) };
@@ -604,7 +606,13 @@ where
             }
         }
         for (p, mut items) in by_provider {
-            items.sort_by_key(|(w, _, _)| if w == "5h" { 0 } else { 1 });
+            items.sort_by_key(|(w, _, _)| match w.as_str() {
+                "5h" => 0,
+                "1d" => 1,
+                "7d" => 2,
+                "30d" => 3,
+                _ => 4,
+            });
             let joined = items.into_iter().map(|(_, _, s)| s).collect::<Vec<_>>().join(" ");
             parts.push(format!("{} {joined}", short_provider(p)));
         }
@@ -852,6 +860,29 @@ mod tests {
         // Unfiltered summary includes limits + Today totals
         let full_summary = build_summary(&store, &book, &settings, ("today", Period::Today), &Filter::default(), &[], now, &tz).unwrap();
         assert!(full_summary.starts_with("Cl 5h 46% | Today: 1.8K tok ($"), "{full_summary}");
+
+        // Daily (1d) and 30-day (30d) windows also render in canonical order in --summary
+        {
+            let mut tx = store.transaction().unwrap();
+            let mk = |window: &str, used: f64| LimitSnapshot {
+                ts_ms: now - 60_000,
+                provider: Provider::OpenAI,
+                tool: Tool::Codex,
+                account: None,
+                limit_id: "codex".into(),
+                window: window.into(),
+                used_pct: Some(used),
+                resets_at: Some(now / 1000 + 86_400),
+                status: None,
+                plan: Some("free".into()),
+                source: "test".into(),
+                accuracy: Accuracy::Exact,
+            };
+            tx.insert_limits(&[mk("thirty_day", 33.0), mk("one_day", 12.0)]).unwrap();
+            tx.commit().unwrap();
+        }
+        let codex_summary = build_summary(&store, &book, &settings, ("today", Period::Today), &codex_filter, &[], now, &tz).unwrap();
+        assert!(codex_summary.starts_with("Cx 1d 12% 30d 33% | codex (today):"), "{codex_summary}");
     }
 
     #[test]

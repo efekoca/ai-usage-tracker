@@ -24,6 +24,7 @@ pub fn start(app: AppHandle) {
     }
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(90)).await;
+        let mut failures = 0usize;
         loop {
             let state = app.state::<AppState>();
             if state.quitting.load(Ordering::SeqCst) {
@@ -35,13 +36,19 @@ pub fn start(app: AppHandle) {
             };
             // nothing goes out before the user finished the first setup, which says so
             if !onboarded {
+                failures = 0;
                 tokio::time::sleep(crate::updates::UNTIL_ONBOARDED).await;
                 continue;
             }
             if on {
-                let _ = check(&app).await;
+                match check(&app).await {
+                    Ok(_) => failures = 0,
+                    Err(_) => failures = failures.saturating_add(1),
+                }
+            } else {
+                failures = 0;
             }
-            tokio::time::sleep(EVERY).await;
+            tokio::time::sleep(crate::updates::next_delay(EVERY, failures)).await;
         }
     });
 }
@@ -104,6 +111,7 @@ fn take(app: &AppHandle, text: &str) -> Result<bool, String> {
     let (book, origin) = load_price_book(&state.data_dir);
     *held = book;
     *state.pricing_origin.write().unwrap() = origin;
+    state.bump_price_gen();
     drop(held);
     let _ = app.emit("data-changed", ());
     Ok(true)

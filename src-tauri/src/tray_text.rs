@@ -163,6 +163,10 @@ impl<Tz: TimeZone> Format<'_, Tz> {
                     ("seven_day_fable", _) => "Fable",
                     ("five_hour", true) => "5 sa",
                     ("five_hour", false) => "5h",
+                    ("one_day", true) => "gün",
+                    ("one_day", false) => "day",
+                    ("thirty_day", true) => "30 gün",
+                    ("thirty_day", false) => "30d",
                     (_, true) => "hafta",
                     (_, false) => "week",
                 };
@@ -173,6 +177,10 @@ impl<Tz: TimeZone> Format<'_, Tz> {
                     ("seven_day_fable", _) => "F",
                     ("five_hour", true) => "5s",
                     ("five_hour", false) => "5h",
+                    ("one_day", true) => "1g",
+                    ("one_day", false) => "1d",
+                    ("thirty_day", true) => "30g",
+                    ("thirty_day", false) => "30d",
                     (_, true) => "H",
                     (_, false) => "W",
                 };

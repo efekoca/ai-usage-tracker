@@ -231,6 +231,7 @@
             windows={shownW}
             fromMs={chartFrom}
             toMs={view.history.to_ms}
+            resetKey={`${loaded}:${win}:${chosen}:${acct}`}
             height={190}
             ariaLabel={limitWindow(nameOf(s), win)}
           />

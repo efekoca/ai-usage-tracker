@@ -16,9 +16,16 @@ use tracker_core::store::Store;
 const DEBOUNCE: Duration = Duration::from_millis(1500);
 const SAFETY_RESCAN: Duration = Duration::from_secs(300);
 const REWATCH_GAP: Duration = Duration::from_secs(30);
+/// Whole-document files (e.g. Antigravity `.pb` logs, OpenCode DB) are throttled per file under
+/// background watch bursts so repeated non-usage writes cannot saturate CPU; manual rescans and
+/// safety ticks still scan every file immediately.
+const WHOLE_DOC_INTERVAL: Duration = Duration::from_secs(10);
 
 pub enum Msg {
+    /// Manual or startup full scan: scans every file immediately.
     Scan,
+    /// Background filesystem watch trigger: throttles repeated whole-doc parses per file.
+    Watch,
     Reconfigure,
     WatchFailed,
     Shutdown,
@@ -77,10 +84,14 @@ fn run(app: AppHandle, db_path: PathBuf, rx: std::sync::mpsc::Receiver<Msg>, tx:
     }
     let mut watcher: Option<notify::RecommendedWatcher> = None;
     let mut watched = WatchPlan::default();
-    let mut pending = true;
+    let mut pending_full = true;
+    let mut pending_watch = false;
+    let mut skip_debounce = false;
     let mut rewatch = true;
     let mut watch_broken = false;
     let mut last_watch = Instant::now();
+    let mut last_safety = Instant::now();
+    let mut throttle = ScanThrottle::default();
     let refresh_watcher = |watcher: &mut Option<notify::RecommendedWatcher>, watched: &mut WatchPlan, watch_broken: &mut bool, last_watch: &mut Instant| {
         let state = app.state::<AppState>();
         let settings = state.settings.read().unwrap().clone();
@@ -98,57 +109,138 @@ fn run(app: AppHandle, db_path: PathBuf, rx: std::sync::mpsc::Receiver<Msg>, tx:
     };
 
     loop {
+        let pending = pending_full || pending_watch;
         if watcher.is_none() || (rewatch && !pending) {
             refresh_watcher(&mut watcher, &mut watched, &mut watch_broken, &mut last_watch);
             rewatch = false;
         }
         if pending {
-            let deadline = Instant::now() + DEBOUNCE;
-            while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-                match rx.recv_timeout(left) {
-                    Ok(Msg::Shutdown) => return,
-                    Ok(Msg::Reconfigure) => rewatch = true,
-                    Ok(Msg::WatchFailed) => watch_failed(&mut watcher, &mut rewatch, &mut watch_broken, &last_watch),
-                    Ok(Msg::Scan) | Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => return,
+            if !skip_debounce {
+                let deadline = Instant::now() + DEBOUNCE;
+                while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+                    match rx.recv_timeout(left) {
+                        Ok(Msg::Shutdown) => return,
+                        Ok(Msg::Reconfigure) => {
+                            rewatch = true;
+                            pending_full = true;
+                        }
+                        Ok(Msg::WatchFailed) => {
+                            watch_failed(&mut watcher, &mut rewatch, &mut watch_broken, &last_watch);
+                            pending_full = true;
+                        }
+                        Ok(Msg::Scan) => pending_full = true,
+                        Ok(Msg::Watch) | Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
                 }
             }
             if rewatch || watcher.is_none() {
                 refresh_watcher(&mut watcher, &mut watched, &mut watch_broken, &mut last_watch);
                 rewatch = false;
             }
+            let full = pending_full;
             // one bad file or bug must not end scanning for the rest of the session
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scan(&app, &mut store))).is_err() {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scan(&app, &mut store, full, &mut throttle))).is_err() {
                 log::error!("a scan stopped unexpectedly; the next one starts afresh");
+                throttle.deferred_whole_doc_at = None;
                 let state = app.state::<AppState>();
                 let mut st = state.status.lock().unwrap_or_else(|e| e.into_inner());
                 st.running = false;
                 st.errors += 1;
             }
-            pending = false;
+            if full {
+                last_safety = Instant::now();
+            }
+            pending_full = false;
+            pending_watch = false;
+            skip_debounce = false;
             continue;
         }
-        match rx.recv_timeout(SAFETY_RESCAN) {
-            Ok(Msg::Scan) => pending = true,
+        let now = Instant::now();
+        let wait = throttle.next_wait(now, last_safety);
+        match rx.recv_timeout(wait) {
+            Ok(Msg::Scan) => pending_full = true,
+            Ok(Msg::Watch) => pending_watch = true,
             Ok(Msg::WatchFailed) => {
                 watch_failed(&mut watcher, &mut rewatch, &mut watch_broken, &last_watch);
-                pending = true;
+                pending_full = true;
             }
             Ok(Msg::Reconfigure) => {
                 rewatch = true;
-                pending = true;
+                pending_full = true;
             }
             Ok(Msg::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {
-                // also picks up tool directories created after startup
-                rewatch = true;
-                pending = true;
+                let now = Instant::now();
+                if now.saturating_duration_since(last_safety) >= SAFETY_RESCAN {
+                    // also picks up tool directories created after startup
+                    rewatch = true;
+                    pending_full = true;
+                } else if throttle.whole_doc_due(now) {
+                    throttle.deferred_whole_doc_at = None;
+                    pending_watch = true;
+                    skip_debounce = true;
+                }
             }
         }
     }
 }
 
-fn scan(app: &AppHandle, store: &mut Store) {
+#[derive(Default)]
+struct ScanThrottle {
+    last_whole_doc: HashMap<PathBuf, Instant>,
+    deferred_whole_doc_at: Option<Instant>,
+}
+
+impl ScanThrottle {
+    fn whole_doc_due(&self, now: Instant) -> bool {
+        self.deferred_whole_doc_at.is_some_and(|at| now >= at)
+    }
+
+    /// Drops whole-document files parsed within [`WHOLE_DOC_INTERVAL`] during background watch
+    /// scans, recording the earliest wakeup instant so deferred files are always scanned once
+    /// activity settles.
+    fn filter_files(&mut self, files: Vec<DiscoveredFile>, full: bool, now: Instant) -> Vec<DiscoveredFile> {
+        self.last_whole_doc.retain(|_, t| now.saturating_duration_since(*t) < WHOLE_DOC_INTERVAL);
+        if full {
+            self.deferred_whole_doc_at = None;
+            return files;
+        }
+        let mut earliest_due: Option<Instant> = None;
+        let kept = files
+            .into_iter()
+            .filter(|f| {
+                if f.parser.is_incremental() {
+                    return true;
+                }
+                if let Some(&last) = self.last_whole_doc.get(&f.path)
+                    && now.saturating_duration_since(last) < WHOLE_DOC_INTERVAL
+                {
+                    let due = last + WHOLE_DOC_INTERVAL;
+                    earliest_due = Some(earliest_due.map_or(due, |cur| cur.min(due)));
+                    return false;
+                }
+                true
+            })
+            .collect();
+        self.deferred_whole_doc_at = earliest_due;
+        kept
+    }
+
+    fn record_parsed_whole_docs(&mut self, paths: &[PathBuf], now: Instant) {
+        for p in paths {
+            self.last_whole_doc.insert(p.clone(), now);
+        }
+    }
+
+    fn next_wait(&self, now: Instant, last_safety: Instant) -> Duration {
+        let safety_left = SAFETY_RESCAN.saturating_sub(now.saturating_duration_since(last_safety));
+        let whole_doc_left = self.deferred_whole_doc_at.map(|at| at.saturating_duration_since(now));
+        [Some(safety_left), whole_doc_left].into_iter().flatten().min().unwrap_or(SAFETY_RESCAN)
+    }
+}
+
+fn scan(app: &AppHandle, store: &mut Store, full: bool, throttle: &mut ScanThrottle) {
     // a copy of Antigravity's conversations a killed read left in the temp folder, whatever is read now
     tracker_core::sources::antigravity::remove_stale_snapshots();
     let state = app.state::<AppState>();
@@ -156,6 +248,7 @@ fn scan(app: &AppHandle, store: &mut Store) {
     let _writing = state.writer_read();
     let settings = state.settings.read().unwrap().clone();
     if !settings.onboarded {
+        throttle.deferred_whole_doc_at = None;
         return; // nothing is read until the user confirms sources in onboarding
     }
     let enabled: HashSet<SourceId> = settings.enabled_sources.iter().copied().collect();
@@ -170,6 +263,7 @@ fn scan(app: &AppHandle, store: &mut Store) {
             }
         }
     }
+    let files = throttle.filter_files(files, full, Instant::now());
     {
         let mut st = state.status.lock().unwrap_or_else(|e| e.into_inner());
         st.running = true;
@@ -178,6 +272,8 @@ fn scan(app: &AppHandle, store: &mut Store) {
     }
     let big = files.len() > 20;
     let mut last_emit = Instant::now();
+    // Always resolve accounts before notifying UI/tray/alerts so new rows never appear temporarily
+    // unowned (`owner = NULL`) and split a single account or duplicate notifications.
     let report = ingest(store, &files, |p| {
         if big && (last_emit.elapsed() > Duration::from_millis(150) || p.done == p.total) {
             last_emit = Instant::now();
@@ -189,6 +285,7 @@ fn scan(app: &AppHandle, store: &mut Store) {
             let _ = app.emit("scan-progress", &p);
         }
     });
+    throttle.record_parsed_whole_docs(&report.parsed_whole_docs, Instant::now());
     for (path, w) in report.warnings.iter().take(20) {
         log::warn!("parse warning in {}: {w}", redact_home(path));
     }
@@ -474,7 +571,7 @@ fn make_watcher(plan: &WatchPlan, tx: Sender<Msg>) -> Option<notify::Recommended
             if ev.paths.iter().any(|p| cb_plan.should_reconfigure(p)) {
                 let _ = tx.send(Msg::Reconfigure);
             } else if ev.paths.iter().any(|p| cb_plan.is_relevant_event(p)) {
-                let _ = tx.send(Msg::Scan);
+                let _ = tx.send(Msg::Watch);
             }
         }
         Err(_) => {
@@ -639,5 +736,35 @@ mod tests {
         assert!(needs_watcher_rebuild(false, true, true, REWATCH_GAP));
         assert!(needs_watcher_rebuild(false, false, false, Duration::ZERO));
         assert!(needs_watcher_rebuild(true, true, false, Duration::ZERO));
+    }
+
+    #[test]
+    fn scan_throttle_defers_recent_whole_docs_until_due() {
+        let t0 = Instant::now();
+        let mut th = ScanThrottle::default();
+        let mk = |name: &str, parser: ParserKind, source: SourceId| DiscoveredFile { file_id: name.into(), path: PathBuf::from(name), parser, source };
+        let ag = mk("/tmp/conv.pb", ParserKind::AntigravityDb, SourceId::Antigravity);
+        let cc = mk("/tmp/session.jsonl", ParserKind::ClaudeCodeJsonl, SourceId::ClaudeCode);
+
+        // First watch pass includes both files because neither was parsed recently.
+        let kept = th.filter_files(vec![ag.clone(), cc.clone()], false, t0);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(th.deferred_whole_doc_at, None);
+
+        // After ag is actually parsed at t0, a watch burst 2s later defers ag while keeping incremental cc.
+        th.record_parsed_whole_docs(std::slice::from_ref(&ag.path), t0);
+        let t2 = t0 + Duration::from_secs(2);
+        let kept = th.filter_files(vec![ag.clone(), cc.clone()], false, t2);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].path, cc.path);
+        assert_eq!(th.deferred_whole_doc_at, Some(t0 + WHOLE_DOC_INTERVAL));
+        assert!(!th.whole_doc_due(t2));
+        assert_eq!(th.next_wait(t2, t0), WHOLE_DOC_INTERVAL - Duration::from_secs(2));
+        assert!(th.whole_doc_due(t0 + WHOLE_DOC_INTERVAL));
+
+        // A manual full scan ignores the whole-doc throttle and clears any pending deferral.
+        let kept = th.filter_files(vec![ag.clone(), cc.clone()], true, t2);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(th.deferred_whole_doc_at, None);
     }
 }

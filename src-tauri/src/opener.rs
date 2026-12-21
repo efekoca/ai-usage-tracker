@@ -137,13 +137,13 @@ fn error_code(e: &str) -> String {
     }
 }
 
+/// A reading with its owner.
+type Owned<'a> = &'a (LimitSnapshot, Option<String>);
+
 /// When the window of the account the request would go to ends, if its readings show one open
 /// now. `target` is that account when its sign-in is known; another account's open window says
 /// nothing about it. Without a known account the readings count only while they are all one
 /// account's.
-/// A reading with its owner.
-type Owned<'a> = &'a (LimitSnapshot, Option<String>);
-
 fn open_until(limits: &[(LimitSnapshot, Option<String>)], target: Option<&str>, now: i64) -> Option<i64> {
     // each tool's newest reading of an owner: an older one of another source may name a window
     // that started again early, while a newer reading without a reset time does not shadow an
@@ -229,7 +229,7 @@ fn run(app: &AppHandle, day: Option<String>, earlier: &[Run], wipes: u64) -> Opt
     if day.is_some() && !on_plan(&s, account.as_deref(), &accounts) {
         return Some(Run { error: Some("claude_api_plan".into()), ..base });
     }
-    let views = if day.is_some() { analytics::limits_view(&state.db(), &state.book.read().unwrap(), at_ms, &s.thresholds).unwrap_or_default() } else { Vec::new() };
+    let views = if day.is_some() { analytics::limits_summary(&state.db(), &state.book.read().unwrap(), at_ms, &s.thresholds).unwrap_or_default() } else { Vec::new() };
     // a scheduled run sends nothing to an account without a five-hour limit: there is no window to open
     if day.is_some() && !has_five_hour(&s, account.as_deref(), &views) {
         return Some(Run { error: Some("claude_no_five_hour".into()), ..base });

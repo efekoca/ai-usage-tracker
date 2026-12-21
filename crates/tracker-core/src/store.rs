@@ -301,6 +301,36 @@ const MIGRATIONS: &[&str] = &[
     "#,
 ];
 
+/// Covering indexes for latest-limit, account-owner and per-pool reading lookups. Created with
+/// `IF NOT EXISTS` outside `MIGRATIONS` so `user_version` stays compatible with older builds and
+/// backups while still upgrading existing archives on open.
+fn ensure_indexes(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS limit_snapshot_group
+             ON limit_snapshot(provider, owner, tool, account, limit_id, window, source, ts_ms, resets_at, plan);
+         CREATE INDEX IF NOT EXISTS limit_snapshot_pool
+             ON limit_snapshot(provider, limit_id, window, ts_ms, owner, used_pct, resets_at);
+         CREATE INDEX IF NOT EXISTS limit_snapshot_source_ts
+             ON limit_snapshot(source, ts_ms);
+         CREATE INDEX IF NOT EXISTS limit_snapshot_provider_owner_ts
+             ON limit_snapshot(provider, owner, ts_ms, tool, limit_id, window, used_pct, resets_at);",
+    )
+}
+
+/// Highest `project.id` ever assigned before pruning, so pruned project ids are never reused for
+/// unrelated future projects (keeping settings such as per-project budgets bound to their project).
+const PROJECT_HIGH_WATER: &str = "project.high_water_id";
+
+fn project_high_water(conn: &Connection) -> Result<i64> {
+    let raw: Option<String> = conn.query_row("SELECT value FROM setting WHERE key = ?1", [PROJECT_HIGH_WATER], |r| r.get(0)).optional()?;
+    Ok(raw.and_then(|s| s.parse::<i64>().ok()).filter(|&n| n > 0).unwrap_or(0))
+}
+
+fn next_project_base(conn: &Connection) -> Result<i64> {
+    let cur: i64 = conn.query_row("SELECT COALESCE(MAX(id), 0) FROM project", [], |r| r.get(0))?;
+    Ok(cur.max(project_high_water(conn)?))
+}
+
 /// How long the sign-in of a Claude config folder may go unseen and still count as unchanged: the
 /// app looks every 30 seconds while it runs, so a longer gap means it was closed or asleep.
 pub const SIGNIN_GAP_MS: i64 = 10 * 60_000;
@@ -643,6 +673,7 @@ impl Store {
     pub fn open_read_only(path: &Path) -> Result<Store> {
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.set_prepared_statement_cache_capacity(64);
         Ok(Store { conn, project_cache: RefCell::default() })
     }
 
@@ -659,18 +690,28 @@ impl Store {
 
     fn init(conn: Connection) -> Result<Store> {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.set_prepared_statement_cache_capacity(64);
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version > MIGRATIONS.len() as i64 {
             return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(NewerArchive)));
         }
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "journal_size_limit", 8 * 1024 * 1024)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
             conn.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {}; COMMIT;", i + 1))?;
         }
+        ensure_indexes(&conn)?;
         digest_desktop_orgs(&conn)?;
         Ok(Store { conn, project_cache: RefCell::default() })
+    }
+
+    /// Monotonic token `(PRAGMA data_version, total_changes)` that changes whenever either another
+    /// connection or this connection commits any write to the archive.
+    pub fn change_token(&self) -> Result<(i64, u64)> {
+        let data_version: i64 = self.conn.pragma_query_value(None, "data_version", |r| r.get(0))?;
+        Ok((data_version, self.conn.total_changes()))
     }
 
     pub fn conn(&self) -> &Connection {
@@ -713,9 +754,21 @@ impl Store {
 
     /// Events with `from_ms <= ts < to_ms`.
     pub fn events_between(&self, from_ms: i64, to_ms: i64) -> Result<Vec<EventRow>> {
+        let mut out = Vec::new();
+        self.for_each_event_between(from_ms, to_ms, |e| out.push(e))?;
+        Ok(out)
+    }
+
+    /// Streams events with `from_ms <= ts < to_ms`, oldest first, without buffering every row.
+    pub fn for_each_event_between(&self, from_ms: i64, to_ms: i64, mut f: impl FnMut(EventRow)) -> Result<()> {
         let mut st = self.conn.prepare_cached(&format!("SELECT {} FROM usage_event u WHERE ts_ms >= ?1 AND ts_ms < ?2 AND {NOT_SUPERSEDED} ORDER BY ts_ms", row_columns()))?;
-        let rows = st.query_map(params![from_ms, to_ms], event_row)?;
-        rows.filter_map(Result::transpose).collect()
+        let mut rows = st.query(params![from_ms, to_ms])?;
+        while let Some(r) = rows.next()? {
+            if let Some(e) = event_row(r)? {
+                f(e);
+            }
+        }
+        Ok(())
     }
 
     /// Every event of one session, of any tool, oldest first.
@@ -765,12 +818,26 @@ impl Store {
     /// Every request of the turns that began in `from_ms <= ts < to_ms`, whenever it was made,
     /// each with its key.
     pub fn turn_events(&self, from_ms: i64, to_ms: i64) -> Result<Vec<(EventRow, String)>> {
+        let mut out = Vec::new();
+        self.for_each_turn_event(from_ms, to_ms, |e, key| out.push((e, key)))?;
+        Ok(out)
+    }
+
+    /// Streams every request of the turns that began in `from_ms <= ts < to_ms`, oldest first,
+    /// without buffering every `(EventRow, String)` in a `Vec`.
+    pub fn for_each_turn_event(&self, from_ms: i64, to_ms: i64, mut f: impl FnMut(EventRow, String)) -> Result<()> {
         let mut st = self.conn.prepare_cached(&format!(
             "SELECT {}, key FROM usage_event u WHERE turn IN (SELECT id FROM turn WHERE ts_ms >= ?1 AND ts_ms < ?2) AND {NOT_SUPERSEDED} ORDER BY ts_ms",
             row_columns()
         ))?;
-        let rows = st.query_map(params![from_ms, to_ms], |r| event_row(r)?.map(|e| r.get(23).map(|key| (e, key))).transpose())?;
-        rows.filter_map(Result::transpose).collect()
+        let mut rows = st.query(params![from_ms, to_ms])?;
+        while let Some(r) = rows.next()? {
+            if let Some(e) = event_row(r)? {
+                let key: String = r.get(23)?;
+                f(e, key);
+            }
+        }
+        Ok(())
     }
 
     /// Every tool call of the turns that began in `from_ms <= ts < to_ms`.
@@ -918,12 +985,14 @@ impl Store {
     /// clock, stored by an older version, is passed over so it cannot stand in for a real reading,
     /// and so is one of a window that had reset before it was taken.
     pub fn latest_owned_limits(&self) -> Result<Vec<(LimitSnapshot, Option<String>)>> {
-        let mut st = self.conn.prepare(
+        // `+ts_ms` keeps SQLite on `limit_snapshot_group` (covering GROUP BY, no temp B-tree)
+        // instead of scanning `limit_snapshot_ts` and sorting every historical reading.
+        let mut st = self.conn.prepare_cached(
             "SELECT s.ts_ms, s.provider, s.tool, s.account, s.limit_id, s.window, s.used_pct, s.resets_at,
                     s.status, s.plan, s.source, s.accuracy, s.owner
              FROM limit_snapshot s
              JOIN (SELECT provider, tool, account, owner, limit_id, window, source, MAX(ts_ms) AS m
-                   FROM limit_snapshot WHERE ts_ms BETWEEN 0 AND ?1 AND NOT (resets_at IS NOT NULL AND resets_at * 1000 + ?2 < ts_ms)
+                   FROM limit_snapshot WHERE +ts_ms BETWEEN 0 AND ?1 AND NOT (resets_at IS NOT NULL AND resets_at * 1000 + ?2 < ts_ms)
                    GROUP BY provider, tool, account, owner, limit_id, window, source) g
                ON s.provider = g.provider AND s.tool = g.tool AND s.account = g.account AND s.owner IS g.owner
               AND s.limit_id = g.limit_id AND s.window = g.window AND s.source = g.source AND s.ts_ms = g.m
@@ -939,7 +1008,7 @@ impl Store {
     }
 
     pub fn owned_limits_between(&self, from_ms: i64, to_ms: i64) -> Result<Vec<(LimitSnapshot, Option<String>)>> {
-        let mut st = self.conn.prepare(
+        let mut st = self.conn.prepare_cached(
             "SELECT ts_ms, provider, tool, account, limit_id, window, used_pct, resets_at, status, plan, source, accuracy, owner
              FROM limit_snapshot WHERE ts_ms >= ?1 AND ts_ms < ?2 ORDER BY ts_ms",
         )?;
@@ -1018,17 +1087,29 @@ impl Store {
         rows.collect()
     }
 
-    /// Removes projects that no longer have any usage (e.g. after re-assignment).
+    /// Removes projects that no longer have any usage (e.g. after re-assignment) while recording
+    /// the highest id ever seen so SQLite does not reuse a pruned project's id for a later project.
     pub fn prune_projects(&self) -> Result<usize> {
         self.project_cache.borrow_mut().clear();
-        self.conn.execute(
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let prev_max: i64 = tx.query_row("SELECT COALESCE(MAX(id), 0) FROM project", [], |r| r.get(0))?;
+        let deleted = tx.execute(
             "DELETE FROM project WHERE id NOT IN (SELECT DISTINCT project_id FROM usage_event WHERE project_id IS NOT NULL)
                AND id NOT IN (SELECT DISTINCT project_id FROM tool_call WHERE project_id IS NOT NULL)",
             [],
-        )
+        )?;
+        if deleted > 0 && prev_max > 0 {
+            let hw = project_high_water(&tx)?.max(prev_max);
+            tx.execute(
+                "INSERT INTO setting(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![PROJECT_HIGH_WATER, hw.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(deleted)
     }
 
-    /// Another connection may have deleted projects, and their ids are reused.
+    /// Another connection may have deleted projects; drop the local path→id cache so it re-checks.
     pub fn forget_projects(&mut self) {
         self.project_cache.get_mut().clear();
     }
@@ -1047,7 +1128,8 @@ impl Store {
         tx.execute_batch(
             "DELETE FROM usage_event; DELETE FROM tool_call; DELETE FROM limit_snapshot; DELETE FROM file_checkpoint;
              DELETE FROM project; DELETE FROM account_session; DELETE FROM signin_span; DELETE FROM session_root;
-             DELETE FROM cache_miss_report; DELETE FROM turn; DELETE FROM limit_stop; DELETE FROM session_carried;",
+             DELETE FROM cache_miss_report; DELETE FROM turn; DELETE FROM limit_stop; DELETE FROM session_carried;
+             DELETE FROM setting WHERE key = 'project.high_water_id';",
         )?;
         also(self)?;
         tx.commit()?;
@@ -1142,13 +1224,17 @@ impl Store {
             let call_texts = texts("c.", &["key", "tool", "name"], &call_optional);
             let tx = self.conn.unchecked_transaction()?;
             let their_display = if theirs >= 3 { "display_path" } else { "NULL" };
+            let id_base = next_project_base(&tx)?;
             tx.execute(
                 &format!(
-                    "INSERT INTO project(path, name, hidden, display_path) SELECT path, name, hidden, {their_display} FROM other.project
+                    "INSERT INTO project(id, path, name, hidden, display_path)
+                     SELECT ?1 + ROW_NUMBER() OVER (ORDER BY path), path, name, hidden, {their_display}
+                     FROM other.project
                      WHERE typeof(hidden) = 'integer' {project_texts}
+                       AND path NOT IN (SELECT path FROM main.project)
                      ON CONFLICT(path) DO NOTHING"
                 ),
-                [],
+                [id_base],
             )?;
             // a backup made by an older version may file an event under a project this archive
             // has since corrected; the archive's project wins
@@ -1344,20 +1430,28 @@ pub struct StoreTx<'a> {
 }
 
 impl StoreTx<'_> {
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.tx
+    }
+
     fn project_id(&mut self, path: &str) -> Result<i64> {
         let key = normalize_project_path(path);
         if let Some(id) = self.project_cache.get(&key).or_else(|| self.new_projects.get(&key)) {
             return Ok(*id);
         }
+        if let Some(id) = self.tx.query_row("SELECT id FROM project WHERE path = ?1", [&key], |r| r.get::<_, i64>(0)).optional()? {
+            self.tx.execute("UPDATE project SET display_path = COALESCE(display_path, ?1) WHERE id = ?2", params![path, id])?;
+            self.new_projects.insert(key, id);
+            return Ok(id);
+        }
         let name = project_name(path);
+        let next_id = next_project_base(&self.tx)? + 1;
         self.tx.execute(
-            "INSERT INTO project(path, name, display_path) VALUES(?1, ?2, ?3)
-             ON CONFLICT(path) DO UPDATE SET display_path = COALESCE(display_path, excluded.display_path)",
-            params![key, name, path],
+            "INSERT INTO project(id, path, name, display_path) VALUES(?1, ?2, ?3, ?4)",
+            params![next_id, key, name, path],
         )?;
-        let id: i64 = self.tx.query_row("SELECT id FROM project WHERE path = ?1", [&key], |r| r.get(0))?;
-        self.new_projects.insert(key, id);
-        Ok(id)
+        self.new_projects.insert(key, next_id);
+        Ok(next_id)
     }
 
     /// A repeated key merges with the stored row per `UPSERT_EVENT_TAIL`.

@@ -29,6 +29,24 @@
   }
   // a hidden widget reads nothing; it reads once when shown again
   const update = () => !document.hidden && load()
+  let debounceTimer: ReturnType<typeof setTimeout> | undefined
+  let waitingSince = 0
+  function updateSoon() {
+    if (document.hidden) return
+    clearTimeout(debounceTimer)
+    const now = Date.now()
+    waitingSince ||= now
+    const at = Math.min(now + 500, waitingSince + 1500)
+    debounceTimer = setTimeout(() => {
+      waitingSince = 0
+      update()
+    }, Math.max(0, at - now))
+  }
+  function updateNow() {
+    clearTimeout(debounceTimer)
+    waitingSince = 0
+    update()
+  }
 
   let lastSize = ''
   async function fit() {
@@ -77,23 +95,24 @@
       }
     })()
     const subs = [
-      on('data-changed', update),
+      on('data-changed', updateSoon),
       on<Settings>('settings-changed', (s) => {
         settings = s
         apply(s)
-        update()
+        updateNow()
       }),
     ]
-    const id = setInterval(update, 60_000)
-    document.addEventListener('visibilitychange', update)
+    const id = setInterval(updateNow, 60_000)
+    document.addEventListener('visibilitychange', updateNow)
     // a web font that finishes loading late changes the size without any data change
     const ro = new ResizeObserver(() => fit())
     if (host) ro.observe(host)
     return () => {
       alive = false
       ro.disconnect()
+      clearTimeout(debounceTimer)
       clearInterval(id)
-      document.removeEventListener('visibilitychange', update)
+      document.removeEventListener('visibilitychange', updateNow)
       subs.forEach((p) => p.then((u) => u()))
     }
   })

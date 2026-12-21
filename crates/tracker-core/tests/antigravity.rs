@@ -985,3 +985,37 @@ fn unnamed_subagent_defaults_to_subagent_and_backfills_specific_name() {
     assert_eq!((sub(&store).agent.as_deref(), call(&store).1.as_deref()), (Some("planner"), Some("planner")));
     drop(g.conns);
 }
+
+#[test]
+fn non_usage_antigravity_updates_skip_upserts_and_emit_zero_records_written() {
+    let id = "0a1b2c3d-0000-4000-8000-0000000000d9";
+    let (_dir, env, c) = one_conversation(id);
+    add_step(&c, 0, 14, 3, step_meta(T0, None), None);
+    add_step(&c, 1, 14, 3, step_meta(T0 + 5, None), None);
+    add_gen(&c, 0, generation_of(Some("gemini-4-neon"), None, NEON, (1_000, 50, 0, 0, 50), "req-1", 0));
+
+    let mut store = Store::open_in_memory().unwrap();
+    let first = run_ag(&mut store, &env);
+    assert_eq!(first.files_read, 1);
+    assert_eq!(first.records_written, 1);
+    assert_eq!(keys(&store), [format!("ag:{id}:0")]);
+
+    // Writing a later non-usage, non-tool-call step grows the SQLite DB so the file is re-parsed,
+    // but the parsed payload digest is unchanged: no redundant upserts and records_written == 0.
+    add_step(&c, 2, 14, 3, step_meta(T0 + 10, None), None);
+    let noop = run_ag(&mut store, &env);
+    assert_eq!(noop.files_read, 1);
+    assert_eq!(noop.records_written, 0, "unchanged Antigravity payload must not trigger data-changed");
+    assert_eq!(noop.errors, vec![]);
+
+    // Scanning again without changing the DB skips the file completely via checkpoint (size, mtime).
+    let skipped = run_ag(&mut store, &env);
+    assert_eq!(skipped.files_read, 0);
+
+    // Adding a real new generation changes the digest and writes the new event cleanly.
+    add_gen(&c, 1, generation_of(Some("gemini-4-neon"), None, NEON, (2_500, 80, 0, 0, 80), "req-2", 1));
+    let added = run_ag(&mut store, &env);
+    assert_eq!(added.files_read, 1);
+    assert!(added.records_written > 0);
+    assert_eq!(keys(&store), [format!("ag:{id}:0"), format!("ag:{id}:1")]);
+}

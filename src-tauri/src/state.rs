@@ -4,10 +4,32 @@ use crate::worker::Worker;
 use serde::Serialize;
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
 use tracker_core::pricing::PriceBook;
 use tracker_core::store::Store;
+
+/// Key for caching [`crate::tray::usage`] results across tray ticks, panel refreshes and previews.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageCacheKey {
+    pub change_token: (i64, u64),
+    pub price_gen: u64,
+    pub minute_bucket: i64,
+    pub starts: [i64; 3],
+    pub providers_mask: u8,
+    pub opencode: bool,
+}
+
+/// Cached output of [`crate::tray::usage`]: overall `[today, 7d, 30d]` and optional OpenCode breakdown.
+pub type CachedTrayUsage = ([crate::tray_text::Usage; 3], Option<[crate::tray_text::Usage; 3]>);
+
+/// Short-lived caches of hot read-only SQLite queries, invalidated automatically whenever the
+/// database changes (`Store::change_token`), prices change (`price_gen`), or the period rolls over.
+#[derive(Default)]
+pub struct ReadCache {
+    pub known_accounts: Option<((i64, u64), Vec<crate::commands::KnownAccount>)>,
+    pub tray_usage: Option<(UsageCacheKey, CachedTrayUsage)>,
+}
 
 thread_local! {
     /// Tracks `AppState::writers` locks already read-locked by the current thread so nested
@@ -54,7 +76,10 @@ pub struct AppState {
     pub book: RwLock<PriceBook>,
     /// "bundled", "updated" (a newer list from the repository) or "user"
     pub pricing_origin: RwLock<String>,
+    /// Bumped whenever `book` is replaced so cached cost aggregates invalidate immediately.
+    pub price_gen: AtomicU64,
     pub prices: Mutex<crate::prices::PriceStatus>,
+    pub read_cache: Mutex<ReadCache>,
     pub settings: RwLock<Settings>,
     pub status: Mutex<ScanStatus>,
     pub worker: Worker,
@@ -84,6 +109,16 @@ impl AppState {
     /// `self.writers` when the current thread already holds it.
     pub fn writer_read(&self) -> WriterReadGuard<'_> {
         read_writers(&self.writers)
+    }
+
+    pub fn bump_price_gen(&self) {
+        self.price_gen.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub fn clear_read_cache(&self) {
+        let mut cache = self.read_cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.known_accounts = None;
+        cache.tray_usage = None;
     }
 
     /// Holds the store for the whole read-change-save, so concurrent updates cannot undo each other.

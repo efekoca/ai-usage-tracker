@@ -75,4 +75,73 @@ describe('the panel rescan button', () => {
     await settle()
     expect(target.querySelector('[role="alert"]')?.textContent).toContain('settings unreadable')
   })
+
+  it('does not refetch panelData on scan-progress/scan-finished and debounces rapid data-changed events', async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.api.appInfo.mockResolvedValue({ platform: 'macos' })
+      mocks.api.getSettings.mockResolvedValue(settings)
+      mocks.api.panelData.mockResolvedValue({ limits: [], caches: [], accounts: [], scanning: false, widget_visible: false, signed_out: [], update: null, last_scan_ms: null })
+      const target = document.body.appendChild(document.createElement('div'))
+      const c = mount(Panel, { target })
+      done.push(() => {
+        unmount(c)
+        target.remove()
+      })
+      await vi.advanceTimersByTimeAsync(10)
+      flushSync()
+      expect(mocks.api.panelData).toHaveBeenCalledTimes(1)
+
+      // scan-progress and scan-finished update local state without triggering extra backend queries
+      mocks.handlers['scan-progress']({ done: 1, total: 5 })
+      mocks.handlers['scan-finished']({ running: false, done: 5, total: 5, last_scan_ms: Date.now(), last_new_events: 0, files_seen: 5, warnings: 0, errors: 0 })
+      await vi.advanceTimersByTimeAsync(10)
+      flushSync()
+      expect(mocks.api.panelData).toHaveBeenCalledTimes(1)
+
+      // Multiple rapid data-changed events coalesce into a single reload after the 500ms debounce
+      mocks.handlers['data-changed'](undefined)
+      mocks.handlers['data-changed'](undefined)
+      mocks.handlers['data-changed'](undefined)
+      expect(mocks.api.panelData).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(550)
+      flushSync()
+      expect(mocks.api.panelData).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not leave the panel stuck in scanning when an in-flight panelData reply arrives after scan-finished', async () => {
+    let resolveInFlight: ((v: unknown) => void) | null = null
+    mocks.api.appInfo.mockResolvedValue({ platform: 'macos' })
+    mocks.api.getSettings.mockResolvedValue(settings)
+    mocks.api.panelData
+      .mockResolvedValueOnce({ limits: [], caches: [], accounts: [], scanning: false, widget_visible: false, signed_out: [], update: null, last_scan_ms: 1000 })
+      .mockImplementationOnce(() => new Promise((r) => (resolveInFlight = r)))
+    const target = document.body.appendChild(document.createElement('div'))
+    const c = mount(Panel, { target })
+    done.push(() => {
+      unmount(c)
+      target.remove()
+    })
+    await settle()
+
+    // Trigger an in-flight panelData reload (e.g. via window focus) while a scan is running
+    window.dispatchEvent(new Event('focus'))
+    expect(mocks.api.panelData).toHaveBeenCalledTimes(2)
+    expect(resolveInFlight).not.toBeNull()
+
+    // Scan finishes before the in-flight panelData resolves
+    mocks.handlers['scan-finished']({ running: false, done: 3, total: 3, last_scan_ms: 2000, last_new_events: 0, files_seen: 3, warnings: 0, errors: 0 })
+    flushSync()
+
+    // In-flight panelData reply arrives carrying stale `scanning: true`
+    resolveInFlight!({ limits: [], caches: [], accounts: [], scanning: true, widget_visible: false, signed_out: [], update: null, last_scan_ms: 1000 })
+    await settle()
+
+    const button = target.querySelector<HTMLButtonElement>('button.mod.action')!
+    expect(button.disabled).toBe(false)
+    expect(button.classList.contains('busy')).toBe(false)
+  })
 })

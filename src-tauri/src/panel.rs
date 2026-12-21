@@ -281,12 +281,12 @@ pub async fn panel_data(app: AppHandle) -> Result<PanelData, String> {
             let store = state.db();
             let book = state.book.read().unwrap();
             // another account's limits show only in modules the user added for it
-            let limits = analytics::limits_view(&store, &book, now_ms(), &s.thresholds)
+            let limits = analytics::limits_summary(&store, &book, now_ms(), &s.thresholds)
                 .map_err(|e| e.to_string())?
                 .into_iter()
                 .filter(|l| l.active || l.account.is_some())
                 .collect::<Vec<_>>();
-            (limits, crate::commands::known_accounts(&store)?)
+            (limits, crate::commands::known_accounts_cached(&state, &store)?)
         };
         let live = |p: Provider| {
             let recent = |t: i64| now_ms() - t < analytics::LIVE_READING_MS;
@@ -312,13 +312,14 @@ pub async fn panel_data(app: AppHandle) -> Result<PanelData, String> {
                 blocked: l.blocked,
             })
             .collect();
+        let mut order: Vec<Provider> = providers.into_iter().collect();
+        order.sort_by_key(|p| p.as_str());
+        let (usage, opencode) = crate::tray::usage(&app, &s).map_or((None, None), |(u, o)| (Some(u), o));
+        // read scan status after the heavier DB reads to minimize the race window against `scan-finished`
         let (last_scan_ms, scanning) = {
             let st = state.status.lock().unwrap_or_else(|e| e.into_inner());
             (st.last_scan_ms, st.running)
         };
-        let mut order: Vec<Provider> = providers.into_iter().collect();
-        order.sort_by_key(|p| p.as_str());
-        let (usage, opencode) = crate::tray::usage(&app, &s).map_or((None, None), |(u, o)| (Some(u), o));
         Ok(PanelData {
             limits,
             usage,

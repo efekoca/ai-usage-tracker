@@ -81,9 +81,9 @@ export interface TimeAxisProps {
   ends: number[]
   /** Full-period overview series for the minimap navigator while zoomed. */
   overviewSeries?: number[]
-  /** Called on zoom, brush, pan, minimap scrub, or reset (`null`). */
   /** Optional per-bucket values by series key so the minimap reacts to hidden legend series. */
   overviewRows?: Record<string, number>[]
+  /** Called on zoom, brush, pan, minimap scrub, or reset (`null`). */
   onview: (next: Range | null, immediate?: boolean) => void
   /** Optional minimum zoom span in ms (defaults to 5 minutes). */
   minSpanMs?: number
@@ -154,6 +154,11 @@ export function createTimeZoom(getInput: () => TimeZoomInput): TimeZoomHandle {
     else timer = setTimeout(exec, 90)
   }
 
+  $effect(() => () => {
+    cancel()
+    gen++
+  })
+
   $effect(() => {
     const { kind, full, filter, tick, resetKey, autoDrill = false } = getInput()
     if (resetKey !== lastResetKey) {
@@ -180,7 +185,6 @@ export function createTimeZoom(getInput: () => TimeZoomInput): TimeZoomHandle {
     const immediate = nextImmediate
     nextImmediate = true
     runFetch(kind, target[0], target[1], filter, immediate)
-    return () => cancel()
   })
 
   return {
@@ -194,6 +198,10 @@ export function createTimeZoom(getInput: () => TimeZoomInput): TimeZoomHandle {
       return loading
     },
     setView(next: Range | null, immediate = true) {
+      if (next === null && view === null) return
+      if (next !== null && view !== null && Math.floor(next[0]) === Math.floor(view[0]) && Math.ceil(next[1]) === Math.ceil(view[1])) {
+        return
+      }
       nextImmediate = immediate
       view = next
     },

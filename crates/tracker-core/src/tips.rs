@@ -241,7 +241,12 @@ fn avoidable(book: &PriceBook, events: &[EventRow], shown: &[Tip], rebuilds: &Re
 }
 
 pub fn tips(store: &Store, book: &PriceBook, range: Range, filter: &Filter) -> Result<Tips> {
-    let events: Vec<EventRow> = store.events_between(range.from_ms, range.to_ms)?.into_iter().filter(|e| filter.matches(e)).collect();
+    let mut events: Vec<EventRow> = Vec::new();
+    store.for_each_event_between(range.from_ms, range.to_ms, |e| {
+        if filter.matches(&e) {
+            events.push(e);
+        }
+    })?;
     let total: f64 = events.iter().filter_map(|e| cost(book, &input_of(e))).sum();
     let mut out = Vec::new();
     let rebuilds: Rebuilds;
@@ -252,11 +257,14 @@ pub fn tips(store: &Store, book: &PriceBook, range: Range, filter: &Filter) -> R
         // the requests of the same conversations in the week before, so the first one after a
         // night's pause is measured against the one before it
         let sessions: HashSet<&str> = events.iter().filter_map(|e| e.session_id.as_deref()).collect();
-        let mut with_before: Vec<EventRow> = store
-            .events_between(range.from_ms.saturating_sub(7 * DAY_MS), range.from_ms)?
-            .into_iter()
-            .filter(|e| e.session_id.as_deref().is_some_and(|s| sessions.contains(s)))
-            .collect();
+        let mut with_before: Vec<EventRow> = Vec::new();
+        if !sessions.is_empty() {
+            store.for_each_event_between(range.from_ms.saturating_sub(7 * DAY_MS), range.from_ms, |e| {
+                if e.session_id.as_deref().is_some_and(|s| sessions.contains(s)) {
+                    with_before.push(e);
+                }
+            })?;
+        }
         offset = with_before.len();
         with_before.extend(events.iter().cloned());
         rebuilds = cache_rebuilds_since(&with_before, range.from_ms, book);
@@ -438,11 +446,16 @@ struct Light {
 /// its own model.
 fn light_conversations(store: &Store, book: &PriceBook, range: Range, filter: &Filter) -> Result<Light> {
     let turns: Vec<_> = store.turns_between(range.from_ms, range.to_ms)?.into_iter().filter(|t| t.tool == Tool::ClaudeCode).collect();
+    let claude_turn_ids: HashSet<&str> = turns.iter().map(|t| t.id.as_str()).collect();
     let mut events: HashMap<String, Vec<EventRow>> = HashMap::new();
-    for (e, _) in store.turn_events(range.from_ms, range.to_ms)? {
-        if let Some(t) = e.turn.clone() {
-            events.entry(t).or_default().push(e);
-        }
+    if !claude_turn_ids.is_empty() {
+        store.for_each_turn_event(range.from_ms, range.to_ms, |e, _| {
+            if let Some(t) = e.turn.as_deref()
+                && claude_turn_ids.contains(t)
+            {
+                events.entry(t.to_owned()).or_default().push(e);
+            }
+        })?;
     }
     let mut calls: HashMap<String, u64> = HashMap::new();
     for c in store.turn_calls(range.from_ms, range.to_ms)? {
