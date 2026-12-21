@@ -3,6 +3,7 @@
   import { api, type Accuracy, type LimitView, type Provider, type Tips } from '../lib/api'
   import { fmtCompact, fmtDuration, fmtHour, fmtLimit, fmtMoney, fmtPct, fmtTime, fmtWhen, hourLabels, limitName, limitShown, limitWindow, listText, t, toolLabel, weekdayNames, windowLabel } from '../lib/i18n.svelte'
   import { elapsedPct, groupLimits, kindAt, pickHeadline } from '../lib/limitRows'
+  import { createTimeZoom, dayBounds, effectiveFullRange, type TimeAxisProps } from '../lib/timeZoom.svelte'
   import { formatTip } from '../lib/tips'
   import StatTile from '../components/StatTile.svelte'
   import Segmented from '../components/Segmented.svelte'
@@ -42,8 +43,49 @@
   const toolsPresent = $derived((r?.by_tool ?? []).map((g) => g.key).filter((k) => k in toolColor).sort())
   const series = $derived(toolsPresent.map((k) => ({ key: k, label: toolLabel(k), color: toolColor[k] })))
   const points = $derived(r?.hourly.length ? r.hourly : (r?.daily ?? []))
-  const dates = $derived(r?.hourly.length ? r.hourly.map((h) => String(h.hour)) : (r?.daily ?? []).map((d) => d.date))
-  const values = $derived(points.map((d) => (metric === 'tokens' ? d.by_tool : d.cost_by_tool)))
+  const baseDates = $derived(r?.hourly.length ? r.hourly.map((h) => String(h.hour)) : (r?.daily ?? []).map((d) => d.date))
+  const baseValues = $derived(points.map((d) => (metric === 'tokens' ? d.by_tool : d.cost_by_tool)))
+  const baseBounds = $derived.by(() => {
+    if (r?.hourly.length) {
+      const start = new Date(r.range.from_ms)
+      const y = start.getFullYear()
+      const m = start.getMonth()
+      const d = start.getDate()
+      return r.hourly.map((h) => {
+        const s = new Date(y, m, d, h.hour, 0, 0, 0).getTime()
+        return [s, s + 3_600_000] as [number, number]
+      })
+    }
+    return (r?.daily ?? []).map((d) => dayBounds(d.date))
+  })
+  const fullRange = $derived(r ? effectiveFullRange(r.range) : null)
+  const tz = createTimeZoom(() => ({
+    kind: 'usage',
+    full: fullRange,
+    filter: $state.snapshot(app.filter),
+    tick: app.tick,
+    resetKey: JSON.stringify(app.period),
+  }))
+  const dates = $derived(tz.series ? tz.series.points.map((p) => String(p.start_ms)) : baseDates)
+  const values = $derived(
+    tz.series ? tz.series.points.map((p) => (metric === 'tokens' ? (p.by_tool ?? {}) : (p.cost_by_tool ?? {}))) : baseValues,
+  )
+  const overviewSeries = $derived(
+    baseValues.map((row) => series.reduce((acc, s) => acc + (row[s.key] ?? 0), 0)),
+  )
+  const timeAxis = $derived<TimeAxisProps | null>(
+    fullRange
+      ? {
+          full: fullRange,
+          view: tz.view,
+          resolution: tz.series ? tz.series.resolution : r?.hourly.length ? '1h' : 'day',
+          starts: tz.series ? tz.series.points.map((p) => p.start_ms) : baseBounds.map((b) => b[0]),
+          ends: tz.series ? tz.series.points.map((p) => p.end_ms) : baseBounds.map((b) => b[1]),
+          overviewSeries,
+          onview: tz.setView,
+        }
+      : null,
+  )
   const labels = $derived(r?.hourly.length ? hourLabels : {})
   const fmt = $derived(metric === 'tokens' ? fmtCompact : (v: number) => fmtMoney(v, { compact: true }))
   const hasClaude = $derived(toolsPresent.includes('claude_code'))
@@ -223,6 +265,7 @@
       {values}
       {...labels}
       {series}
+      {timeAxis}
       format={fmt}
       ariaLabel="{t('overview.trend')}: {metric === 'tokens' ? fmtCompact(r.totals.total_tokens) : costValue}"
     />

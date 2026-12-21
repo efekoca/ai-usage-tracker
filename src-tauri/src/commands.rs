@@ -1183,6 +1183,25 @@ pub async fn context_stats(app: AppHandle, period: Period, filter: Option<Filter
     .await
 }
 
+#[tauri::command]
+pub async fn get_time_series(
+    window: WebviewWindow,
+    app: AppHandle,
+    kind: analytics::TimeSeriesKind,
+    from_ms: i64,
+    to_ms: i64,
+    filter: Option<Filter>,
+) -> Res<analytics::TimeSeries> {
+    main_only(&window)?;
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let store = state.db();
+        let book = state.book.read().unwrap();
+        analytics::time_series(&store, &book, kind, analytics::Range { from_ms, to_ms }, &filter.unwrap_or_default(), &chrono::Local).map_err(err)
+    })
+    .await
+}
+
 /// Without a period, the last 30 days. A period is cut to the days that have begun since the
 /// archive's first request, so a plan is not counted for days nothing could have been logged.
 #[tauri::command]

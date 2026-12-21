@@ -1,9 +1,10 @@
 <script lang="ts">
   import { area, line, curveMonotoneX } from 'd3-shape'
-  import { scaleLinear } from 'd3-scale'
+  import { scaleLinear, scaleTime } from 'd3-scale'
   import { fmtDate, t } from '../../lib/i18n.svelte'
   import { axisPicks, labelWidth, stepIndex } from '../../lib/axis'
-  import { brushDiscrete, clampDiscrete, computeYDomain, computeYTicks, dataMidpointRatio, isZoomed, panDiscrete, wheelZoomFactor, zoomDiscrete, type Range, type ScaleMode } from '../../lib/chartZoom'
+  import { brushDiscrete, clampDiscrete, clampRange, computeYDomain, computeYTicks, dataMidpointRatio, isZoomed, panDiscrete, panRange, wheelZoomFactor, zoomDiscrete, zoomRange, type Range, type ScaleMode } from '../../lib/chartZoom'
+  import { formatBucketTip, formatTimeRange, formatTimeTick, MIN_TIME_SPAN_MS, sameLocalDay, type TimeAxisProps } from '../../lib/timeZoom.svelte'
   import ChartControls from './ChartControls.svelte'
   import ChartNavigator from './ChartNavigator.svelte'
 
@@ -25,6 +26,7 @@
     maxBound = Infinity,
     pct = false,
     interactive = true,
+    timeAxis = null,
   }: {
     dates: string[]
     values: Record<string, number>[]
@@ -46,6 +48,8 @@
     /** adaptive decimal precision for percentage Y-axis ticks */
     pct?: boolean
     interactive?: boolean
+    /** Continuous epoch-ms axis with backend multi-resolution drill-down. */
+    timeAxis?: TimeAxisProps | null
   } = $props()
 
   const uid = `ac-${Math.random().toString(36).slice(2, 9)}`
@@ -60,38 +64,65 @@
     | null
   >(null)
 
+  const tm = $derived(timeAxis ?? null)
   const scale = $derived<ScaleMode>(scaleOverride ?? defaultScale)
-  const n = $derived(Math.min(dates.length, values.length))
-  const fullX = $derived<Range>([0, Math.max(1, n - 1)])
-  const minSpan = $derived(Math.min(1, fullX[1] - fullX[0]))
-  const canZoom = $derived(interactive && n > 2)
+  const n = $derived(tm ? Math.min(values.length, tm.starts.length, tm.ends.length) : Math.min(dates.length, values.length))
+  const fullX = $derived<Range>(tm ? tm.full : [0, Math.max(1, n - 1)])
+  const minSpan = $derived(tm ? Math.min(tm.minSpanMs ?? MIN_TIME_SPAN_MS, Math.max(1, fullX[1] - fullX[0])) : Math.min(1, fullX[1] - fullX[0]))
+  const canZoom = $derived(interactive && (tm ? fullX[1] - fullX[0] > minSpan * 1.05 : n > 2))
 
   // reset X zoom and pinned selection when the underlying date range changes
   let lastDataKey = ''
+  let lastResKey = ''
   let wheelAccum = 0
   let wheelTs = 0
   let suppressClick = false
   let preClickPin: number | null = null
   let preClickAt = 0
   $effect(() => {
-    const k = `${n}:${dates[0] ?? ''}:${dates[n - 1] ?? ''}`
+    const k = tm ? `tm:${tm.full[0]}:${tm.full[1]}` : `${n}:${dates[0] ?? ''}:${dates[n - 1] ?? ''}`
     if (k !== lastDataKey) {
       lastDataKey = k
       zoomView = null
       pinned = null
+      hover = null
       drag = null
       wheelAccum = 0
     }
   })
+  $effect(() => {
+    const rk = tm ? `${tm.resolution}:${n}` : ''
+    if (rk !== lastResKey) {
+      lastResKey = rk
+      if (tm) {
+        pinned = null
+        hover = null
+      }
+    }
+  })
 
-  const vx = $derived<Range>(zoomView ? clampDiscrete(zoomView, fullX, minSpan) : fullX)
+  const vx = $derived<Range>(tm ? (tm.view ? clampRange(tm.view, fullX, minSpan) : fullX) : zoomView ? clampDiscrete(zoomView, fullX, minSpan) : fullX)
   const zoomed = $derived(isZoomed(vx, fullX))
-  const canZoomIn = $derived(canZoom && vx[1] - vx[0] > minSpan)
+  const canZoomIn = $derived(canZoom && (tm ? vx[1] - vx[0] > minSpan * 1.02 : vx[1] - vx[0] > minSpan))
 
   // series are overlaid, not stacked, so every line reads as its own value
   const layers = $derived(series.map((s) => values.slice(0, n).map((v) => [0, v[s.key] ?? 0] as [number, number])))
-  const visStart = $derived(Math.max(0, Math.round(vx[0])))
-  const visEnd = $derived(Math.min(n - 1, Math.round(vx[1])))
+  const pointPos = (i: number) => (tm ? (tm.starts[i] + tm.ends[i]) / 2 : i)
+  const visBounds = $derived.by((): [number, number] => {
+    if (!n) return [0, -1]
+    if (!tm) return [Math.max(0, Math.round(vx[0])), Math.min(n - 1, Math.round(vx[1]))]
+    let lo = n
+    let hiIdx = -1
+    for (let i = 0; i < n; i++) {
+      if (tm.ends[i] > vx[0] && tm.starts[i] < vx[1]) {
+        if (i < lo) lo = i
+        if (i > hiIdx) hiIdx = i
+      }
+    }
+    return hiIdx >= lo ? [lo, hiIdx] : [0, -1]
+  })
+  const visStart = $derived(visBounds[0])
+  const visEnd = $derived(visBounds[1])
   const activePin = $derived(pinned !== null && pinned >= visStart && pinned <= visEnd ? pinned : null)
   // hovering previews any visible point; leaving falls back to the clicked selection
   const hi = $derived(hover !== null && hover >= visStart && hover <= visEnd ? hover : activePin)
@@ -104,14 +135,23 @@
     }
     return out
   })
-  const finiteIndices = $derived.by(() => {
+  const finitePositions = $derived.by(() => {
     const out: number[] = []
     for (let i = 0; i < n; i++) {
       const row = values[i]
-      if (row && series.some((s) => Number.isFinite(row[s.key] ?? NaN))) out.push(i)
+      if (row && series.some((s) => Number.isFinite(row[s.key] ?? NaN))) out.push(pointPos(i))
     }
     return out
   })
+  const visFiniteCount = $derived.by(() => {
+    let count = 0
+    for (let i = visStart; i <= visEnd; i++) {
+      const row = values[i]
+      if (row && series.some((s) => Number.isFinite(row[s.key] ?? NaN))) count++
+    }
+    return count
+  })
+  const showPointDots = $derived((zoomed || (tm !== null && tm.resolution !== 'day')) && visFiniteCount > 0 && visFiniteCount <= 96)
   const miniSeries = $derived.by(() =>
     values.slice(0, n).map((row) => {
       const vs = series.map((s) => row?.[s.key] ?? NaN).filter(Number.isFinite)
@@ -119,9 +159,11 @@
       return sum && series.length > 1 ? vs.reduce((a, v) => a + v, 0) : vs[0]
     }),
   )
-  const rangeText = $derived(
-    zoomed && visStart <= visEnd && n > 0 ? `${xLabel(dates[visStart])} – ${xLabel(dates[visEnd])} (${visEnd - visStart + 1}/${n})` : '',
-  )
+  const rangeText = $derived.by(() => {
+    if (!zoomed) return ''
+    if (tm) return formatTimeRange(vx[0], vx[1], tm.resolution)
+    return visStart <= visEnd && n > 0 ? `${xLabel(dates[visStart])} – ${xLabel(dates[visEnd])} (${visEnd - visStart + 1}/${n})` : ''
+  })
 
   const yDomain = $derived(computeYDomain(visValues, { mode: scale, minBound, maxBound }))
   const ih = $derived(height - (frame?.top ?? 12) - (frame?.bottom ?? 26))
@@ -131,11 +173,12 @@
   const m = $derived({ top: frame?.top ?? 12, right: 12, bottom: frame?.bottom ?? 26, left: leftMargin })
   const iw = $derived(Math.max(10, width - m.left - m.right))
   const x = $derived(scaleLinear().domain(vx).range([0, iw]))
+  const pxOf = (i: number) => x(pointPos(i))
 
   const areaGen = $derived(
     area<[number, number]>()
       .defined((d) => Number.isFinite(d[1]))
-      .x((_, i) => x(i))
+      .x((_, i) => pxOf(i))
       .y0(() => ih)
       .y1((d) => y(d[1]))
       .curve(curveMonotoneX),
@@ -143,31 +186,59 @@
   const lineGen = $derived(
     line<[number, number]>()
       .defined((d) => Number.isFinite(d[1]))
-      .x((_, i) => x(i))
+      .x((_, i) => pxOf(i))
       .y((d) => y(d[1]))
       .curve(curveMonotoneX),
   )
 
-  // spaced by the widest label inside the visible window
-  const xLabels = $derived.by(() => {
-    if (!n || visEnd < visStart) return [] as number[]
+  // spaced cleanly without overlapping labels
+  const xTickMarks = $derived.by((): { key: string | number; px: number; label: string }[] => {
+    if (tm) {
+      const span = Math.max(1, vx[1] - vx[0])
+      const multiDay = !sameLocalDay(vx[0], Math.max(vx[0], vx[1] - 1))
+      const raw = scaleTime().domain([new Date(vx[0]), new Date(vx[1])]).range([0, iw]).ticks(8)
+      const out: { key: number; px: number; label: string }[] = []
+      let lastRight = -Infinity
+      for (const dt of raw) {
+        const ms = dt.getTime()
+        if (ms < vx[0] - 1 || ms > vx[1] + 1) continue
+        const px = x(ms)
+        const label = formatTimeTick(ms, span, multiDay)
+        const w = labelWidth(label)
+        const left = px < 24 ? px : px > iw - 24 ? px - w : px - w / 2
+        if (left < lastRight + 10) continue
+        lastRight = left + w
+        out.push({ key: ms, px, label })
+      }
+      return out
+    }
+    if (!n || visEnd < visStart) return []
     const count = visEnd - visStart + 1
     const wide = Math.max(0, ...dates.slice(visStart, visEnd + 1).map((d) => labelWidth(xLabel(d))))
-    return axisPicks(count, iw, wide).map((p) => visStart + p)
+    return axisPicks(count, iw, wide).map((p) => {
+      const idx = visStart + p
+      return { key: idx, px: x(idx), label: xLabel(dates[idx]) }
+    })
   })
 
   function anchorRatio(): number {
     const focus = hover !== null && hover >= visStart && hover <= visEnd ? hover : activePin
-    if (focus !== null) return (focus - vx[0]) / Math.max(1e-9, vx[1] - vx[0])
-    return dataMidpointRatio(finiteIndices, vx)
+    if (focus !== null) return Math.max(0, Math.min(1, (pointPos(focus) - vx[0]) / Math.max(1e-9, vx[1] - vx[0])))
+    return dataMidpointRatio(finitePositions, vx)
   }
   function doZoom(factor: number, ratio = anchorRatio()) {
     if (!canZoom) return
+    if (tm) {
+      const next = zoomRange(vx, fullX, factor, ratio, minSpan)
+      tm.onview(isZoomed(next, fullX) ? next : null, true)
+      return
+    }
     const next = zoomDiscrete(vx, fullX, factor, ratio, minSpan)
     zoomView = isZoomed(next, fullX) ? next : null
   }
   function resetZoom() {
-    zoomView = null
+    if (tm) tm.onview(null, true)
+    else zoomView = null
     wheelAccum = 0
   }
   function onDblClick() {
@@ -180,6 +251,12 @@
   }
   function keepVisible(idx: number) {
     if (!zoomed) return
+    if (tm) {
+      const c = pointPos(idx)
+      if (c < vx[0]) tm.onview(panRange(vx, fullX, c - vx[0]), false)
+      else if (c > vx[1]) tm.onview(panRange(vx, fullX, c - vx[1]), false)
+      return
+    }
     if (idx < visStart) zoomView = panDiscrete(vx, fullX, idx - visStart)
     else if (idx > visEnd) zoomView = panDiscrete(vx, fullX, idx - visEnd)
   }
@@ -191,26 +268,41 @@
   }
   function pointAtX(px: number): number | null {
     if (!n || visEnd < visStart) return null
+    if (tm) {
+      const target = x.invert(px)
+      let best = visStart
+      let bestDist = Infinity
+      for (let i = visStart; i <= visEnd; i++) {
+        if (target >= tm.starts[i] && target < tm.ends[i]) return i
+        const d = Math.abs(pointPos(i) - target)
+        if (d < bestDist) {
+          bestDist = d
+          best = i
+        }
+      }
+      return best
+    }
     const i = Math.round(x.invert(px))
     return Math.max(visStart, Math.min(visEnd, i))
   }
   const brushRange = (x0: number, x1: number) => {
     const a = Math.max(vx[0], Math.min(vx[1], x.invert(Math.min(x0, x1))))
     const b = Math.max(vx[0], Math.min(vx[1], x.invert(Math.max(x0, x1))))
-    return brushDiscrete(a, b, vx, minSpan, 'points')
+    return tm ? clampRange([a, b], fullX, minSpan) : brushDiscrete(a, b, vx, minSpan, 'points')
   }
   const brushPreview = $derived.by(() => {
-    if (drag?.kind !== 'brush' || !drag.moved || !n) return null
+    if (drag?.kind !== 'brush' || !drag.moved || (!tm && !n)) return null
     const r = brushRange(drag.x0, drag.x1)
-    const lo = Math.max(0, Math.min(n - 1, r[0]))
-    const hiIdx = Math.max(lo, Math.min(n - 1, r[1]))
     const left = Math.min(drag.x0, drag.x1)
     const right = Math.max(drag.x0, drag.x1)
+    const label = tm
+      ? formatTimeRange(r[0], r[1])
+      : `${xLabel(dates[Math.max(0, Math.min(n - 1, r[0]))])} – ${xLabel(dates[Math.max(0, Math.min(n - 1, r[1]))])}`
     return {
       left,
       width: Math.max(0, right - left),
       cx: (left + right) / 2,
-      label: `${xLabel(dates[lo])} – ${xLabel(dates[hiIdx])}`,
+      label,
     }
   })
 
@@ -238,7 +330,8 @@
       if (moved) {
         hover = null
         const span = drag.range[1] - drag.range[0]
-        zoomView = panDiscrete(drag.range, fullX, (-dx / iw) * span)
+        if (tm) tm.onview(panRange(drag.range, fullX, (-dx / iw) * span), false)
+        else zoomView = panDiscrete(drag.range, fullX, (-dx / iw) * span)
         return
       }
     }
@@ -254,7 +347,8 @@
       suppressClick = true
       if (cur.kind === 'brush' && canZoomIn) {
         const next = brushRange(cur.x0, cur.x1)
-        zoomView = isZoomed(next, fullX) ? next : null
+        if (tm) tm.onview(isZoomed(next, fullX) ? next : null, true)
+        else zoomView = isZoomed(next, fullX) ? next : null
       }
     }
   }
@@ -280,12 +374,22 @@
     if (!canZoom) return
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault()
-      doZoom(wheelZoomFactor(e), plotX(e) / iw)
+      const factor = wheelZoomFactor(e)
+      if (tm) {
+        const next = zoomRange(vx, fullX, factor, plotX(e) / iw, minSpan)
+        tm.onview(isZoomed(next, fullX) ? next : null, false)
+      } else {
+        doZoom(factor, plotX(e) / iw)
+      }
     } else if (zoomed && Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
       e.preventDefault()
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 240 : 1
       const span = vx[1] - vx[0]
       const raw = ((e.deltaX * unit) / iw) * span
+      if (tm) {
+        tm.onview(panRange(vx, fullX, raw), false)
+        return
+      }
       const now = e.timeStamp || Date.now()
       if (now - wheelTs > 250 || (wheelAccum !== 0 && Math.sign(raw) !== Math.sign(wheelAccum))) wheelAccum = 0
       wheelTs = now
@@ -300,13 +404,29 @@
 
   const val = (i: number, k: string) => values[i]?.[k] ?? 0
   const shown = (v: number) => (Number.isFinite(v) ? format(v) : '—')
+  // highest finite value first so tooltip order matches visual line height top-to-bottom
+  function sortedSeries(i: number): Series[] {
+    return series
+      .map((s, idx) => ({ s, idx, v: val(i, s.key) }))
+      .sort((a, b) => {
+        const af = Number.isFinite(a.v)
+        const bf = Number.isFinite(b.v)
+        if (af !== bf) return af ? -1 : 1
+        if (af && bf && b.v !== a.v) return b.v - a.v
+        return a.idx - b.idx
+      })
+      .map((entry) => entry.s)
+  }
+  const tipTitle = (i: number) => (tm ? formatBucketTip(tm.starts[i], tm.ends[i], tm.resolution) : tipLabel(dates[i]))
   // a series with no value at a point adds nothing to its sum
   const total = (i: number) => {
     const vs = series.map((s) => val(i, s.key)).filter(Number.isFinite)
     return vs.length ? vs.reduce((a, v) => a + v, 0) : NaN
   }
   const spoken = (i: number) =>
-    [tipLabel(dates[i]), ...[...series].reverse().map((s) => `${s.label} ${shown(val(i, s.key))}`), ...(sum && series.length > 1 ? [`${t('metric.total')} ${shown(total(i))}`] : [])].join(', ')
+    [tipTitle(i), ...sortedSeries(i).map((s) => `${s.label} ${shown(val(i, s.key))}`), ...(sum && series.length > 1 ? [`${t('metric.total')} ${shown(total(i))}`] : [])].join(', ')
+  const zoomInFactor = $derived(tm ? 0.5 : 0.65)
+  const zoomOutFactor = $derived(tm ? 2 : 1 / 0.65)
   // the arrow keys move along the points, and +/-/0 zoom when interactive
   function key(e: KeyboardEvent) {
     if (e.key === 'Escape' && (hover !== null || pinned !== null)) {
@@ -321,12 +441,12 @@
     }
     if (canZoom && (e.key === '+' || e.key === '=')) {
       e.preventDefault()
-      doZoom(0.65)
+      doZoom(zoomInFactor)
       return
     }
     if (canZoom && e.key === '-') {
       e.preventDefault()
-      doZoom(1 / 0.65)
+      doZoom(zoomOutFactor)
       return
     }
     if (canZoom && e.key === '0' && zoomed) {
@@ -342,6 +462,12 @@
   }
 
   const clampTipX = (px: number, pad: number) => (width < pad * 2 ? width / 2 : Math.min(Math.max(px, pad), width - pad))
+  const navStartLabel = $derived(
+    tm ? formatTimeTick(fullX[0], fullX[1] - fullX[0], !sameLocalDay(fullX[0], Math.max(fullX[0], fullX[1] - 1))) : n ? xLabel(dates[0]) : '',
+  )
+  const navEndLabel = $derived(
+    tm ? formatTimeTick(Math.max(fullX[0], fullX[1] - 1), fullX[1] - fullX[0], !sameLocalDay(fullX[0], Math.max(fullX[0], fullX[1] - 1))) : n ? xLabel(dates[n - 1]) : '',
+  )
 
   const showLegend = $derived(legend && series.length > 1)
   const showBar = $derived(showLegend || interactive)
@@ -365,8 +491,8 @@
           {zoomed}
           {canZoomIn}
           {rangeText}
-          onzoomin={() => doZoom(0.65)}
-          onzoomout={() => doZoom(1 / 0.65)}
+          onzoomin={() => doZoom(zoomInFactor)}
+          onzoomout={() => doZoom(zoomOutFactor)}
           onreset={resetZoom}
         />
       {/if}
@@ -385,7 +511,7 @@
       aria-valuetext={n ? spoken(hi ?? n - 1) : ''}
       onkeydown={key}
       onfocus={() => {
-        if (hover === null && n) hover = Math.min(n - 1, Math.floor(vx[1]))
+        if (hover === null && n && visEnd >= visStart) hover = visEnd
       }}
       onblur={() => (hover = null)}
     >
@@ -417,30 +543,34 @@
         </g>
         <g clip-path="url(#{uid}-dot-clip)">
           {#each layers as layer, li (series[li].key)}
-            <!-- points with no neighbours draw no line segment, so show them as dots -->
+            <!-- isolated points always show as dots; zoomed/sub-day views also mark every real bucket -->
             {#each layer as d, i (i)}
-              {#if i >= vx[0] - 1e-6 && i <= vx[1] + 1e-6 && Number.isFinite(d[1]) && !Number.isFinite(layer[i - 1]?.[1] ?? NaN) && !Number.isFinite(layer[i + 1]?.[1] ?? NaN)}
-                <circle cx={x(i)} cy={y(d[1])} r="3.5" fill={series[li].color} />
+              {#if i >= visStart && i <= visEnd && Number.isFinite(d[1])}
+                {@const isolated = !Number.isFinite(layer[i - 1]?.[1] ?? NaN) && !Number.isFinite(layer[i + 1]?.[1] ?? NaN)}
+                {#if isolated}
+                  <circle cx={pxOf(i)} cy={y(d[1])} r="3.5" fill={series[li].color} />
+                {:else if showPointDots}
+                  <circle cx={pxOf(i)} cy={y(d[1])} r="2.4" fill={series[li].color} stroke="var(--surface)" stroke-width="1" />
+                {/if}
               {/if}
             {/each}
           {/each}
         </g>
         <line class="base" x1="0" x2={iw} y1={ih} y2={ih} />
-        {#each xLabels as i (i)}
-          {@const px = x(i)}
-          <text class="axis" x={px} y={ih + 18} text-anchor={px < 24 ? 'start' : px > iw - 24 ? 'end' : 'middle'}>{xLabel(dates[i])}</text>
+        {#each xTickMarks as tk (tk.key)}
+          <text class="axis" x={tk.px} y={ih + 18} text-anchor={tk.px < 24 ? 'start' : tk.px > iw - 24 ? 'end' : 'middle'}>{tk.label}</text>
         {/each}
         {#if brushPreview}
           <rect class="brush" x={brushPreview.left} y="0" width={brushPreview.width} height={ih} />
         {/if}
         {#if hi !== null && !brushPreview}
-          <line class="cross" class:pinned={activePin === hi} x1={x(hi)} x2={x(hi)} y1="0" y2={ih} />
+          <line class="cross" class:pinned={activePin === hi} x1={pxOf(hi)} x2={pxOf(hi)} y1="0" y2={ih} />
           {#each layers as layer, li (series[li].key)}
             {#if Number.isFinite(layer[hi]?.[1] ?? NaN)}
               {#if activePin === hi}
-                <circle class="pin-ring" cx={x(hi)} cy={y(layer[hi][1])} r="7.5" stroke={series[li].color} />
+                <circle class="pin-ring" cx={pxOf(hi)} cy={y(layer[hi][1])} r="7.5" stroke={series[li].color} />
               {/if}
-              <circle cx={x(hi)} cy={y(layer[hi][1])} r="4.5" fill={series[li].color} stroke="var(--surface)" stroke-width="2" />
+              <circle cx={pxOf(hi)} cy={y(layer[hi][1])} r="4.5" fill={series[li].color} stroke="var(--surface)" stroke-width="2" />
             {/if}
           {/each}
         {/if}
@@ -470,13 +600,13 @@
       <div class="brush-tip" style="left:{clampTipX(left, 64)}px">{brushPreview.label}</div>
     {/if}
     {#if hi !== null && !brushPreview}
-      {@const left = m.left + x(hi)}
+      {@const left = m.left + pxOf(hi)}
       <div class="tip" class:pinned={activePin === hi} style="left:{clampTipX(left, 90)}px">
         <div class="tip-date">
-          <span>{tipLabel(dates[hi])}</span>
+          <span>{tipTitle(hi)}</span>
           {#if activePin === hi}<i class="pin-dot" title={t('chart.zoom.pinned')}></i>{/if}
         </div>
-        {#each [...series].reverse() as s (s.key)}
+        {#each sortedSeries(hi) as s (s.key)}
           <div class="tip-row"><i style="background:{s.color}"></i><span>{s.label}</span><b class="num">{shown(val(hi, s.key))}</b></div>
         {/each}
         {#if sum && series.length > 1}
@@ -490,15 +620,18 @@
       full={fullX}
       view={vx}
       {minSpan}
-      discrete
+      discrete={!tm}
       kind="line"
-      series={miniSeries}
+      series={tm?.overviewSeries ?? miniSeries}
       leftInset={m.left}
       rightInset={m.right}
-      startLabel={n ? xLabel(dates[0]) : ''}
-      endLabel={n ? xLabel(dates[n - 1]) : ''}
+      startLabel={navStartLabel}
+      endLabel={navEndLabel}
       viewLabel={rangeText}
-      onchange={(next) => (zoomView = isZoomed(next, fullX) ? next : null)}
+      onchange={(next) => {
+        if (tm) tm.onview(isZoomed(next, fullX) ? next : null, false)
+        else zoomView = isZoomed(next, fullX) ? next : null
+      }}
       onreset={resetZoom}
     />
   {/if}

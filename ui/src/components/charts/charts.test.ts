@@ -190,14 +190,75 @@ describe('a column chart', () => {
 })
 
 describe('an area chart', () => {
-  it('sums only the values a point has', () => {
-    const two = [...series, { key: 'b', label: 'Codex', color: 'blue' }]
-    const t = render(AreaChart, { dates, values: [{ a: 1, b: 1 }, { a: 2, b: NaN }, { a: 3, b: 1 }], series: two, format: String, ariaLabel: 'Trend' })
+  it('sums only the values a point has and sorts tooltip rows highest to lowest', () => {
+    const three = [
+      { key: 'ag', label: 'Antigravity', color: 'gold' },
+      { key: 'cc', label: 'Claude Code', color: 'orange' },
+      { key: 'cx', label: 'Codex', color: 'blue' },
+    ]
+    const t = render(AreaChart, {
+      dates,
+      values: [
+        { ag: 10, cc: 5, cx: 1 },
+        { ag: 2400, cc: 318, cx: 45 },
+        { ag: NaN, cc: 2, cx: 10 },
+      ],
+      series: three,
+      format: String,
+      ariaLabel: 'Trend',
+    })
     const s = t.querySelector('svg[role=slider]')!
     press(s, 'End')
+    expect(s.getAttribute('aria-valuetext')).toMatch(/Codex 10, Claude Code 2, Antigravity —, Total 12$/)
+    expect([...t.querySelectorAll('.tip-row:not(.total) span')].map((e) => e.textContent)).toEqual(['Codex', 'Claude Code', 'Antigravity'])
+    expect(t.querySelector('.tip-row.total b')?.textContent).toBe('12')
+
     press(s, 'ArrowLeft')
-    expect(s.getAttribute('aria-valuetext')).toMatch(/Codex —, Claude Code 2, Total 2$/)
-    expect(t.querySelector('.tip-row.total b')?.textContent).toBe('2')
+    expect([...t.querySelectorAll('.tip-row:not(.total) span')].map((e) => e.textContent)).toEqual(['Antigravity', 'Claude Code', 'Codex'])
+    expect(t.querySelector('.tip-row.total b')?.textContent).toBe('2763')
+  })
+
+  it('supports continuous timeAxis drill-down with timestamp ticks, bucket dots, and resolution badge', () => {
+    const day = 86_400_000
+    const h = 3_600_000
+    const base = new Date(2026, 11, 15, 0, 0, 0, 0).getTime()
+    const full: [number, number] = [base, base + 7 * day]
+    const view: [number, number] = [base, base + 2 * day]
+    const starts = Array.from({ length: 48 }, (_, i) => base + i * h)
+    const ends = starts.map((s) => s + h)
+    const values = starts.map((_, i) => ({ avg: i % 4 === 0 ? 120 + i : NaN, p90: i % 4 === 0 ? 220 + i : NaN }))
+    const onview = vi.fn()
+    const t = render(AreaChart, {
+      dates: starts.map(String),
+      values,
+      series: [
+        { key: 'avg', label: 'Average', color: 'teal' },
+        { key: 'p90', label: 'p90', color: 'amber' },
+      ],
+      sum: false,
+      format: String,
+      ariaLabel: 'Daily context size',
+      timeAxis: {
+        full,
+        view,
+        resolution: '1h',
+        starts,
+        ends,
+        overviewSeries: [100, 120, 140, 130, 150, 160, 170],
+        onview,
+      },
+    })
+    expect(t.querySelector('.ctrls .range')?.textContent).toContain('(1h)')
+    expect(t.querySelector('.nav .window')).not.toBeNull()
+    expect(t.querySelectorAll('circle').length).toBeGreaterThanOrEqual(24)
+
+    const zoomIn = t.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!
+    zoomIn.click()
+    flushSync()
+    expect(onview).toHaveBeenCalledTimes(1)
+    const [nextRange, immediate] = onview.mock.calls[0]
+    expect(immediate).toBe(true)
+    expect(nextRange[1] - nextRange[0]).toBeLessThan(2 * day)
   })
 
   it('auto-scales tight hit-rate series by min-max, toggles back to zero, and zooms in and out', () => {

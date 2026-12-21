@@ -3,6 +3,7 @@
   import { accountName, app, latest, toolColor } from '../lib/store.svelte'
   import { api, type DayDetail, type DayPoint } from '../lib/api'
   import { fmtClock, fmtCompact, fmtDate, fmtHour, fmtInt, fmtMoney, fmtPct, limitName, limitWindow, t, toolLabel, weekdayNames } from '../lib/i18n.svelte'
+  import { bucketLocalDate, createTimeZoom, dayBounds, effectiveFullRange, type TimeAxisProps } from '../lib/timeZoom.svelte'
   import Segmented from '../components/Segmented.svelte'
   import StatStrip from '../components/StatStrip.svelte'
   import StatCell from '../components/StatCell.svelte'
@@ -30,6 +31,37 @@
     metric === 'events' ? [{ key: 'events', label: t('days.metric.events'), color: 'var(--s1)' }] : tools.map((k) => ({ key: k, label: toolLabel(k), color: toolColor[k] })),
   )
   const colValues = $derived(days.map((d) => (metric === 'tokens' ? d.by_tool : metric === 'cost' ? d.cost_by_tool : { events: d.events })))
+  const dayFullRange = $derived(r ? effectiveFullRange(r.range) : null)
+  const dayZoom = createTimeZoom(() => ({
+    kind: 'usage',
+    full: dayFullRange,
+    filter: $state.snapshot(app.filter),
+    tick: app.tick,
+    resetKey: JSON.stringify(app.period),
+  }))
+  const dayBaseBounds = $derived(days.map((d) => dayBounds(d.date)))
+  const colDates = $derived(dayZoom.series ? dayZoom.series.points.map((p) => bucketLocalDate(p.start_ms)) : days.map((d) => d.date))
+  const colZoomValues = $derived(
+    dayZoom.series
+      ? dayZoom.series.points.map((p) =>
+          metric === 'tokens' ? (p.by_tool ?? {}) : metric === 'cost' ? (p.cost_by_tool ?? {}) : { events: p.events },
+        )
+      : colValues,
+  )
+  const dayOverviewSeries = $derived(days.map((d) => of(d)))
+  const dayTimeAxis = $derived<TimeAxisProps | null>(
+    dayFullRange
+      ? {
+          full: dayFullRange,
+          view: dayZoom.view,
+          resolution: dayZoom.series ? dayZoom.series.resolution : 'day',
+          starts: dayZoom.series ? dayZoom.series.points.map((p) => p.start_ms) : dayBaseBounds.map((b) => b[0]),
+          ends: dayZoom.series ? dayZoom.series.points.map((p) => p.end_ms) : dayBaseBounds.map((b) => b[1]),
+          overviewSeries: dayOverviewSeries,
+          onview: dayZoom.setView,
+        }
+      : null,
+  )
 
   const selected = $derived(picked && days.some((d) => d.date === picked) ? picked : (active.at(-1)?.date ?? null))
   let detail = $state<DayDetail | null>(null)
@@ -110,6 +142,52 @@
       ? [...new Set((detail?.hourly ?? []).flatMap((h) => Object.keys(h.by_tool)))].sort().map((k) => ({ key: k, label: toolLabel(k), color: toolColor[k] }))
       : [{ key: metric === 'cost' ? 'cost' : 'events', label: metric === 'cost' ? t('metric.apiEq') : t('days.metric.events'), color: 'var(--s1)' }],
   )
+  const hourFullRange = $derived.by(() => {
+    if (!selected) return null
+    const [from_ms, to_ms] = dayBounds(selected)
+    return effectiveFullRange({ from_ms, to_ms })
+  })
+  const hourZoom = createTimeZoom(() => ({
+    kind: 'usage',
+    full: hourFullRange,
+    filter: $state.snapshot(app.filter),
+    tick: app.tick,
+    resetKey: selected ?? '',
+  }))
+  const hourBaseBounds = $derived.by(() => {
+    if (!selected) return [] as [number, number][]
+    const [y, m, d] = selected.split('-').map(Number)
+    return hourKeys.map((_, h) => {
+      const s = new Date(y, (m || 1) - 1, d || 1, h, 0, 0, 0).getTime()
+      return [s, s + 3_600_000] as [number, number]
+    })
+  })
+  const hourZoomDates = $derived(hourZoom.series ? hourZoom.series.points.map((p) => String(p.start_ms)) : hourKeys)
+  const hourZoomValues = $derived(
+    hourZoom.series
+      ? hourZoom.series.points.map((p) =>
+          metric === 'tokens'
+            ? (p.by_tool ?? {})
+            : metric === 'cost'
+              ? { cost: Object.values(p.cost_by_tool ?? {}).reduce((a, v) => a + v, 0) }
+              : { events: p.events },
+        )
+      : hourValues,
+  )
+  const hourOverviewSeries = $derived((detail?.hourly ?? []).map((h) => dv(h)))
+  const hourTimeAxis = $derived<TimeAxisProps | null>(
+    hourFullRange
+      ? {
+          full: hourFullRange,
+          view: hourZoom.view,
+          resolution: hourZoom.series ? hourZoom.series.resolution : '1h',
+          starts: hourZoom.series ? hourZoom.series.points.map((p) => p.start_ms) : hourBaseBounds.map((b) => b[0]),
+          ends: hourZoom.series ? hourZoom.series.points.map((p) => p.end_ms) : hourBaseBounds.map((b) => b[1]),
+          overviewSeries: hourOverviewSeries,
+          onview: hourZoom.setView,
+        }
+      : null,
+  )
   const gv = (g: { totals: { total_tokens: number; cost_usd: number; events: number } }) =>
     metric === 'tokens' ? g.totals.total_tokens : metric === 'cost' ? g.totals.cost_usd : g.totals.events
   const cacheHit = (x: { input: number; cache_read: number; cache_write: number }) => {
@@ -153,9 +231,10 @@
   <section class="card">
     {#if short}
       <Columns
-        dates={days.map((d) => d.date)}
-        values={colValues}
+        dates={colDates}
+        values={colZoomValues}
         series={colSeries}
+        timeAxis={dayTimeAxis}
         format={metric === 'tokens' ? fmtCompact : metric === 'cost' ? (v) => fmtMoney(v, { compact: true }) : fmtInt}
         integerY={metric === 'events'}
         ariaLabel={t('daily.calendar')}
@@ -198,9 +277,10 @@
 
             <h3>{t('days.hourly')}</h3>
             <Columns
-              dates={hourKeys}
-              values={hourValues}
+              dates={hourZoomDates}
+              values={hourZoomValues}
               series={hourSeries}
+              timeAxis={hourTimeAxis}
               height={170}
               format={metric === 'tokens' ? fmtCompact : metric === 'cost' ? (v) => fmtMoney(v, { compact: true }) : fmtInt}
               integerY={metric === 'events'}

@@ -3,6 +3,7 @@
   import { app, latest } from '../lib/store.svelte'
   import { api, type ContextStats } from '../lib/api'
   import { fmtCompact, fmtInt, fmtMoney, fmtPct, i18n, localDate, t } from '../lib/i18n.svelte'
+  import { createTimeZoom, dayBounds, effectiveFullRange, type TimeAxisProps } from '../lib/timeZoom.svelte'
   import Histogram from '../components/charts/Histogram.svelte'
   import AreaChart from '../components/charts/AreaChart.svelte'
   import Icon from '../components/Icon.svelte'
@@ -45,17 +46,55 @@
     { key: 'avg', label: t('context.series.avg'), color: 'var(--s3)' },
     { key: 'p90', label: t('context.series.p90'), color: 'var(--s4, var(--s1))' },
   ]
-  // every calendar day between the first and the last, so idle days show as gaps instead of vanishing
+  const fullRange = $derived(c?.range ? effectiveFullRange(c.range) : null)
+  // every calendar day across the full period, so idle days show as gaps and align 1:1 with the minimap
   const trend = $derived.by(() => {
     const daily = c?.daily ?? []
-    if (!daily.length) return { dates: [] as string[], values: [] as Record<string, number>[] }
+    if (!daily.length) return { dates: [] as string[], values: [] as Record<string, number>[], starts: [] as number[], ends: [] as number[] }
     const by = new Map(daily.map((d) => [d.date, d]))
     const dates: string[] = []
+    const startDate = fullRange ? localDate(new Date(fullRange[0])) : daily[0].date
+    const endDate = fullRange ? localDate(new Date(Math.max(fullRange[0], fullRange[1] - 1))) : daily[daily.length - 1].date
     // noon, as a day whose clocks go forward at midnight has no midnight
-    const end = new Date(daily[daily.length - 1].date + 'T12:00:00')
-    for (let d = new Date(daily[0].date + 'T12:00:00'); d <= end; d.setDate(d.getDate() + 1)) dates.push(localDate(d))
-    return { dates, values: dates.map((k) => ({ avg: by.get(k)?.avg ?? NaN, p90: by.get(k)?.p90 ?? NaN })) }
+    const end = new Date(endDate + 'T12:00:00')
+    for (let d = new Date(startDate + 'T12:00:00'); d <= end; d.setDate(d.getDate() + 1)) dates.push(localDate(d))
+    const bounds = dates.map(dayBounds)
+    return {
+      dates,
+      values: dates.map((k) => ({ avg: by.get(k)?.avg ?? NaN, p90: by.get(k)?.p90 ?? NaN })),
+      starts: bounds.map((b) => b[0]),
+      ends: bounds.map((b) => b[1]),
+    }
   })
+
+  // single-day views (such as Today) have only one daily point; drill down to hourly automatically
+  const singleDay = $derived(!!c?.range && c.range.to_ms - c.range.from_ms <= 26 * 3_600_000)
+  const tz = createTimeZoom(() => ({
+    kind: 'context',
+    full: fullRange,
+    filter: $state.snapshot(app.filter),
+    tick: app.tick,
+    resetKey: JSON.stringify(app.period),
+    autoDrill: singleDay,
+  }))
+  const chartDates = $derived(tz.series ? tz.series.points.map((p) => String(p.start_ms)) : trend.dates)
+  const chartValues = $derived(
+    tz.series ? tz.series.points.map((p) => ({ avg: p.avg_context ?? NaN, p90: p.p90_context ?? NaN })) : trend.values,
+  )
+  const overviewSeries = $derived(trend.values.map((v) => v.p90))
+  const timeAxis = $derived<TimeAxisProps | null>(
+    fullRange
+      ? {
+          full: fullRange,
+          view: tz.view,
+          resolution: tz.series ? tz.series.resolution : 'day',
+          starts: tz.series ? tz.series.points.map((p) => p.start_ms) : trend.starts,
+          ends: tz.series ? tz.series.points.map((p) => p.end_ms) : trend.ends,
+          overviewSeries,
+          onview: tz.setView,
+        }
+      : null,
+  )
 </script>
 
 <p class="subtle small lead">{t('context.lead')}</p>
@@ -109,7 +148,7 @@
       </div>
       {#if c.daily.length > 0}
         <div class="chart-body">
-          <AreaChart dates={trend.dates} values={trend.values} {series} sum={false} legend={false} {frame} format={fmtCompact} ariaLabel={t('context.trend')} />
+          <AreaChart dates={chartDates} values={chartValues} {series} sum={false} legend={false} {frame} format={fmtCompact} ariaLabel={t('context.trend')} {timeAxis} />
         </div>
       {:else}
         <p class="muted small">{t('common.empty')}</p>
