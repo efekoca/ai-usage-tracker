@@ -105,8 +105,8 @@ fn warn_if_temporary(app: &tauri::AppHandle, s: &Settings) {
 /// Runs before the GUI so these modes never start it or hit the single-instance check.
 pub fn cli_mode() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
-    if args.iter().any(|a| a == cli::FLAG) {
-        return Some(cli::json_main());
+    if cli::wants_cli(&args) {
+        return Some(cli::cli_main());
     }
     if args.iter().any(|a| a == "--statusline") {
         return Some(capture::statusline_main());
@@ -601,6 +601,7 @@ pub fn run() {
             commands::check_update,
             commands::test_notification,
             commands::get_month_spend,
+            commands::get_project_details,
             commands::get_session_timeline,
             commands::install_update,
         ])

@@ -6,7 +6,9 @@ import AreaChart from './AreaChart.svelte'
 import ChartNavigator from './ChartNavigator.svelte'
 import Columns from './Columns.svelte'
 import Histogram from './Histogram.svelte'
+import HourHeatmap from './HourHeatmap.svelte'
 import WindowHistory from './WindowHistory.svelte'
+import { slugFilename } from '../../lib/chartExport'
 
 let done: (() => void)[] = []
 afterEach(() => {
@@ -261,6 +263,31 @@ describe('an area chart', () => {
     expect(nextRange[1] - nextRange[0]).toBeLessThan(2 * day)
   })
 
+  it('aligns unzoomed timeAxis line points flush with their date ticks without a half-day offset', () => {
+    const day = 86_400_000
+    const base = new Date(2026, 11, 15, 0, 0, 0, 0).getTime()
+    const starts = Array.from({ length: 7 }, (_, i) => base + i * day)
+    const ends = starts.map((s) => s + day)
+    const t = render(AreaChart, {
+      dates: starts.map(String),
+      values: [{ a: 10 }, { a: 20 }, { a: 30 }, { a: 40 }, { a: 50 }, { a: 60 }, { a: 70 }],
+      series,
+      format: String,
+      ariaLabel: 'Trend',
+      timeAxis: {
+        full: [base, base + 6 * day + 12 * 3_600_000],
+        view: null,
+        resolution: 'day',
+        starts,
+        ends,
+        onview: vi.fn(),
+      },
+    })
+    const linePath = t.querySelector('g[clip-path*="line-clip"] path')!
+    // M0,... confirms the first day starts flush at x=0 directly above Dec 15, not shifted by +0.5 day
+    expect(linePath.getAttribute('d')).toMatch(/^M0,/)
+  })
+
   it('auto-scales tight hit-rate series by min-max, toggles back to zero, and zooms in and out', () => {
     const sevenDates = ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20']
     const vals = [{ a: NaN }, { a: NaN }, { a: NaN }, { a: 98.4 }, { a: 98.1 }, { a: 99.0 }, { a: 98.8 }]
@@ -450,5 +477,107 @@ describe('a chart navigator minimap', () => {
     const width = parseFloat(win.style.width)
     expect(left + width).toBeLessThanOrEqual(100.001)
     expect(width).toBeGreaterThanOrEqual(6)
+  })
+})
+
+describe('interactive legends, comparison overlay, PNG export and heatmap', () => {
+  it('toggles and isolates series from the AreaChart legend and renders a dashed comparison line', () => {
+    const t = render(AreaChart, {
+      dates: ['2026-12-15', '2026-12-16', '2026-12-17'],
+      values: [
+        { a: 100, b: 10 },
+        { a: 200, b: 20 },
+        { a: 150, b: 30 },
+      ],
+      series: [
+        { key: 'a', label: 'Alpha', color: '#f00' },
+        { key: 'b', label: 'Beta', color: '#0f0' },
+      ],
+      compare: { label: 'Previous period', values: [90, 180, 120], dates: ['Dec 12', 'Dec 13', 'Dec 14'] },
+      format: String,
+      ariaLabel: 'Trend',
+    })
+
+    const buttons = [...t.querySelectorAll<HTMLButtonElement>('.legend .leg-btn')]
+    expect(buttons).toHaveLength(2)
+    expect(t.querySelector('path.compare-line')).not.toBeNull()
+    expect(t.querySelector('.legend .leg-static.cmp')?.textContent).toContain('Previous period')
+    expect(t.querySelector('button[aria-label="Copy chart as PNG"]')).not.toBeNull()
+    expect(t.querySelector('button[aria-label="Save chart as PNG"]')).not.toBeNull()
+
+    // Single click hides Alpha
+    buttons[0].click()
+    flushSync()
+    expect(buttons[0].getAttribute('aria-pressed')).toBe('false')
+    expect(buttons[1].getAttribute('aria-pressed')).toBe('true')
+    expect(t.querySelectorAll('g[clip-path*="line-clip"] path:not(.compare-line)')).toHaveLength(1)
+
+    // Clicking the last remaining visible series restores all series instead of blanking the chart
+    buttons[1].click()
+    flushSync()
+    expect(buttons[0].getAttribute('aria-pressed')).toBe('true')
+    expect(buttons[1].getAttribute('aria-pressed')).toBe('true')
+
+    // Real browser double-click sequence (`click(1) -> click(2) -> dblclick`) isolates Beta, and a second double-click restores both
+    const dbl = (btn: HTMLButtonElement) => {
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }))
+      btn.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }))
+      flushSync()
+    }
+    dbl(buttons[1])
+    expect(buttons[0].getAttribute('aria-pressed')).toBe('false')
+    expect(buttons[1].getAttribute('aria-pressed')).toBe('true')
+    dbl(buttons[1])
+    expect(buttons[0].getAttribute('aria-pressed')).toBe('true')
+    expect(buttons[1].getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('toggles series in Columns and recalculates stacked totals', () => {
+    const t = render(Columns, {
+      dates: ['2026-12-15', '2026-12-16'],
+      values: [
+        { a: 100, b: 10 },
+        { a: 200, b: 20 },
+      ],
+      series: [
+        { key: 'a', label: 'Alpha', color: '#f00' },
+        { key: 'b', label: 'Beta', color: '#0f0' },
+      ],
+      format: String,
+      ariaLabel: 'Daily',
+    })
+    const buttons = [...t.querySelectorAll<HTMLButtonElement>('.legend .leg-btn')]
+    expect(buttons).toHaveLength(2)
+    buttons[0].click()
+    flushSync()
+    const svg = t.querySelector('svg[role=slider]')!
+    press(svg, 'End')
+    // Only Beta (20) remains in aria-valuetext
+    expect(svg.getAttribute('aria-valuetext')).toContain('Beta 20')
+    expect(svg.getAttribute('aria-valuetext')).not.toContain('Alpha')
+  })
+
+  it('shows peak slot, intensity scale and percentage share on HourHeatmap', () => {
+    const grid = Array.from({ length: 7 }, () => Array(24).fill(0))
+    grid[2][14] = 80
+    grid[0][9] = 20
+    const t = render(HourHeatmap, { grid, format: (v: number) => `${v} tok`, ariaLabel: 'Activity' })
+    expect(t.querySelector('.hm-bar')?.textContent).toContain('80 tok')
+    expect(t.querySelectorAll('.foot .scale i')).toHaveLength(7)
+    const cells = [...t.querySelectorAll<HTMLElement>('[role=gridcell]')]
+    cells[2 * 24 + 14].dispatchEvent(new PointerEvent('pointerenter', { bubbles: true }))
+    flushSync()
+    expect(t.querySelector('.foot')?.textContent).toContain('80.0%')
+  })
+
+  it('scales sub-dollar cost heatmaps to full intensity and folds Turkish slugs cleanly', () => {
+    const grid = Array.from({ length: 7 }, () => Array(24).fill(0))
+    grid[1][10] = 0.08
+    grid[1][11] = 0.02
+    const t = render(HourHeatmap, { grid, format: (v: number) => `$${v.toFixed(2)}`, ariaLabel: 'Cost' })
+    const cells = [...t.querySelectorAll<HTMLElement>('[role=gridcell]')]
+    expect(cells[1 * 24 + 10].style.background).toContain('--seq-6')
+    expect(slugFilename('Gün ve saat yoğunluğu')).toMatch(/^AI-Usage_gun-ve-saat-yogunlugu_\d{4}-\d{2}-\d{2}\.png$/)
   })
 })

@@ -117,7 +117,12 @@
 
   <section class="card">
     <h2>{t('breakdown.hours')}</h2>
-    <HourHeatmap grid={r.heatmap} format={(v) => t('breakdown.hoursTokens', { v: fmtCompact(v) })} ariaLabel={t('breakdown.hours')} />
+    <HourHeatmap
+      grid={metric === 'cost' && r.heatmap_cost?.length ? r.heatmap_cost : r.heatmap}
+      format={metric === 'cost' ? (v) => fmtMoney(v) : (v) => t('breakdown.hoursTokens', { v: fmtCompact(v) })}
+      ariaLabel={t('breakdown.hours')}
+      exportTitle={t('breakdown.hours')}
+    />
   </section>
 
   <CompareModels />

@@ -4,6 +4,7 @@
   import { labelEvery, labelWidth, stepIndex } from '../../lib/axis'
   import { brushDiscrete, clampDiscrete, clampRange, computeYDomain, computeYTicks, dataMidpointRatio, isZoomed, panDiscrete, panRange, wheelZoomFactor, zoomDiscrete, zoomRange, type Range, type ScaleMode } from '../../lib/chartZoom'
   import { formatBucketTip, formatTimeRange, formatTimeTick, MIN_TIME_SPAN_MS, sameLocalDay, type TimeAxisProps } from '../../lib/timeZoom.svelte'
+  import { copyChartPng, saveChartPng, svgToPngBytes } from '../../lib/chartExport'
   import ChartControls from './ChartControls.svelte'
   import ChartNavigator from './ChartNavigator.svelte'
 
@@ -15,6 +16,7 @@
     format,
     height = 260,
     ariaLabel,
+    exportTitle = '',
     selected = null,
     onselect,
     xLabel = (k: string) => fmtDate(k, 'short'),
@@ -32,6 +34,8 @@
     format: (v: number) => string
     height?: number
     ariaLabel: string
+    /** Title drawn at the top of exported PNGs; falls back to `ariaLabel`. */
+    exportTitle?: string
     selected?: string | null
     onselect?: (date: string) => void
     xLabel?: (key: string) => string
@@ -49,10 +53,12 @@
 
   const uid = `col-${Math.random().toString(36).slice(2, 9)}`
   let width = $state(600)
+  let svgEl: SVGSVGElement | undefined = $state()
   let hover: number | null = $state(null)
   let pinned: number | null = $state(null)
   let scaleOverride = $state<ScaleMode | null>(null)
   let zoomView = $state<Range | null>(null)
+  let hiddenKeys = $state<string[]>([])
   let drag = $state<
     | { kind: 'brush'; x0: number; x1: number; clientX0: number; moved: boolean }
     | { kind: 'pan'; startX: number; clientX0: number; range: Range; moved: boolean }
@@ -99,10 +105,52 @@
   const zoomed = $derived(isZoomed(vx, fullX))
   const canZoomIn = $derived(canZoom && (tm ? vx[1] - vx[0] > minSpan * 1.02 : vx[1] - vx[0] > minSpan))
 
-  const totals = $derived(values.slice(0, n).map((v) => series.reduce((a, s) => a + (v[s.key] ?? 0), 0)))
+  $effect(() => {
+    const valid = new Set(series.map((s) => s.key))
+    const next = hiddenKeys.filter((k) => valid.has(k))
+    const normalized = next.length >= series.length ? [] : next
+    if (normalized.length !== hiddenKeys.length) hiddenKeys = normalized
+  })
+  const activeSeries = $derived(series.filter((s) => !hiddenKeys.includes(s.key)))
+  let preLegClick: { key: string; hidden: string[]; at: number } | null = null
+  function toggleSeries(key: string) {
+    if (hiddenKeys.includes(key)) {
+      hiddenKeys = hiddenKeys.filter((k) => k !== key)
+    } else if (activeSeries.length <= 1) {
+      hiddenKeys = []
+    } else {
+      hiddenKeys = [...hiddenKeys, key]
+    }
+  }
+  function onLegendClick(e: MouseEvent, key: string) {
+    if (e.detail >= 2) return
+    preLegClick = { key, hidden: [...hiddenKeys], at: Date.now() }
+    toggleSeries(key)
+  }
+  function isolateSeries(key: string) {
+    if (series.length <= 1) return
+    const base = preLegClick && preLegClick.key === key && Date.now() - preLegClick.at < 600 ? preLegClick.hidden : hiddenKeys
+    preLegClick = null
+    const baseVisible = series.filter((s) => !base.includes(s.key))
+    if (baseVisible.length === 1 && baseVisible[0].key === key) {
+      hiddenKeys = []
+    } else {
+      hiddenKeys = series.filter((s) => s.key !== key).map((s) => s.key)
+    }
+  }
+
+  const totals = $derived(values.slice(0, n).map((v) => activeSeries.reduce((a, s) => a + (v[s.key] ?? 0), 0)))
+  const miniTotals = $derived(
+    tm?.overviewRows ? tm.overviewRows.map((row) => activeSeries.reduce((a, s) => a + (row?.[s.key] ?? 0), 0)) : (tm?.overviewSeries ?? totals),
+  )
+  // unzoomed daily columns keep the final day's full slot width so today's bar is not clipped mid-day
+  const plotDomain = $derived<Range>(
+    tm && !zoomed && tm.resolution === 'day' && n > 0 && tm.ends[n - 1] > tm.starts[0] ? [tm.starts[0], tm.ends[n - 1]] : vx,
+  )
   const visBounds = $derived.by((): [number, number] => {
     if (!n) return [0, -1]
     if (!tm) return [Math.max(0, Math.round(vx[0])), Math.min(n - 1, Math.round(vx[1]) - 1)]
+    if (!zoomed && tm.resolution === 'day') return [0, n - 1]
     let lo = n
     let hiIdx = -1
     for (let i = 0; i < n; i++) {
@@ -133,7 +181,7 @@
   const leftMargin = $derived(Math.max(52, Math.max(0, ...ticks.map((tk) => labelWidth(tk.label))) + 14))
   const m = $derived({ top: 12, right: 8, bottom: 26, left: leftMargin })
   const iw = $derived(Math.max(10, width - m.left - m.right))
-  const x = $derived(scaleLinear().domain(vx).range([0, iw]))
+  const x = $derived(scaleLinear().domain(plotDomain).range([0, iw]))
   const band = $derived(iw / Math.max(1e-9, vx[1] - vx[0]))
   // never wider than its own slot, or a long range draws one bar over the next
   const bw = $derived(Math.min(band * 0.9, Math.max(3, Math.min(28, band * 0.62))))
@@ -148,7 +196,7 @@
   const stacks = $derived(
     values.slice(0, n).map((v) => {
       let acc = 0
-      return series
+      return activeSeries
         .map((s) => {
           const val = v[s.key] ?? 0
           const y0 = acc
@@ -173,23 +221,43 @@
     const at = (i: number) => labelX(barCenter(i), xLabel(dates[i]))
     return at(last) - at(prev) >= (labelWidth(xLabel(dates[last])) + labelWidth(xLabel(dates[prev]))) / 2 + 8 ? last : -1
   })
-  const timeTicks = $derived.by((): { key: number; px: number; label: string }[] => {
+  const timeTicks = $derived.by((): { key: number; px: number; label: string; anchor: 'start' | 'middle' | 'end' }[] => {
     if (!tm) return []
-    const span = Math.max(1, vx[1] - vx[0])
-    const multiDay = !sameLocalDay(vx[0], Math.max(vx[0], vx[1] - 1))
-    const raw = scaleTime().domain([new Date(vx[0]), new Date(vx[1])]).range([0, iw]).ticks(8)
-    const out: { key: number; px: number; label: string }[] = []
+    const [d0, d1] = plotDomain
+    // daily bars center their date label directly under each bar rather than on the left bar edge
+    if (tm.resolution === 'day' && visEnd >= visStart) {
+      const count = visEnd - visStart + 1
+      const w = Math.max(0, ...Array.from({ length: count }, (_, k) => labelWidth(fmtDate(tm.starts[visStart + k], 'short'))))
+      const step = labelEvery(count, iw, w, labelStep)
+      const out: { key: number; px: number; label: string; anchor: 'start' | 'middle' | 'end' }[] = []
+      let lastRight = -Infinity
+      for (let i = visStart; i <= visEnd; i++) {
+        if ((i - visStart) % step !== 0 && i !== visEnd) continue
+        const label = fmtDate(tm.starts[i], 'short')
+        const px = labelX(barCenter(i), label)
+        const half = labelWidth(label) / 2
+        if (px - half < lastRight + 8) continue
+        lastRight = px + half
+        out.push({ key: tm.starts[i], px, label, anchor: 'middle' })
+      }
+      return out
+    }
+    const span = Math.max(1, d1 - d0)
+    const multiDay = !sameLocalDay(d0, Math.max(d0, d1 - 1))
+    const raw = scaleTime().domain([new Date(d0), new Date(d1)]).range([0, iw]).ticks(8)
+    const out: { key: number; px: number; label: string; anchor: 'start' | 'middle' | 'end' }[] = []
     let lastRight = -Infinity
     for (const dt of raw) {
       const ms = dt.getTime()
-      if (ms < vx[0] - 1 || ms > vx[1] + 1) continue
+      if (ms < d0 - 1 || ms > d1 + 1) continue
       const px = x(ms)
       const label = formatTimeTick(ms, span, multiDay)
       const w = labelWidth(label)
-      const left = px < 24 ? px : px > iw - 24 ? px - w : px - w / 2
+      const anchor: 'start' | 'middle' | 'end' = px < 24 ? 'start' : px > iw - 24 ? 'end' : 'middle'
+      const left = anchor === 'start' ? px : anchor === 'end' ? px - w : px - w / 2
       if (left < lastRight + 10) continue
       lastRight = left + w
-      out.push({ key: ms, px, label })
+      out.push({ key: ms, px, label, anchor })
     }
     return out
   })
@@ -263,9 +331,16 @@
     return Math.max(visStart, Math.min(visEnd, idx))
   }
   const brushRange = (x0: number, x1: number) => {
-    const a = Math.max(vx[0], Math.min(vx[1], x.invert(Math.min(x0, x1))))
-    const b = Math.max(vx[0], Math.min(vx[1], x.invert(Math.max(x0, x1))))
-    return tm ? clampRange([a, b], fullX, minSpan) : brushDiscrete(a, b, vx, minSpan, 'slots')
+    const [d0, d1] = plotDomain
+    let a = Math.max(d0, Math.min(d1, x.invert(Math.min(x0, x1))))
+    let b = Math.max(d0, Math.min(d1, x.invert(Math.max(x0, x1))))
+    if (tm) {
+      // Clamp into fullX before clampRange so brushing across today's unzoomed full-day bar never slides into yesterday
+      a = Math.max(fullX[0], Math.min(fullX[1], a))
+      b = Math.max(fullX[0], Math.min(fullX[1], b))
+      return clampRange([a, b], fullX, minSpan)
+    }
+    return brushDiscrete(a, b, vx, minSpan, 'slots')
   }
   const brushPreview = $derived.by(() => {
     if (drag?.kind !== 'brush' || !drag.moved || (!tm && !n)) return null
@@ -361,7 +436,8 @@
       e.preventDefault()
       const factor = wheelZoomFactor(e)
       if (tm) {
-        const next = zoomRange(vx, fullX, factor, localX(e) / iw, minSpan)
+        const anchor = Math.max(0, Math.min(1, (x.invert(localX(e)) - vx[0]) / Math.max(1e-9, vx[1] - vx[0])))
+        const next = zoomRange(vx, fullX, factor, anchor, minSpan)
         tm.onview(isZoomed(next, fullX) ? next : null, false)
       } else {
         doZoom(factor, localX(e) / iw)
@@ -388,14 +464,14 @@
   }
 
   function sortedSeries(i: number): Series[] {
-    return series
+    return activeSeries
       .map((s, idx) => ({ s, idx, v: values[i]?.[s.key] ?? 0 }))
       .sort((a, b) => (b.v !== a.v ? b.v - a.v : a.idx - b.idx))
       .map((entry) => entry.s)
   }
   const tipTitle = (i: number) => (tm ? formatBucketTip(tm.starts[i], tm.ends[i], tm.resolution) : tipLabel(dates[i]))
   const spoken = (i: number) =>
-    [tipTitle(i), ...sortedSeries(i).map((s) => `${s.label} ${format(values[i]?.[s.key] ?? 0)}`), ...(series.length > 1 ? [`${t('metric.total')} ${format(totals[i])}`] : [])].join(', ')
+    [tipTitle(i), ...sortedSeries(i).map((s) => `${s.label} ${format(values[i]?.[s.key] ?? 0)}`), ...(activeSeries.length > 1 ? [`${t('metric.total')} ${format(totals[i])}`] : [])].join(', ')
   // the arrow keys move along the columns, Enter/Space picks one, and +/-/0 zoom
   function key(e: KeyboardEvent) {
     if (e.key === 'Escape' && (hover !== null || pinned !== null)) {
@@ -460,14 +536,41 @@
 
   const showLegend = $derived(legend && series.length > 1)
   const showBar = $derived(showLegend || interactive)
+
+  function exportOpts() {
+    return {
+      title: exportTitle || ariaLabel,
+      subtitle: rangeText,
+      legend: activeSeries.map((s) => ({ label: s.label, color: s.color })),
+    }
+  }
+  async function copyPng() {
+    if (!svgEl) return
+    await copyChartPng(await svgToPngBytes(svgEl, exportOpts()))
+  }
+  async function savePng() {
+    if (!svgEl) return false
+    return saveChartPng(await svgToPngBytes(svgEl, exportOpts()), exportTitle || ariaLabel)
+  }
 </script>
 
 <div class="wrap" bind:clientWidth={width}>
   {#if showBar}
     <div class="bar">
       {#if showLegend}
-        <div class="legend" aria-hidden="true">
-          {#each series as s (s.key)}<span><i style="background:{s.color}"></i>{s.label}</span>{/each}
+        <div class="legend" role="group" aria-label={t('chart.legend.label')}>
+          {#each series as s (s.key)}
+            {@const off = hiddenKeys.includes(s.key)}
+            <button
+              type="button"
+              class="leg-btn"
+              class:off
+              aria-pressed={!off}
+              title={t('chart.legend.hint')}
+              onclick={(e) => onLegendClick(e, s.key)}
+              ondblclick={() => isolateSeries(s.key)}
+            ><i style="background:{s.color}"></i><span>{s.label}</span></button>
+          {/each}
         </div>
       {/if}
       {#if interactive}
@@ -481,6 +584,8 @@
           onzoomin={() => doZoom(zoomInFactor)}
           onzoomout={() => doZoom(zoomOutFactor)}
           onreset={resetZoom}
+          oncopy={copyPng}
+          onsave={savePng}
         />
       {/if}
     </div>
@@ -512,7 +617,7 @@
           {/if}
         {/each}
         {#if brushPreview}
-          <rect class="brush" x={brushPreview.left} y="0" width={brushPreview.width} height={ih} />
+          <rect data-export-ignore="true" class="brush" x={brushPreview.left} y="0" width={brushPreview.width} height={ih} />
         {/if}
       </g>
       {#each stacks as _, i (tm ? tm.starts[i] : dates[i])}
@@ -523,6 +628,7 @@
             {@const sx1 = tm ? Math.min(iw, x(tm.ends[i])) : Math.min(iw, x(i + 1))}
             <!-- semantic option node for keyboard listbox navigation; pointer events live on the persistent overlay -->
             <rect
+              data-export-ignore="true"
               class="opt-a11y"
               x={sx0}
               y="0"
@@ -541,12 +647,13 @@
       {/each}
       {#if tm}
         {#each timeTicks as tk (tk.key)}
-          <text class="axis" x={tk.px} y={ih + 18} text-anchor={tk.px < 24 ? 'start' : tk.px > iw - 24 ? 'end' : 'middle'}>{tk.label}</text>
+          <text class="axis" x={tk.px} y={ih + 18} text-anchor={tk.anchor}>{tk.label}</text>
         {/each}
       {/if}
       <line class="base" x1="0" x2={iw} y1={ih} y2={ih} />
       <rect
         bind:this={hitRect}
+        data-export-ignore="true"
         class="hit"
         class:pick={!!onselect}
         class:can-zoom={!onselect && canZoomIn}
@@ -572,11 +679,12 @@
   {/snippet}
   <div class="plot">
     {#if onselect}
-      <svg {width} {height} role="listbox" tabindex="0" aria-label={ariaLabel} aria-activedescendant={hi !== null ? `${uid}-${hi}` : undefined} onkeydown={key} onfocus={start} onblur={() => (hover = null)}>
+      <svg bind:this={svgEl} {width} {height} role="listbox" tabindex="0" aria-label={ariaLabel} aria-activedescendant={hi !== null ? `${uid}-${hi}` : undefined} onkeydown={key} onfocus={start} onblur={() => (hover = null)}>
         {@render plot()}
       </svg>
     {:else}
       <svg
+        bind:this={svgEl}
         {width}
         {height}
         role="slider"
@@ -607,7 +715,7 @@
         {#each sortedSeries(hi) as s (s.key)}
           <div class="tip-row"><i style="background:{s.color}"></i><span>{s.label}</span><b class="num">{format(values[hi]?.[s.key] ?? 0)}</b></div>
         {/each}
-        {#if series.length > 1}
+        {#if activeSeries.length > 1}
           <div class="tip-row total"><span>Σ</span><b class="num">{format(totals[hi])}</b></div>
         {/if}
       </div>
@@ -620,7 +728,7 @@
       {minSpan}
       discrete={!tm}
       kind="bars"
-      series={tm?.overviewSeries ?? totals}
+      series={miniTotals}
       leftInset={m.left}
       rightInset={m.right}
       startLabel={navStartLabel}
@@ -724,11 +832,36 @@
   .legend {
     display: flex;
     flex-wrap: wrap;
-    gap: 14px;
+    gap: 4px 10px;
     font-size: 12px;
     color: var(--ink-2);
   }
-  .legend span,
+  .leg-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    padding: 2px 5px;
+    margin: -2px -5px;
+    border-radius: 5px;
+    cursor: pointer;
+    transition:
+      opacity var(--dur) var(--ease),
+      background var(--dur) var(--ease);
+  }
+  .leg-btn:hover {
+    background: var(--surface-hover);
+    color: var(--ink);
+  }
+  .leg-btn.off {
+    opacity: 0.4;
+  }
+  .leg-btn.off span {
+    text-decoration: line-through;
+  }
   .tip-row {
     display: inline-flex;
     align-items: center;
@@ -740,6 +873,7 @@
     height: 10px;
     border-radius: 3px;
     display: inline-block;
+    flex: none;
   }
   .tip {
     position: absolute;

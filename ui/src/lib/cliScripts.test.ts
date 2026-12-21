@@ -32,6 +32,14 @@ describe('cliScripts', () => {
     const win = "& 'C:/Users/you/AppData/Local/AI Usage Tracker/ai-usage-tracker.exe' --json | Out-String"
     const ps = cliScripts(win, 'windows').find((x) => x.kind === 'powershell')!
     expect(ps.files[0].code.split('\n')[0]).toBe(`$usage = ${win} | ConvertFrom-Json`)
+
+    const cmdFiles = cliScripts(MAC, 'macos').find((x) => x.kind === 'command')!.files
+    expect(cmdFiles.some((f) => f.code.includes('--summary'))).toBe(true)
+    expect(cmdFiles.some((f) => f.code.includes('--tool claude_code'))).toBe(true)
+
+    const tricky = "'/Users/me/tools--json/ai-usage-tracker' --json"
+    const trickySummary = cliScripts(tricky, 'macos').find((x) => x.kind === 'command')!.files[1].code
+    expect(trickySummary).toBe("'/Users/me/tools--json/ai-usage-tracker' --summary")
   })
 
   it.skipIf(process.platform === 'win32' || !hasJq)('prints one status line from the JSON output, marking a reading that is behind', () => {

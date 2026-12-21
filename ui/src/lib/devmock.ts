@@ -54,6 +54,7 @@ const settings: Settings = {
   currency: 'USD',
   fx_rate: 1,
   monthly_budget_usd: 0,
+  project_budgets: {},
   widget: {
     visible: true, opacity: showcase ? 1 : 0.85, size: 'm', scale: 1, x: null, y: null, points: false, anchor: 'bottom-right', auto_hide_fullscreen: true, layout: 'horizontal',
     items: (['primary', 'cost', 'limit_five_hour', 'limit_seven_day', 'limit_seven_day_fable', 'opencode', 'tools', 'week_tokens', 'week_cost', 'month_cost', 'updated'] as const).map((k) => ({ kind: k, enabled: ['primary', 'cost', 'limit_five_hour', 'limit_seven_day', 'opencode'].includes(k) || (fableOn && k === 'limit_seven_day_fable') })),
@@ -212,10 +213,44 @@ function report(p: Period): Report {
   const oc = daily.reduce((a, d) => a + (d.by_tool.opencode ?? 0), 0)
   const g = (key: string, label: string, share: number, unpriced = false): Group => ({ key, label, hidden: false, totals: totals(Math.round(total * share), cost * share, unpriced) })
   const heat = Array.from({ length: 7 }, (_, d) => Array.from({ length: 24 }, (_, h) => (h > 8 && h < 23 ? Math.round(rnd() * 4e6 * (d < 5 ? 1 : 0.4)) : 0)))
+  const heatCost = heat.map((row) => row.map((v) => +(v * (cost / Math.max(1, total))).toFixed(4)))
+  const heatEvents = heat.map((row) => row.map((v) => Math.max(0, Math.round(v / 55_000))))
+  const rangeFrom = end.getTime() - (n - 1) * day
+  const previousFrom = rangeFrom - n * day
+  const localYmd = (ms: number) => {
+    const dt = new Date(ms)
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`
+  }
+  const scaleMap = (m: Record<string, number>, f: number, round: boolean) =>
+    Object.fromEntries(Object.entries(m).map(([k, v]) => [k, round ? Math.round(v * f) : +(v * f).toFixed(4)]))
+  const previousSeries =
+    n === 1
+      ? mockHours(daily[0]).map((h, idx) => {
+          const f = 0.72 + ((idx * 17) % 35) / 100
+          return {
+            date: localYmd(previousFrom),
+            tokens: Math.round(h.tokens * f),
+            cost_usd: +(h.cost_usd * f).toFixed(4),
+            by_tool: scaleMap(h.by_tool, f, true),
+            cost_by_tool: scaleMap(h.cost_by_tool, f, false),
+          }
+        })
+      : daily.map((d, idx) => {
+          const f = 0.75 + ((idx * 19) % 30) / 100
+          return {
+            date: localYmd(previousFrom + idx * day),
+            tokens: Math.round(d.tokens * f),
+            cost_usd: +(d.cost_usd * f).toFixed(4),
+            by_tool: scaleMap(d.by_tool, f, true),
+            cost_by_tool: scaleMap(d.cost_by_tool, f, false),
+          }
+        })
   return {
-    range: { from_ms: end.getTime() - (n - 1) * day, to_ms: end.getTime() + day },
+    range: { from_ms: rangeFrom, to_ms: end.getTime() + day },
     totals: { ...totals(total, cost), unpriced_events: 3, unpriced_tokens: Math.round(total * 0.01) },
     previous: totals(Math.round(total * 0.82), cost * 0.85),
+    previous_from_ms: previousFrom,
+    previous_series: previousSeries,
     by_tool: [g('claude_code', 'claude_code', cc / total), g('codex', 'codex', 1 - (cc + ag + oc) / total), ...(ag ? [g('antigravity', 'antigravity', ag / total)] : []), ...(oc ? [g('opencode', 'opencode', oc / total)] : [])],
     by_client: [g('claude_code:claude-desktop', 'claude-desktop', 0.57), g('claude_code:cowork', 'cowork', 0.14), g('codex:Codex Desktop', 'Codex Desktop', 0.21), g('antigravity:antigravity_ide', 'antigravity_ide', 0.04), g('antigravity:antigravity_cli', 'antigravity_cli', 0.02), ...(ocMissing ? [] : [g('opencode:openrouter', 'openrouter', 0.008), g('opencode:github-copilot', 'github-copilot', 0.005), g('opencode:opencode', 'opencode', 0.004, true), g('opencode:anthropic', 'anthropic', 0.002), g('opencode:amazon-bedrock', 'amazon-bedrock', 0.001)])],
     by_model: models.filter(([, t]) => !(ocMissing && t === 'opencode')).map(([m, , s]) => g(m, m, s, m === 'codex-auto-review' || m === 'big-pickle')),
@@ -227,6 +262,8 @@ function report(p: Period): Report {
     daily,
     hourly: n === 1 ? mockHours(daily[0]) : [],
     heatmap: heat,
+    heatmap_cost: heatCost,
+    heatmap_events: heatEvents,
     peak_day: daily.reduce((a, b) => (b.tokens > a.tokens ? b : a)),
     peak_hour: 15,
     peak_weekday: 2,
@@ -1057,8 +1094,10 @@ export function installMock() {
           return mockContext()
         case 'get_time_series': {
           const kind = String(a.kind)
-          const fromMs = Number(a.fromMs)
-          const toMs = Number(a.toMs)
+          const shiftDays = Number(a.shiftDays ?? 0)
+          const shiftMs = shiftDays > 0 ? shiftDays * 86400e3 : 0
+          const fromMs = Number(a.fromMs) - shiftMs
+          const toMs = Number(a.toMs) - shiftMs
           const span = Math.max(60_000, toMs - fromMs)
           const res = span > 8 * 86400e3 ? 'day' : span > 4 * 86400e3 ? '6h' : span > 12 * 3600e3 ? '1h' : span > 3 * 3600e3 ? '15m' : span > 45 * 60e3 ? '5m' : '1m'
           const step = res === 'day' ? 86400e3 : res === '6h' ? 6 * 3600e3 : res === '1h' ? 3600e3 : res === '15m' ? 15 * 60e3 : res === '5m' ? 5 * 60e3 : 60e3
@@ -1154,6 +1193,30 @@ export function installMock() {
           const share = (Date.now() - starts) / (ends - starts)
           const spent = 412.37 * Math.min(1, share / 0.55)
           return { month: new Date(starts - d.getTimezoneOffset() * 60e3).toISOString().slice(0, 10), starts_ms: starts, ends_ms: ends, spent_usd: spent, projected_usd: share >= 0.1 ? spent / share : null }
+        }
+        case 'get_project_details': {
+          const r = report(a.period as Period)
+          const d = new Date()
+          const starts = new Date(d.getFullYear(), d.getMonth(), 1).getTime()
+          const ends = new Date(d.getFullYear(), d.getMonth() + 1, 1).getTime()
+          const share = (Date.now() - starts) / (ends - starts)
+          return {
+            month: new Date(starts - d.getTimezoneOffset() * 60e3).toISOString().slice(0, 10),
+            month_starts_ms: starts,
+            month_ends_ms: ends,
+            rows: r.by_project.map((g, i) => ({
+              key: g.key,
+              project_id: g.key === 'none' ? null : Number(g.key),
+              totals: g.totals,
+              active_days: Math.max(1, Math.min(r.days_in_range, 18 - i * 3)),
+              sessions: Math.max(1, 24 - i * 4),
+              last_seen_ms: Date.now() - i * 3_600_000,
+              by_tool: r.by_tool.map((t) => ({ ...t, totals: { ...t.totals, cost_usd: t.totals.cost_usd * 0.2, total_tokens: Math.round(t.totals.total_tokens * 0.2) } })),
+              top_models: r.by_model.slice(0, 3),
+              month_spent_usd: g.totals.cost_usd,
+              month_projected_usd: share >= 0.1 ? g.totals.cost_usd / share : null,
+            })),
+          }
         }
         case 'plan_value':
           return mockPlanValue(a.period as Period | undefined)

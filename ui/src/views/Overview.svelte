@@ -1,13 +1,13 @@
 <script lang="ts">
   import { accountOf, app, latest, markTint, navigate, tint, toolColor } from '../lib/store.svelte'
-  import { api, type Accuracy, type LimitView, type Provider, type Tips } from '../lib/api'
-  import { fmtCompact, fmtDuration, fmtHour, fmtLimit, fmtMoney, fmtPct, fmtTime, fmtWhen, hourLabels, limitName, limitShown, limitWindow, listText, t, toolLabel, weekdayNames, windowLabel } from '../lib/i18n.svelte'
+  import { api, type Accuracy, type LimitView, type Provider, type TimeSeries, type Tips } from '../lib/api'
+  import { fmtCompact, fmtDate, fmtDuration, fmtHour, fmtLimit, fmtMoney, fmtPct, fmtTime, fmtWhen, hourLabels, limitName, limitShown, limitWindow, listText, t, toolLabel, weekdayNames, windowLabel } from '../lib/i18n.svelte'
   import { elapsedPct, groupLimits, kindAt, pickHeadline } from '../lib/limitRows'
-  import { createTimeZoom, dayBounds, effectiveFullRange, type TimeAxisProps } from '../lib/timeZoom.svelte'
+  import { createTimeZoom, dayBounds, effectiveFullRange, formatBucketTip, type TimeAxisProps } from '../lib/timeZoom.svelte'
   import { formatTip } from '../lib/tips'
   import StatTile from '../components/StatTile.svelte'
   import Segmented from '../components/Segmented.svelte'
-  import AreaChart from '../components/charts/AreaChart.svelte'
+  import AreaChart, { type CompareSeries } from '../components/charts/AreaChart.svelte'
   import BarList from '../components/charts/BarList.svelte'
   import AccuracyBadge from '../components/AccuracyBadge.svelte'
   import BrandIcon from '../components/BrandIcon.svelte'
@@ -19,6 +19,8 @@
   import EmptyState from '../components/EmptyState.svelte'
 
   let metric: 'tokens' | 'cost' = $state(app.settings?.primary_metric ?? 'tokens')
+  let compareOn = $state(false)
+  let zoomedCompare = $state<{ key: string; series: TimeSeries } | null>(null)
   let covered = $state<Provider[]>([])
   let tips = $state<Tips | null>(null)
   let now = $state(Date.now())
@@ -73,6 +75,61 @@
   const overviewSeries = $derived(
     baseValues.map((row) => series.reduce((acc, s) => acc + (row[s.key] ?? 0), 0)),
   )
+  const hasPrevious = $derived((r?.previous_series?.length ?? 0) > 0)
+  const activeZoomKey = $derived(
+    tz.series && r ? `${tz.series.from_ms}:${tz.series.to_ms}:${tz.series.resolution}:${r.days_in_range}` : '',
+  )
+  // Drive shifted comparison strictly from the debounced `tz.series` using calendar-day shifting (DST-safe)
+  $effect(() => {
+    const rep = r
+    const cur = tz.series
+    const key = activeZoomKey
+    if (!compareOn || !rep || !hasPrevious || !cur || !key || rep.days_in_range <= 0) {
+      zoomedCompare = null
+      return
+    }
+    const filter = $state.snapshot(app.filter)
+    return latest(
+      () => api.timeSeries('usage', cur.from_ms, cur.to_ms, filter, rep.days_in_range),
+      (s) => (zoomedCompare = { key, series: s }),
+      () => (zoomedCompare = null),
+    )
+  })
+  const compareSeries = $derived.by((): CompareSeries | null => {
+    if (!compareOn || !r || !hasPrevious) return null
+    // Never overlay daily `previous_series` onto a zoomed/sub-day chart while zoomed comparison is loading
+    if (tz.view || tz.series) {
+      if (!tz.series || !zoomedCompare || zoomedCompare.key !== activeZoomKey) return null
+      const cmp = zoomedCompare.series
+      if (cmp.resolution !== tz.series.resolution) return null
+      const pts = cmp.points
+      return {
+        label: t('chart.compare.previous'),
+        values: tz.series.points.map((_, i) => {
+          const p = pts[i]
+          if (!p) return null
+          const bag = metric === 'tokens' ? (p.by_tool ?? {}) : (p.cost_by_tool ?? {})
+          return Object.values(bag).reduce((a, v) => a + v, 0)
+        }),
+        byKey: tz.series.points.map((_, i) => {
+          const p = pts[i]
+          return p ? (metric === 'tokens' ? (p.by_tool ?? {}) : (p.cost_by_tool ?? {})) : {}
+        }),
+        dates: tz.series.points.map((_, i) => {
+          const p = pts[i]
+          return p ? formatBucketTip(p.start_ms, p.end_ms, cmp.resolution) : ''
+        }),
+      }
+    }
+    const prev = r.previous_series ?? []
+    if (!prev.length) return null
+    return {
+      label: t('chart.compare.previous'),
+      values: prev.map((p) => (metric === 'tokens' ? p.tokens : p.cost_usd)),
+      byKey: prev.map((p) => (metric === 'tokens' ? (p.by_tool ?? {}) : (p.cost_by_tool ?? {}))),
+      dates: prev.map((p, i) => (r.hourly.length ? `${fmtDate(p.date, 'short')} ${fmtHour(i)}` : fmtDate(p.date, 'short'))),
+    }
+  })
   const timeAxis = $derived<TimeAxisProps | null>(
     fullRange
       ? {
@@ -82,6 +139,7 @@
           starts: tz.series ? tz.series.points.map((p) => p.start_ms) : baseBounds.map((b) => b[0]),
           ends: tz.series ? tz.series.points.map((p) => p.end_ms) : baseBounds.map((b) => b[1]),
           overviewSeries,
+          overviewRows: baseValues,
           onview: tz.setView,
         }
       : null,
@@ -258,6 +316,16 @@
     <div class="card-head">
       <h2>{t('overview.trend')}</h2>
       <span class="spacer"></span>
+      {#if hasPrevious}
+        <button
+          type="button"
+          class="btn ghost small cmp-toggle"
+          class:active={compareOn}
+          aria-pressed={compareOn}
+          title={t('chart.compare.help')}
+          onclick={() => (compareOn = !compareOn)}
+        ><i class="dash-mark" aria-hidden="true"></i>{t('chart.compare')}</button>
+      {/if}
       <Segmented label={t('overview.trend')} options={[{ value: 'tokens', label: t('metric.tokens') }, { value: 'cost', label: t('metric.cost') }]} bind:value={metric} />
     </div>
     <AreaChart
@@ -266,6 +334,8 @@
       {...labels}
       {series}
       {timeAxis}
+      compare={compareSeries}
+      exportTitle={t('overview.trend')}
       format={fmt}
       ariaLabel="{t('overview.trend')}: {metric === 'tokens' ? fmtCompact(r.totals.total_tokens) : costValue}"
     />
@@ -329,9 +399,26 @@
   .card-head {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 10px;
     margin-bottom: 12px;
     min-height: 28px;
+  }
+  .cmp-toggle {
+    gap: 6px;
+    border: 0.5px solid var(--hairline);
+    color: var(--ink-2);
+  }
+  .cmp-toggle.active {
+    background: color-mix(in srgb, var(--accent) 12%, var(--surface-2));
+    border-color: color-mix(in srgb, var(--accent) 40%, var(--hairline));
+    color: var(--ink);
+  }
+  .dash-mark {
+    width: 12px;
+    height: 0;
+    border-top: 2px dashed currentColor;
+    display: inline-block;
   }
   .spacer {
     flex: 1;

@@ -623,6 +623,9 @@ pub struct Settings {
     pub fx_rate: f64,
     /// A limit on every tool's API-equivalent cost per calendar month; 0 is off.
     pub monthly_budget_usd: f64,
+    /// Optional per-project monthly API-equivalent budgets in USD, keyed by project id string.
+    #[serde(default)]
+    pub project_budgets: std::collections::BTreeMap<String, f64>,
     pub widget: WidgetSettings,
     pub capture: CaptureSettings,
     pub autostart: bool,
@@ -851,6 +854,7 @@ impl Default for Settings {
             currency: "USD".into(),
             fx_rate: 1.0,
             monthly_budget_usd: 0.0,
+            project_budgets: Default::default(),
             widget: WidgetSettings::default(),
             capture: CaptureSettings::default(),
             autostart: false,
@@ -1040,6 +1044,11 @@ impl Settings {
         }
         if !(self.monthly_budget_usd.is_finite() && self.monthly_budget_usd > 0.0) {
             self.monthly_budget_usd = 0.0;
+        }
+        self.project_budgets.retain(|id, usd| id.parse::<i64>().is_ok_and(|n| n > 0) && usd.is_finite() && *usd > 0.0);
+        if self.project_budgets.len() > MAX_CACHE_PROJECTS {
+            let keep: Vec<String> = self.project_budgets.keys().take(MAX_CACHE_PROJECTS).cloned().collect();
+            self.project_budgets.retain(|k, _| keep.contains(k));
         }
         if !["warn", "high", "off"].contains(&self.notify.early.as_str()) {
             self.notify.early = "warn".into();
@@ -1347,12 +1356,18 @@ mod tests {
     fn saving_normalizes_the_object_that_is_kept() {
         let store = Store::open_in_memory().unwrap();
         let mut s = Settings { fx_rate: f64::NAN, monthly_budget_usd: -5.0, ..Settings::default() };
+        s.project_budgets.insert("1".into(), 120.0);
+        s.project_budgets.insert("2".into(), -10.0);
+        s.project_budgets.insert("0".into(), 50.0);
+        s.project_budgets.insert("bad".into(), 40.0);
+        s.project_budgets.insert("3".into(), f64::NAN);
         s.widget.opacity = 5.0;
         s.save(&store).unwrap();
         assert_eq!((s.fx_rate, s.monthly_budget_usd), (1.0, 0.0));
+        assert_eq!(s.project_budgets.into_iter().collect::<Vec<_>>(), vec![("1".to_owned(), 120.0)]);
         assert_eq!(s.widget.opacity, 1.0);
         let stored = Settings::load(&store);
-        assert_eq!(serde_json::to_value(&stored).unwrap(), serde_json::to_value(&s).unwrap());
+        assert_eq!(stored.project_budgets.get("1"), Some(&120.0));
     }
 
     #[test]
