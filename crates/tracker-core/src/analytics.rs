@@ -25,7 +25,7 @@ pub enum Period {
 }
 
 /// Half-open interval `[from_ms, to_ms)` in UTC epoch milliseconds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Range {
     pub from_ms: i64,
     pub to_ms: i64,
@@ -1135,6 +1135,218 @@ pub fn age_minutes(now_ms: i64, ts_ms: i64) -> i64 {
     (now_ms - ts_ms).max(0) / 60_000
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeSeriesKind {
+    Usage,
+    Cache,
+    Context,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub enum TimeResolution {
+    #[serde(rename = "day")]
+    Day,
+    #[serde(rename = "6h")]
+    Hours6,
+    #[serde(rename = "1h")]
+    Hour1,
+    #[serde(rename = "15m")]
+    Min15,
+    #[serde(rename = "5m")]
+    Min5,
+    #[serde(rename = "1m")]
+    Min1,
+}
+
+impl TimeResolution {
+    pub fn bucket_ms(self) -> i64 {
+        match self {
+            Self::Day => 86_400_000,
+            Self::Hours6 => 6 * 3_600_000,
+            Self::Hour1 => 3_600_000,
+            Self::Min15 => 15 * 60_000,
+            Self::Min5 => 5 * 60_000,
+            Self::Min1 => 60_000,
+        }
+    }
+
+    /// Picks a readable bucket step for `span_ms` so every zoom level carries ~10–96 buckets.
+    pub fn for_span(span_ms: i64) -> Self {
+        const MIN: i64 = 60_000;
+        const HOUR: i64 = 3_600_000;
+        const DAY: i64 = 86_400_000;
+        if span_ms > 8 * DAY {
+            Self::Day
+        } else if span_ms > 4 * DAY {
+            Self::Hours6
+        } else if span_ms > 12 * HOUR {
+            Self::Hour1
+        } else if span_ms > 3 * HOUR {
+            Self::Min15
+        } else if span_ms > 45 * MIN {
+            Self::Min5
+        } else {
+            Self::Min1
+        }
+    }
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct TimePoint {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub events: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub by_tool: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cost_by_tool: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub prompt_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub cache_read: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_context: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p90_context: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_context: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TimeSeries {
+    pub from_ms: i64,
+    pub to_ms: i64,
+    pub resolution: TimeResolution,
+    pub bucket_ms: i64,
+    pub points: Vec<TimePoint>,
+}
+
+fn start_of_local_hour_block<Tz: TimeZone>(tz: &Tz, ms: i64, block_hours: u32) -> i64 {
+    let Some(local) = tz.timestamp_millis_opt(ms).single() else {
+        let step = i64::from(block_hours) * 3_600_000;
+        return ms - ms.rem_euclid(step);
+    };
+    let h = (local.hour() / block_hours) * block_hours;
+    let d = local.date_naive();
+    let Some(naive) = d.and_hms_opt(h, 0, 0) else { return start_of_day(tz, d) };
+    tz.from_local_datetime(&naive).earliest().map_or_else(|| start_of_day(tz, d), |t| t.timestamp_millis())
+}
+
+fn time_buckets<Tz: TimeZone>(range: Range, resolution: TimeResolution, tz: &Tz) -> Vec<(i64, i64)> {
+    const MAX_BUCKETS: usize = MAX_RANGE_DAYS as usize;
+    if range.to_ms <= range.from_ms {
+        return Vec::new();
+    }
+    if resolution == TimeResolution::Day {
+        let first = local_date(tz, range.from_ms);
+        let last = local_date(tz, range.to_ms.saturating_sub(1));
+        let mut out = Vec::new();
+        let mut d = first;
+        while d <= last && out.len() < MAX_BUCKETS {
+            let start = start_of_day(tz, d);
+            let Some(next) = d.succ_opt() else { break };
+            let end = start_of_day(tz, next).max(start + 1);
+            out.push((start, end));
+            d = next;
+        }
+        return out;
+    }
+    let step = resolution.bucket_ms();
+    let mut cur = match resolution {
+        TimeResolution::Hours6 => start_of_local_hour_block(tz, range.from_ms, 6),
+        TimeResolution::Hour1 => start_of_local_hour_block(tz, range.from_ms, 1),
+        TimeResolution::Min15 | TimeResolution::Min5 | TimeResolution::Min1 => range.from_ms - range.from_ms.rem_euclid(step),
+        TimeResolution::Day => unreachable!(),
+    };
+    let mut out = Vec::new();
+    while cur < range.to_ms && out.len() < MAX_BUCKETS {
+        let next = cur.saturating_add(step);
+        if next <= cur {
+            break;
+        }
+        out.push((cur, next));
+        cur = next;
+    }
+    out
+}
+
+fn nearest_rank_p90(sorted: &[u64]) -> u64 {
+    if sorted.is_empty() {
+        return 0;
+    }
+    let rank = (0.9 * sorted.len() as f64).ceil() as usize;
+    sorted[rank.clamp(1, sorted.len()) - 1]
+}
+
+/// Multi-resolution time-series drill-down for zoomed charts: picks an appropriate bucket width
+/// (`day`, `6h`, `1h`, `15m`, `5m`, or `1m`) for `range` and aggregates aligned buckets over full
+/// bucket boundaries so edge buckets are never clipped.
+pub fn time_series<Tz: TimeZone>(store: &Store, book: &PriceBook, kind: TimeSeriesKind, range: Range, filter: &Filter, tz: &Tz) -> Result<TimeSeries> {
+    let max_span = (MAX_RANGE_DAYS as i64).saturating_mul(86_400_000);
+    let clamped = if range.to_ms <= range.from_ms {
+        range
+    } else if range.to_ms.saturating_sub(range.from_ms) > max_span {
+        Range { from_ms: range.to_ms.saturating_sub(max_span), to_ms: range.to_ms }
+    } else {
+        range
+    };
+    let resolution = TimeResolution::for_span(clamped.to_ms.saturating_sub(clamped.from_ms));
+    let buckets = time_buckets(clamped, resolution, tz);
+    let Some(&(aligned_from, _)) = buckets.first() else {
+        return Ok(TimeSeries { from_ms: clamped.from_ms, to_ms: clamped.to_ms, resolution, bucket_ms: resolution.bucket_ms(), points: Vec::new() });
+    };
+    let aligned_to = buckets.last().map_or(clamped.to_ms, |b| b.1);
+    let mut points: Vec<TimePoint> = buckets.iter().map(|&(start_ms, end_ms)| TimePoint { start_ms, end_ms, ..TimePoint::default() }).collect();
+    let mut ctx_sizes: Vec<Vec<u64>> = if kind == TimeSeriesKind::Context { vec![Vec::new(); points.len()] } else { Vec::new() };
+
+    let events = store.events_between(aligned_from, aligned_to)?;
+    for e in events.iter().filter(|e| filter.matches(e)) {
+        if kind == TimeSeriesKind::Context && e.request_input == 0 {
+            continue;
+        }
+        let idx = points.partition_point(|p| p.start_ms <= e.ts_ms).saturating_sub(1);
+        let Some(pt) = points.get_mut(idx) else { continue };
+        if e.ts_ms < pt.start_ms || e.ts_ms >= pt.end_ms {
+            continue;
+        }
+        pt.events += 1;
+        match kind {
+            TimeSeriesKind::Usage => {
+                let tool = e.tool.as_str().to_owned();
+                *pt.by_tool.entry(tool.clone()).or_insert(0) += e.tokens.total();
+                let usd = cost_of(book, e).as_ref().map(Cost::total).unwrap_or(0.0);
+                *pt.cost_by_tool.entry(tool).or_insert(0.0) += usd;
+            }
+            TimeSeriesKind::Cache => {
+                pt.prompt_tokens += e.tokens.input + e.tokens.cache_read + e.tokens.cache_write;
+                pt.cache_read += e.tokens.cache_read;
+            }
+            TimeSeriesKind::Context => {
+                ctx_sizes[idx].push(e.request_input);
+            }
+        }
+    }
+
+    if kind == TimeSeriesKind::Context {
+        for (pt, sizes) in points.iter_mut().zip(ctx_sizes.iter_mut()) {
+            if sizes.is_empty() {
+                continue;
+            }
+            sizes.sort_unstable();
+            pt.avg_context = Some(sizes.iter().sum::<u64>() as f64 / sizes.len() as f64);
+            pt.p90_context = Some(nearest_rank_p90(sizes));
+            pt.max_context = sizes.last().copied();
+        }
+    }
+
+    Ok(TimeSeries { from_ms: aligned_from, to_ms: aligned_to, resolution, bucket_ms: resolution.bucket_ms(), points })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1246,5 +1458,91 @@ mod tests {
         let (parts, rest) = split_rises(&requests, &[(10 * MIN, 40.0), (20 * MIN, 2.0), (40 * MIN, 5.0)], 0).unwrap();
         assert!(!parts.contains_key(&Some(1)), "its use was reset");
         assert!(close(parts[&Some(2)], 1.0) && close(rest, 0.0));
+    }
+
+    #[test]
+    fn time_series_switches_resolution_and_aggregates_context_cache_and_usage() {
+        use crate::model::{Accuracy, Tokens, UsageEvent};
+        let tz = FixedOffset::east_opt(3 * 3600).unwrap();
+        let mut store = Store::open_in_memory().unwrap();
+        let book = PriceBook::default_book();
+        let at = |d, h, m| tz.with_ymd_and_hms(2026, 12, d, h, m, 0).unwrap().timestamp_millis();
+
+        let mk = |id: &str, ts_ms: i64, req_in: u64, cache_read: u64| UsageEvent {
+            key: id.into(),
+            ts_ms,
+            tool: Tool::ClaudeCode,
+            client: Some("cli".into()),
+            model: "claude-sonnet-4-5".into(),
+            project_path: None,
+            session_id: Some("s1".into()),
+            tokens: Tokens { input: req_in.saturating_sub(cache_read), cache_read, cache_write: 0, cache_write_1h: 0, output: 100, reasoning: 0 },
+            request_input: req_in,
+            web_search_requests: 0,
+            speed: None,
+            service_tier: None,
+            inference_geo: None,
+            request_id: None,
+            accuracy: Accuracy::Exact,
+            source: "claude_code_jsonl".into(),
+            branch: None,
+            agent: None,
+            thread_id: None,
+            limit_reset: None,
+            creator: None,
+            turn: None,
+        };
+        {
+            let mut tx = store.transaction().unwrap();
+            tx.upsert_events(&[
+                mk("e1", at(15, 9, 10), 100_000, 80_000),
+                mk("e2", at(15, 9, 20), 200_000, 180_000),
+                mk("e3", at(15, 14, 5), 300_000, 270_000),
+                mk("e4", at(16, 11, 30), 150_000, 120_000),
+            ])
+            .unwrap();
+            tx.commit().unwrap();
+        }
+
+        // 2-day zoom (Dec 15 – Dec 16) resolves to 1h buckets (48 buckets)
+        let two_days = Range { from_ms: at(15, 0, 0), to_ms: at(17, 0, 0) };
+        let ctx = time_series(&store, &book, TimeSeriesKind::Context, two_days, &Filter::default(), &tz).unwrap();
+        assert_eq!(ctx.resolution, TimeResolution::Hour1);
+        assert_eq!(ctx.points.len(), 48);
+        let h9 = ctx.points.iter().find(|p| p.start_ms == at(15, 9, 0)).unwrap();
+        assert_eq!(h9.events, 2);
+        assert_eq!(h9.avg_context, Some(150_000.0));
+        assert_eq!(h9.p90_context, Some(200_000));
+        assert_eq!(h9.max_context, Some(200_000));
+        // quiet hour stays empty (None) rather than fake 0
+        let h10 = ctx.points.iter().find(|p| p.start_ms == at(15, 10, 0)).unwrap();
+        assert_eq!(h10.events, 0);
+        assert_eq!(h10.avg_context, None);
+
+        // 6-hour zoom resolves to 15m buckets and populates cache hit data accurately
+        let six_hours = Range { from_ms: at(15, 9, 0), to_ms: at(15, 15, 0) };
+        let cache = time_series(&store, &book, TimeSeriesKind::Cache, six_hours, &Filter::default(), &tz).unwrap();
+        assert_eq!(cache.resolution, TimeResolution::Min15);
+        assert_eq!(cache.points.len(), 24);
+        let m0 = cache.points.iter().find(|p| p.start_ms == at(15, 9, 0)).unwrap();
+        assert_eq!(m0.prompt_tokens, 100_000);
+        assert_eq!(m0.cache_read, 80_000);
+        let m15 = cache.points.iter().find(|p| p.start_ms == at(15, 9, 15)).unwrap();
+        assert_eq!(m15.prompt_tokens, 200_000);
+        assert_eq!(m15.cache_read, 180_000);
+
+        // 30-minute zoom resolves to 1m buckets and populates per-tool usage tokens & cost
+        let half_hour = Range { from_ms: at(15, 9, 0), to_ms: at(15, 9, 30) };
+        let usage = time_series(&store, &book, TimeSeriesKind::Usage, half_hour, &Filter::default(), &tz).unwrap();
+        assert_eq!(usage.resolution, TimeResolution::Min1);
+        assert_eq!(usage.points.len(), 30);
+        assert_eq!(usage.points[10].by_tool.get("claude_code"), Some(&100_100));
+        assert_eq!(usage.points[20].by_tool.get("claude_code"), Some(&200_100));
+        assert!(usage.points[10].cost_by_tool.get("claude_code").copied().unwrap_or(0.0) > 0.0);
+
+        // 6-day zoom resolves to 6h buckets; 10-day zoom stays daily
+        assert_eq!(TimeResolution::for_span(6 * DAY_MS), TimeResolution::Hours6);
+        assert_eq!(TimeResolution::for_span(10 * DAY_MS), TimeResolution::Day);
+        assert_eq!(TimeResolution::for_span(90 * MIN), TimeResolution::Min5);
     }
 }

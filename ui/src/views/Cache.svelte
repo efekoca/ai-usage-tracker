@@ -2,6 +2,7 @@
   import { fitColumns } from '../lib/fit'
   import { app, navigate, toolColor } from '../lib/store.svelte'
   import { clientLabel, fmtCompact, fmtDec, fmtMoney, fmtPct, hourLabels, named, t, toolLabel } from '../lib/i18n.svelte'
+  import { createTimeZoom, dayBounds, effectiveFullRange, type TimeAxisProps } from '../lib/timeZoom.svelte'
   import { onMount } from 'svelte'
   import { loadRefreshInfo, refresh as hook } from '../lib/refresh.svelte'
   import type { Group, Tokens } from '../lib/api'
@@ -40,11 +41,54 @@
   const hourly = $derived(r?.hourly ?? [])
   const days = $derived(r?.daily ?? [])
   const points = $derived(hourly.length ? hourly : days)
-  const dates = $derived(hourly.length ? hourly.map((h) => String(h.hour)) : days.map((d) => d.date))
+  const baseDates = $derived(hourly.length ? hourly.map((h) => String(h.hour)) : days.map((d) => d.date))
   const trendTitle = $derived(t(hourly.length ? 'cache.trend.hourly' : 'cache.trend'))
   const series = [{ key: 'hit', label: t('cache.hitRate'), color: 'var(--s3)' }]
   // days or hours without prompts are gaps, not 0 %
-  const values = $derived(points.map((d) => ({ hit: d.prompt_tokens > 0 ? (d.cache_read / d.prompt_tokens) * 100 : NaN })))
+  const baseValues = $derived(points.map((d) => ({ hit: d.prompt_tokens > 0 ? (d.cache_read / d.prompt_tokens) * 100 : NaN })))
+  const baseBounds = $derived.by(() => {
+    if (hourly.length && r) {
+      const start = new Date(r.range.from_ms)
+      const y = start.getFullYear()
+      const m = start.getMonth()
+      const d = start.getDate()
+      return hourly.map((h) => {
+        const s = new Date(y, m, d, h.hour, 0, 0, 0).getTime()
+        return [s, s + 3_600_000] as [number, number]
+      })
+    }
+    return days.map((d) => dayBounds(d.date))
+  })
+  const fullRange = $derived(r ? effectiveFullRange(r.range) : null)
+  const tz = createTimeZoom(() => ({
+    kind: 'cache',
+    full: fullRange,
+    filter: $state.snapshot(app.filter),
+    tick: app.tick,
+    resetKey: JSON.stringify(app.period),
+  }))
+  const dates = $derived(tz.series ? tz.series.points.map((p) => String(p.start_ms)) : baseDates)
+  const values = $derived(
+    tz.series
+      ? tz.series.points.map((p) => ({
+          hit: (p.prompt_tokens ?? 0) > 0 ? ((p.cache_read ?? 0) / (p.prompt_tokens ?? 1)) * 100 : NaN,
+        }))
+      : baseValues,
+  )
+  const overviewSeries = $derived(baseValues.map((v) => v.hit))
+  const timeAxis = $derived<TimeAxisProps | null>(
+    fullRange
+      ? {
+          full: fullRange,
+          view: tz.view,
+          resolution: tz.series ? tz.series.resolution : hourly.length ? '1h' : 'day',
+          starts: tz.series ? tz.series.points.map((p) => p.start_ms) : baseBounds.map((b) => b[0]),
+          ends: tz.series ? tz.series.points.map((p) => p.end_ms) : baseBounds.map((b) => b[1]),
+          overviewSeries,
+          onview: tz.setView,
+        }
+      : null,
+  )
   const tk = $derived(r?.totals.tokens)
 </script>
 
@@ -104,7 +148,7 @@
       </div>
       <div class="part">
         <h2>{trendTitle}</h2>
-        <AreaChart {dates} {values} {series} format={(v) => fmtPct(v, 1)} maxBound={100} pct height={200} ariaLabel={trendTitle} {...hourly.length ? hourLabels : {}} />
+        <AreaChart {dates} {values} {series} format={(v) => fmtPct(v, 1)} maxBound={100} pct height={200} ariaLabel={trendTitle} {timeAxis} {...hourly.length ? hourLabels : {}} />
       </div>
     </div>
   </section>

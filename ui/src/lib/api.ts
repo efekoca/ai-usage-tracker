@@ -1102,6 +1102,7 @@ export interface Turns {
 }
 
 export interface ContextStats {
+  range: { from_ms: number; to_ms: number }
   requests: number
   avg: number
   median: number
@@ -1113,6 +1114,30 @@ export interface ContextStats {
   long_context_extra_usd: number
   by_model: ContextByModel[]
   daily: { date: string; requests: number; avg: number; p90: number; max: number }[]
+}
+
+export type TimeSeriesKind = 'usage' | 'cache' | 'context'
+export type TimeResolution = 'day' | '6h' | '1h' | '15m' | '5m' | '1m'
+
+export interface TimePoint {
+  start_ms: number
+  end_ms: number
+  events: number
+  by_tool?: Record<string, number>
+  cost_by_tool?: Record<string, number>
+  prompt_tokens?: number
+  cache_read?: number
+  avg_context?: number
+  p90_context?: number
+  max_context?: number
+}
+
+export interface TimeSeries {
+  from_ms: number
+  to_ms: number
+  resolution: TimeResolution
+  bucket_ms: number
+  points: TimePoint[]
 }
 
 export interface ProviderValue {
@@ -1365,6 +1390,8 @@ export const api = {
     invoke<SessionTimeline>('get_session_timeline', { tool, sessionId, fromMs, toMs, filter }),
   compareModels: (period: Period, filter?: Filter) => invoke<ModelCompare>('compare_models', { period, filter }),
   contextStats: (period: Period, filter?: Filter) => invoke<ContextStats>('context_stats', { period, filter }),
+  timeSeries: (kind: TimeSeriesKind, fromMs: number, toMs: number, filter?: Filter) =>
+    invoke<TimeSeries>('get_time_series', { kind, fromMs, toMs, filter }),
   startingLoads: (period: Period, filter?: Filter) => invoke<StartingLoad[]>('starting_loads', { period, filter }),
   turnCosts: (period: Period, filter?: Filter) => invoke<Turns>('turn_costs', { period, filter }),
   experiments: () => invoke<MarkerView[]>('experiments'),

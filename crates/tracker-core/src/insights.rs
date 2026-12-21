@@ -414,6 +414,7 @@ pub struct ContextDay {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ContextStats {
+    pub range: Range,
     pub requests: u64,
     pub avg: f64,
     pub median: u64,
@@ -683,7 +684,7 @@ pub fn starting_loads(store: &Store, book: &PriceBook, range: Range, filter: &Fi
 pub fn context_stats<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Range, filter: &Filter, tz: &Tz) -> Result<ContextStats> {
     let events: Vec<EventRow> =
         store.events_between(range.from_ms, range.to_ms)?.into_iter().filter(|e| filter.matches(e) && e.request_input > 0).collect();
-    let mut out = ContextStats::default();
+    let mut out = ContextStats { range, ..ContextStats::default() };
     let mut edges = vec![0u64];
     edges.extend(CONTEXT_EDGES);
     out.buckets = edges

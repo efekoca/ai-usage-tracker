@@ -568,6 +568,7 @@ pub fn run() {
             commands::get_sessions,
             commands::compare_models,
             commands::context_stats,
+            commands::get_time_series,
             commands::starting_loads,
             commands::turn_costs,
             commands::experiments,

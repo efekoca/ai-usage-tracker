@@ -446,11 +446,15 @@ function mockCompare() {
 function mockContext() {
   const edges = [0, 10_000, 50_000, 100_000, 200_000, 272_000, 500_000, 1_000_000]
   const counts = [40, 210, 380, 290, 70, 22, 6, 0]
+  const now = new Date()
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
   const days = Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(Date.now() - (6 - i) * 86400e3)
-    return { date: d.toISOString().slice(0, 10), requests: 120 + i * 11, avg: 70_000 + i * 6_000, p90: 160_000 + i * 9_000, max: 240_000 + i * 20_000 }
+    const d = new Date(todayStart - (6 - i) * 86400e3)
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return { date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, requests: 120 + i * 11, avg: 70_000 + i * 6_000, p90: 160_000 + i * 9_000, max: 240_000 + i * 20_000 }
   })
   return {
+    range: { from_ms: todayStart - 6 * 86400e3, to_ms: todayStart + 86400e3 },
     requests: 1018, avg: 92_400, median: 71_300, p90: 181_000, p99: 290_000, max: 612_000,
     buckets: edges.map((from, i) => ({ from, to: edges[i + 1] ?? null, requests: counts[i], cost_usd: counts[i] * 0.21 })),
     long_context_requests: 22, long_context_extra_usd: 6.84,
@@ -1051,6 +1055,39 @@ export function installMock() {
           return mockCompare()
         case 'context_stats':
           return mockContext()
+        case 'get_time_series': {
+          const kind = String(a.kind)
+          const fromMs = Number(a.fromMs)
+          const toMs = Number(a.toMs)
+          const span = Math.max(60_000, toMs - fromMs)
+          const res = span > 8 * 86400e3 ? 'day' : span > 4 * 86400e3 ? '6h' : span > 12 * 3600e3 ? '1h' : span > 3 * 3600e3 ? '15m' : span > 45 * 60e3 ? '5m' : '1m'
+          const step = res === 'day' ? 86400e3 : res === '6h' ? 6 * 3600e3 : res === '1h' ? 3600e3 : res === '15m' ? 15 * 60e3 : res === '5m' ? 5 * 60e3 : 60e3
+          const start = Math.floor(fromMs / step) * step
+          const points = []
+          for (let t = start, i = 0; t < toMs && i < 400; t += step, i++) {
+            const h = new Date(t).getHours()
+            const active = res === 'day' || (h >= 9 && h <= 22 && (i % 5 !== 0 || res === '1h'))
+            if (!active) {
+              points.push({ start_ms: t, end_ms: t + step, events: 0 })
+              continue
+            }
+            const wave = Math.sin(i * 0.7) * 0.25 + 1
+            if (kind === 'context') {
+              const avg = Math.round((130_000 + (i % 7) * 14_000) * wave)
+              const p90 = Math.round(avg * 1.65)
+              points.push({ start_ms: t, end_ms: t + step, events: 8 + (i % 9), avg_context: avg, p90_context: p90, max_context: Math.round(p90 * 1.15) })
+            } else if (kind === 'cache') {
+              const prompt = Math.round(250_000 * wave)
+              const hit = 0.88 + ((i * 7) % 11) * 0.01
+              points.push({ start_ms: t, end_ms: t + step, events: 6 + (i % 8), prompt_tokens: prompt, cache_read: Math.round(prompt * Math.min(0.99, hit)) })
+            } else {
+              const cc = Math.round(180_000 * wave)
+              const cx = Math.round(90_000 * (1.2 - (wave - 1)))
+              points.push({ start_ms: t, end_ms: t + step, events: 10 + (i % 12), by_tool: { claude_code: cc, codex: cx }, cost_by_tool: { claude_code: cc * 1.4e-6, codex: cx * 1.1e-6 } })
+            }
+          }
+          return { from_ms: start, to_ms: points.at(-1)?.end_ms ?? toMs, resolution: res, bucket_ms: step, points }
+        }
         case 'experiments': {
           const side = (from: number, to: number, sessions: number, cost: number, start: number | null, calls: number, failed: number, hit: number) => ({ from_ms: from, to_ms: to, sessions, requests: sessions * 31, cost_usd: cost * sessions, unpriced_requests: 0, cost_per_session: sessions ? cost : null, started: sessions, starting_load: sessions ? start : null, tool_calls: calls, tool_failed: failed, tool_error_pct: calls ? (failed * 100) / calls : null, cache_hit_pct: sessions ? hit : null })
           const names: Record<number, string> = { 1: 'demo-app', 2: 'website', 3: 'notes' }
