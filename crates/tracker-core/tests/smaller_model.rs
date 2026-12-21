@@ -69,10 +69,12 @@ fn smaller(store: &Store) -> Option<Tip> {
 #[test]
 fn the_model_below_is_the_newest_of_the_next_smaller_family() {
     let book = PriceBook::default_book();
-    assert_eq!(lower_model(&book, "claude-fable-5-2").as_deref(), Some("claude-opus-5-5"));
-    assert_eq!(lower_model(&book, "claude-mythos-5-1").as_deref(), Some("claude-opus-5-5"));
-    assert_eq!(lower_model(&book, "claude-opus-4-6-thinking").as_deref(), Some("claude-sonnet-5-5"));
-    assert_eq!(lower_model(&book, "claude-opus-4").as_deref(), Some("claude-sonnet-5-5"));
+    assert_eq!(lower_model(&book, "claude-fable-5-2").as_deref(), Some("claude-opus-5-6"));
+    assert_eq!(lower_model(&book, "claude-mythos-5-1").as_deref(), Some("claude-opus-5-6"));
+    assert_eq!(lower_model(&book, "claude-opus-5-6").as_deref(), Some("claude-sonnet-5-6"));
+    assert_eq!(lower_model(&book, "claude-opus-4-6-thinking").as_deref(), Some("claude-sonnet-5-6"));
+    assert_eq!(lower_model(&book, "claude-opus-4").as_deref(), Some("claude-sonnet-5-6"));
+    assert_eq!(lower_model(&book, "claude-sonnet-5-6"), None);
     assert_eq!(lower_model(&book, "claude-sonnet-5-5"), None);
     assert_eq!(lower_model(&book, "claude-3-5-haiku-latest"), None);
     assert_eq!(lower_model(&book, "gpt-5.5"), None);
@@ -132,8 +134,8 @@ fn only_conversations_made_of_short_turns_on_a_larger_model_count() {
     assert_eq!(
         pairs,
         [
-            ModelPair { model: "claude-fable-5-2".into(), alt: "claude-opus-5-5".into(), conversations: 2, cost_usd: pairs[0].cost_usd, alt_usd: pairs[0].alt_usd },
-            ModelPair { model: "claude-opus-5-5".into(), alt: "claude-sonnet-5-5".into(), conversations: 1, cost_usd: pairs[1].cost_usd, alt_usd: pairs[1].alt_usd },
+            ModelPair { model: "claude-fable-5-2".into(), alt: "claude-opus-5-6".into(), conversations: 2, cost_usd: pairs[0].cost_usd, alt_usd: pairs[0].alt_usd },
+            ModelPair { model: "claude-opus-5-5".into(), alt: "claude-sonnet-5-6".into(), conversations: 1, cost_usd: pairs[1].cost_usd, alt_usd: pairs[1].alt_usd },
         ]
     );
     assert!(close(pairs[0].cost_usd - pairs[0].alt_usd, 1.2) && close(pairs[1].cost_usd - pairs[1].alt_usd, 0.9));
@@ -198,10 +200,10 @@ fn non_saving_conversations_are_excluded_from_model_pair_totals() {
     let mut store = Store::open_in_memory().unwrap();
     run(&mut store, &m.env);
 
-    // Build a PriceBook where claude-sonnet-5-5 is more expensive than claude-opus-5-5 so s-mixed has now < alt.
+    // Build a PriceBook where claude-sonnet-5-6 is more expensive than claude-opus-5-5 so s-mixed has now < alt.
     let mut pricing = PriceBook::default_book().file().clone();
     for model in &mut pricing.models {
-        if model.id == "claude-sonnet-5-5" {
+        if model.id == "claude-sonnet-5-6" {
             model.rates.input = 100.0;
             model.rates.output = 500.0;
         }
@@ -215,7 +217,7 @@ fn non_saving_conversations_are_excluded_from_model_pair_totals() {
     assert_eq!(conversations, 3, "only the 3 saving conversations count");
     assert_eq!(pairs.len(), 1);
     assert_eq!(pairs[0].model, "claude-fable-5-2");
-    assert_eq!(pairs[0].alt, "claude-opus-5-5");
+    assert_eq!(pairs[0].alt, "claude-opus-5-6");
     assert_eq!(pairs[0].conversations, 3, "skipped conversations (s-zero, s-mixed) must not inflate pair counts");
     assert!(close(pairs[0].cost_usd, cost_usd) && close(pairs[0].alt_usd, alt_usd), "pair totals must match tip totals: {pairs:?} vs ({cost_usd}, {alt_usd})");
 }
