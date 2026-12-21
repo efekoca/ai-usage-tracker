@@ -1152,3 +1152,56 @@ fn windows_backup_paths_resolve_claude_accounts_and_managed_sdk_sessions() {
     assert_eq!(owner("r_sdk"), Some(b.clone()), "Windows managed K2 home attributes sdk-ts session");
     assert_eq!(owner("r_wf"), Some(b), "Windows managed K2 workflow subagent attributes session");
 }
+
+#[test]
+fn two_signed_in_claude_folders_prefer_active_account_over_idle_polled_last() {
+    let mut c = Claude::new();
+    let (a, b) = (org(1), org(2));
+    let week_a = BASE / 1000 + 3 * 86_400;
+    let week_b = BASE / 1000 + 5 * 86_400;
+    let now = BASE + H;
+
+    // Two active local folders: root A signed in to account A, root B signed in to account B.
+    for t in (BASE..=now).step_by(30_000) {
+        c.store.note_signin("/Users/u/.claude", Some(&a), t).unwrap();
+        c.store.note_signin("/Users/u/.k2/userdata/providers/claudeAgent/c1/home", Some(&b), t).unwrap();
+    }
+    // Account A has recent real request activity; account B is idle.
+    c.ask_in("/Users/u/.claude", "sess-a", "cli", now - 5 * M, "req-a");
+    // Multi-profile poll round reads A and then B 1 s later (or with the same round_ts).
+    c.read(now - 2 * M, "claude_code_usage", Some(a.clone()), week_a, 45.0);
+    c.read(now - 2 * M + 1_000, "claude_code_usage", Some(b.clone()), week_b, 0.0);
+    c.resolve();
+
+    assert_eq!(
+        in_use(&c.store, Provider::Anthropic, now).unwrap(),
+        Some(Some(a.clone())),
+        "active account A with recent requests must not lose to idle B polled last"
+    );
+    let views = limits_view(&c.store, &PriceBook::default_book(), now, &[]).unwrap();
+    let active_accounts: Vec<Option<String>> = views
+        .iter()
+        .filter(|v| v.provider == Provider::Anthropic && v.window == "seven_day" && v.active)
+        .map(|v| v.account.clone())
+        .collect();
+    assert_eq!(active_accounts, vec![Some(a)]);
+}
+
+#[test]
+fn single_account_claude_resolution_stamps_all_rows_without_splitting() {
+    let mut c = Claude::new();
+    let a = org(1);
+    let week_a = BASE / 1000 + 3 * 86_400;
+    c.signed_in(Some(&a), BASE, BASE + H);
+    c.ask("s1", "cli", BASE + 10 * M, "r1");
+    c.read(BASE + 15 * M, "claude_code_usage", Some(a.clone()), week_a, 30.0);
+    // Simulate a newly ingested unowned request and unowned statusline snapshot.
+    c.ask("s2", "sdk-ts", BASE + 20 * M, "r2");
+    c.status(BASE + 25 * M, BASE / 1000 + 4 * 3600, week_a, 35.0, 32.0);
+    c.resolve();
+
+    assert!(c.claude_accounts().is_empty(), "single account must stay single-account");
+    assert_eq!(c.owner("r1"), Some(a.clone()));
+    assert_eq!(c.owner("r2"), Some(a.clone()));
+    assert_eq!(c.reading_owner(BASE + 25 * M, "claude_statusline"), Some(a));
+}

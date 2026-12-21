@@ -1176,12 +1176,13 @@ fn antigravity_error_rank(e: &str) -> u8 {
 
 fn read_antigravity_profiles(
     profiles: &[antigravity_limits::Profile],
-    mut run: impl FnMut(Option<&Path>) -> Result<Vec<tracker_core::model::LimitSnapshot>, String>,
+    round_ts: i64,
+    mut run: impl FnMut(Option<&Path>, i64) -> Result<Vec<tracker_core::model::LimitSnapshot>, String>,
 ) -> Result<Vec<tracker_core::model::LimitSnapshot>, String> {
     let mut all = Vec::new();
     let mut best_err: Option<String> = None;
-    for profile in profiles {
-        match run(profile.gemini_home.as_deref()) {
+    for (i, profile) in profiles.iter().enumerate() {
+        match run(profile.gemini_home.as_deref(), round_ts + i as i64) {
             Ok(mut snaps) => {
                 if let Some(account) = &profile.account {
                     for s in &mut snaps {
@@ -1210,11 +1211,13 @@ fn read_antigravity(state: &AppState, bin: &Path, epoch: u64) -> Result<Vec<trac
     let work = state.data_dir.join("antigravity-usage");
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let profiles = antigravity_limits::profiles(&Env::from_system());
-    read_antigravity_profiles(&profiles, |home| {
+    // One base timestamp + 1 ms per profile so unnamed reads never collide on the UNIQUE key while
+    // staying inside POLL_ROUND_MS so whichever profile finishes last does not look newer.
+    read_antigravity_profiles(&profiles, now_ms(), |home, ts| {
         if state.quitting.load(Ordering::SeqCst) || state.capture.wipes.load(Ordering::SeqCst) != epoch {
             return Err(DISCARDED.into());
         }
-        let res = antigravity_limits::query(bin, &work, home, Duration::from_secs(30), now_ms());
+        let res = antigravity_limits::query(bin, &work, home, Duration::from_secs(30), ts);
         if state.quitting.load(Ordering::SeqCst) || state.capture.wipes.load(Ordering::SeqCst) != epoch {
             return Err(DISCARDED.into());
         }
@@ -1232,12 +1235,13 @@ fn codex_error_rank(e: &str) -> u8 {
 
 fn read_codex_homes(
     homes: &[Option<PathBuf>],
-    mut run: impl FnMut(Option<&Path>) -> Result<Vec<tracker_core::model::LimitSnapshot>, String>,
+    round_ts: i64,
+    mut run: impl FnMut(Option<&Path>, i64) -> Result<Vec<tracker_core::model::LimitSnapshot>, String>,
 ) -> Result<Vec<tracker_core::model::LimitSnapshot>, String> {
     let mut all = Vec::new();
     let mut best_err: Option<String> = None;
-    for home in homes {
-        match run(home.as_deref()) {
+    for (i, home) in homes.iter().enumerate() {
+        match run(home.as_deref(), round_ts + i as i64) {
             Ok(snaps) => all.extend(snaps),
             Err(e) if e == DISCARDED => return Err(DISCARDED.into()),
             Err(e) => {
@@ -1256,11 +1260,11 @@ fn read_codex_homes(
 
 fn read_codex(state: &AppState, s: &Settings, bin: &Path, epoch: u64) -> Result<Vec<tracker_core::model::LimitSnapshot>, String> {
     let homes = codex_limits::poll_homes(&Env::from_system(), &s.extra_paths);
-    read_codex_homes(&homes, |home| {
+    read_codex_homes(&homes, now_ms(), |home, ts| {
         if state.quitting.load(Ordering::SeqCst) || state.capture.wipes.load(Ordering::SeqCst) != epoch {
             return Err(DISCARDED.into());
         }
-        let res = codex_limits::query(bin, home, Duration::from_secs(20), now_ms());
+        let res = codex_limits::query(bin, home, Duration::from_secs(20), ts);
         if state.quitting.load(Ordering::SeqCst) || state.capture.wipes.load(Ordering::SeqCst) != epoch {
             return Err(DISCARDED.into());
         }
@@ -1273,7 +1277,6 @@ pub(crate) fn claude_binary(s: &Settings) -> Option<PathBuf> {
     claude_usage::find_claude(&Env::from_system(), configured.as_deref())
 }
 
-/// Runs in an empty folder of the app's own so no project settings, files or trust prompts apply.
 /// Claude throttles `get_usage` server-side, so reads are kept this far apart wherever they start.
 const CLAUDE_MIN_GAP_MS: i64 = 5 * 60_000;
 
@@ -1354,15 +1357,16 @@ fn read_claude_targets(
     mut now: impl FnMut() -> i64,
     mut active: impl FnMut() -> bool,
     mut on_claim: impl FnMut(i64),
-    mut query: impl FnMut(&claude_usage::PollTarget) -> ClaudeTargetOutcome,
+    mut query: impl FnMut(&claude_usage::PollTarget, i64) -> ClaudeTargetOutcome,
 ) -> Result<Vec<tracker_core::model::LimitSnapshot>, String> {
     let mut all = Vec::new();
     let mut queried = false;
     let mut any_busy = false;
     let mut any_throttled = false;
     let mut best_err: Option<String> = None;
+    let round_ts = now();
 
-    for target in targets {
+    for (i, target) in targets.iter().enumerate() {
         if !active() {
             return Err(DISCARDED.into());
         }
@@ -1375,7 +1379,7 @@ fn read_claude_targets(
         queried = true;
         on_claim(ts);
 
-        match query(target) {
+        match query(target, round_ts + i as i64) {
             ClaudeTargetOutcome::Snaps(snaps) => all.extend(snaps),
             ClaudeTargetOutcome::Throttled => any_throttled = true,
             ClaudeTargetOutcome::Discarded => return Err(DISCARDED.into()),
@@ -1425,7 +1429,7 @@ fn read_claude(state: &AppState, s: &Settings, bin: &Path, epoch: u64) -> Result
         now_ms,
         active,
         |ts| save_claude_last_reads(state, epoch, ts),
-        |target| {
+        |target, ts| {
             let file = claude_signin::config_file(&env, &target.root);
             let signed_in = || claude_signin::signed_in(&file).ok().flatten();
             let before = signed_in();
@@ -1433,7 +1437,7 @@ fn read_claude(state: &AppState, s: &Settings, bin: &Path, epoch: u64) -> Result
             let mut docs = managed.clone();
             docs.extend(cs::read_settings(&cs::settings_path(&target.root)));
             let own = env_own || cs::own_sign_in(&docs);
-            let res = claude_usage::query(bin, &work, target.config_dir.as_deref(), Duration::from_secs(30), now_ms());
+            let res = claude_usage::query(bin, &work, target.config_dir.as_deref(), Duration::from_secs(30), ts);
             if !active() {
                 return ClaudeTargetOutcome::Discarded;
             }
@@ -2686,7 +2690,7 @@ mod tests {
             antigravity_limits::Profile { gemini_home: Some(PathBuf::from("/k2/a")), account: Some("2222222222222222".into()) },
         ];
         // ineligible default home must not block an eligible K2 profile
-        let ok = read_antigravity_profiles(&profiles, |home| match home {
+        let ok = read_antigravity_profiles(&profiles, 1_000, |home, _| match home {
             None => Err("agy_not_eligible:https://accounts.google.com/v3/signin".into()),
             Some(_) => Ok(vec![snap(Provider::Google, Tool::Antigravity)]),
         })
@@ -2695,7 +2699,7 @@ mod tests {
         assert_eq!(ok[0].account.as_deref(), Some("2222222222222222"));
 
         // when all fail, prefer transient over eligibility over sign-out
-        let err = read_antigravity_profiles(&profiles, |home| match home {
+        let err = read_antigravity_profiles(&profiles, 1_000, |home, _| match home {
             None => Err(antigravity_limits::NOT_SIGNED_IN.into()),
             Some(_) => Err("agy did not answer in time".into()),
         })
@@ -2703,13 +2707,13 @@ mod tests {
         assert_eq!(err, "agy did not answer in time");
 
         let homes = vec![None, Some(PathBuf::from("/k2/shadow"))];
-        let codex_ok = read_codex_homes(&homes, |home| match home {
+        let codex_ok = read_codex_homes(&homes, 1_000, |home, _| match home {
             None => Err(codex_limits::NOT_SIGNED_IN.into()),
             Some(_) => Ok(vec![snap(Provider::OpenAI, Tool::Codex)]),
         })
         .unwrap();
         assert_eq!(codex_ok.len(), 1);
-        let codex_err = read_codex_homes(&homes, |home| match home {
+        let codex_err = read_codex_homes(&homes, 1_000, |home, _| match home {
             None => Err(codex_limits::NOT_SIGNED_IN.into()),
             Some(_) => Err(codex_limits::NO_PLAN_LIMITS.into()),
         })
@@ -2717,17 +2721,78 @@ mod tests {
         assert_eq!(codex_err, codex_limits::NO_PLAN_LIMITS);
 
         // DISCARDED aborts immediately even when an earlier profile succeeded or returned a higher-ranked error
-        let ag_discarded = read_antigravity_profiles(&profiles, |home| match home {
+        let ag_discarded = read_antigravity_profiles(&profiles, 1_000, |home, _| match home {
             None => Ok(vec![snap(Provider::Google, Tool::Antigravity)]),
             Some(_) => Err(DISCARDED.into()),
         });
         assert_eq!(ag_discarded.unwrap_err(), DISCARDED);
 
-        let codex_discarded = read_codex_homes(&homes, |home| match home {
+        let codex_discarded = read_codex_homes(&homes, 1_000, |home, _| match home {
             None => Ok(vec![snap(Provider::OpenAI, Tool::Codex)]),
             Some(_) => Err(DISCARDED.into()),
         });
         assert_eq!(codex_discarded.unwrap_err(), DISCARDED);
+    }
+
+    #[test]
+    fn unnamed_multi_home_poll_rounds_keep_distinct_timestamps_and_store_every_snapshot() {
+        use tracker_core::model::{Accuracy, LimitSnapshot, Tool};
+        let homes = vec![None, Some(PathBuf::from("/k2/shadow"))];
+        let mk = |ts_ms: i64, pct: f64| LimitSnapshot {
+            ts_ms,
+            provider: Provider::OpenAI,
+            tool: Tool::Codex,
+            account: None,
+            limit_id: "codex".into(),
+            window: "five_hour".into(),
+            used_pct: Some(pct),
+            resets_at: Some(200),
+            status: None,
+            plan: None,
+            source: "codex_app_server".into(),
+            accuracy: Accuracy::Captured,
+        };
+        let snaps = read_codex_homes(&homes, 50_000, |home, ts| Ok(vec![mk(ts, if home.is_none() { 15.0 } else { 40.0 })])).unwrap();
+        assert_eq!(snaps.len(), 2);
+        assert_eq!(snaps[0].ts_ms, 50_000);
+        assert_eq!(snaps[1].ts_ms, 50_001);
+
+        let mut store = tracker_core::store::Store::open_in_memory().unwrap();
+        let mut tx = store.transaction().unwrap();
+        tx.insert_limits(&snaps).unwrap();
+        tx.commit().unwrap();
+        let stored: i64 = store.conn().query_row("SELECT COUNT(*) FROM limit_snapshot", [], |r| r.get(0)).unwrap();
+        assert_eq!(stored, 2, "two unnamed Codex homes in one round must not collide on UNIQUE(source, account, limit_id, window, ts_ms)");
+
+        // Same for two unnamed Claude folders in one round.
+        let targets = vec![
+            claude_usage::PollTarget { root: PathBuf::from("/a"), config_dir: None, account: None },
+            claude_usage::PollTarget { root: PathBuf::from("/b"), config_dir: Some(PathBuf::from("/b")), account: None },
+        ];
+        let busy = Mutex::new(std::collections::HashMap::new());
+        let claude_snaps = read_claude_targets(&targets, &busy, CLAUDE_MIN_GAP_MS, || 60_000, || true, |_| {}, |t, ts| {
+            ClaudeTargetOutcome::Snaps(vec![LimitSnapshot {
+                ts_ms: ts,
+                provider: Provider::Anthropic,
+                tool: Tool::ClaudeCode,
+                account: None,
+                limit_id: String::new(),
+                window: "five_hour".into(),
+                used_pct: Some(if t.config_dir.is_none() { 10.0 } else { 30.0 }),
+                resets_at: Some(300),
+                status: None,
+                plan: None,
+                source: "claude_code_usage".into(),
+                accuracy: Accuracy::Captured,
+            }])
+        })
+        .unwrap();
+        assert_eq!((claude_snaps[0].ts_ms, claude_snaps[1].ts_ms), (60_000, 60_001));
+        let mut tx = store.transaction().unwrap();
+        tx.insert_limits(&claude_snaps).unwrap();
+        tx.commit().unwrap();
+        let total: i64 = store.conn().query_row("SELECT COUNT(*) FROM limit_snapshot WHERE provider = 'anthropic'", [], |r| r.get(0)).unwrap();
+        assert_eq!(total, 2, "two unnamed Claude targets in one round must not collide");
     }
 
     #[test]
@@ -2757,33 +2822,33 @@ mod tests {
 
         // all targets busy -> SLOT_BUSY
         let all_busy = Mutex::new(std::collections::HashMap::from([("acc-a".into(), now - 1_000), ("acc-b".into(), now - 1_000)]));
-        let res = read_claude_targets(&targets, &all_busy, CLAUDE_MIN_GAP_MS, || now, || true, |_| {}, |_| unreachable!());
+        let res = read_claude_targets(&targets, &all_busy, CLAUDE_MIN_GAP_MS, || now, || true, |_| {}, |_, _| unreachable!());
         assert_eq!(res.unwrap_err(), SLOT_BUSY);
 
         // acc-a queried and fails while acc-b is busy -> returns best_err, NOT SLOT_BUSY (prevents ping-pong)
         let one_busy = Mutex::new(std::collections::HashMap::from([("acc-b".into(), now - 1_000)]));
-        let res = read_claude_targets(&targets, &one_busy, CLAUDE_MIN_GAP_MS, || now, || true, |_| {}, |_| {
+        let res = read_claude_targets(&targets, &one_busy, CLAUDE_MIN_GAP_MS, || now, || true, |_| {}, |_, _| {
             ClaudeTargetOutcome::Err(claude_usage::NOT_SIGNED_IN.into())
         });
         assert_eq!(res.unwrap_err(), claude_usage::NOT_SIGNED_IN);
 
         // acc-a busy while acc-b queried and throttled -> returns claude_throttled, NOT SLOT_BUSY
         let first_busy = Mutex::new(std::collections::HashMap::from([("acc-a".into(), now - 1_000)]));
-        let res = read_claude_targets(&targets, &first_busy, CLAUDE_MIN_GAP_MS, || now, || true, |_| {}, |_| {
+        let res = read_claude_targets(&targets, &first_busy, CLAUDE_MIN_GAP_MS, || now, || true, |_| {}, |_, _| {
             ClaudeTargetOutcome::Throttled
         });
         assert_eq!(res.unwrap_err(), "claude_throttled");
 
         // acc-a queried and succeeds while acc-b is busy -> returns Ok(snaps)
         let one_busy = Mutex::new(std::collections::HashMap::from([("acc-b".into(), now - 1_000)]));
-        let res = read_claude_targets(&targets, &one_busy, CLAUDE_MIN_GAP_MS, || now, || true, |_| {}, |t| {
+        let res = read_claude_targets(&targets, &one_busy, CLAUDE_MIN_GAP_MS, || now, || true, |_| {}, |t, _| {
             ClaudeTargetOutcome::Snaps(vec![snap(t.account.as_deref().unwrap())])
         });
         assert_eq!(res.unwrap().len(), 1);
 
         // DISCARDED aborts immediately even after an earlier target succeeded
         let none_busy = Mutex::new(std::collections::HashMap::new());
-        let res = read_claude_targets(&targets, &none_busy, CLAUDE_MIN_GAP_MS, || now, || true, |_| {}, |t| {
+        let res = read_claude_targets(&targets, &none_busy, CLAUDE_MIN_GAP_MS, || now, || true, |_| {}, |t, _| {
             if t.account.as_deref() == Some("acc-a") {
                 ClaudeTargetOutcome::Snaps(vec![snap("acc-a")])
             } else {

@@ -679,3 +679,297 @@ fn google_multi_profile_accounts_resolve_independently_from_codex() {
         .collect();
     assert_eq!(google, [(Some(p2), true, Some(60.0)), (Some(p1), false, Some(30.0))]);
 }
+
+#[test]
+fn several_matches_accounts_including_superseded_captured_rows() {
+    use tracker_core::accounts::several;
+    use tracker_core::model::{Tokens, UsageEvent};
+
+    let mut store = Store::open_in_memory().unwrap();
+    let assert_matches = |s: &Store, msg: &str| {
+        let expected: std::collections::HashSet<Provider> = accounts(s).unwrap().into_iter().map(|a| a.provider).collect();
+        assert_eq!(several(s).unwrap(), expected, "{msg}");
+    };
+
+    assert_matches(&store, "empty store");
+
+    // Superseded captured Claude event carrying a different owner than its exact counterpart must
+    // not cause `several` to report Anthropic as multi-account.
+    let ev = |key: &str, accuracy: Accuracy| UsageEvent {
+        key: key.into(),
+        ts_ms: BASE + M,
+        tool: Tool::ClaudeCode,
+        client: Some("cli".into()),
+        model: "claude-sonnet-4-5".into(),
+        project_path: None,
+        session_id: Some("s1".into()),
+        tokens: Tokens { input: 100, output: 50, ..Default::default() },
+        request_input: 100,
+        web_search_requests: 0,
+        speed: None,
+        service_tier: None,
+        inference_geo: None,
+        request_id: Some("req-same".into()),
+        accuracy,
+        source: "test".into(),
+        branch: None,
+        agent: None,
+        thread_id: None,
+        limit_reset: None,
+        creator: None,
+        turn: None,
+    };
+    {
+        let mut tx = store.transaction().unwrap();
+        tx.upsert_events(&[ev("cap:1", Accuracy::Captured), ev("log:1", Accuracy::Exact)]).unwrap();
+        tx.commit().unwrap();
+    }
+    store.conn().execute("UPDATE usage_event SET owner = 'aaaaaaaaaaaaaaaa' WHERE key = 'log:1'", []).unwrap();
+    store.conn().execute("UPDATE usage_event SET owner = 'bbbbbbbbbbbbbbbb' WHERE key = 'cap:1'", []).unwrap();
+    assert_matches(&store, "superseded captured owner ignored");
+    assert!(!several(&store).unwrap().contains(&Provider::Anthropic));
+
+    // Adding an unowned non-superseded Claude event makes Anthropic multi-account (named + NULL).
+    let mut unowned = ev("log:2", Accuracy::Exact);
+    unowned.request_id = Some("req-other".into());
+    {
+        let mut tx = store.transaction().unwrap();
+        tx.upsert_events(&[unowned]).unwrap();
+        tx.commit().unwrap();
+    }
+    assert_matches(&store, "named + unowned Claude event");
+    assert!(several(&store).unwrap().contains(&Provider::Anthropic));
+
+    // One named Google profile + unowned Antigravity event remains single-account; a second profile
+    // flips Google to multi-account.
+    let reset = BASE / 1000 + 5 * 3600;
+    {
+        let mut tx = store.transaction().unwrap();
+        tx.upsert_events(&[ag_event("ag:s1:0", BASE + M)]).unwrap();
+        tx.insert_limits(&[ag_snap(BASE + 5 * M, Some("p1"), "gemini", "five_hour", 10.0, reset)]).unwrap();
+        tx.commit().unwrap();
+    }
+    resolve(&mut store).unwrap();
+    assert_matches(&store, "single Google profile + unowned event");
+    assert!(!several(&store).unwrap().contains(&Provider::Google));
+
+    {
+        let mut tx = store.transaction().unwrap();
+        tx.insert_limits(&[ag_snap(BASE + 10 * M, Some("p2"), "gemini", "five_hour", 20.0, reset)]).unwrap();
+        tx.commit().unwrap();
+    }
+    resolve(&mut store).unwrap();
+    assert_matches(&store, "two Google profiles");
+    assert!(several(&store).unwrap().contains(&Provider::Google));
+}
+
+#[test]
+fn simultaneous_codex_poll_round_picks_account_with_latest_usage_not_last_polled() {
+    let mut x = Archive::new();
+    let (a, b) = (account_digest("acc-a"), account_digest("acc-b"));
+    let now = BASE + 2 * H;
+
+    // Account A has actual request activity; account B is an idle secondary home.
+    x.live(BASE + 10 * M, win_a(), Some("acc-a"));
+    let mut t1 = Thread::new(1, BASE + 20 * M, Some("acc-a"));
+    t1.ask(BASE + 30 * M, Some(win_a()));
+    x.add(&[&t1]);
+    // Multi-profile poll round reads A first and idle B 2 s later at 0%.
+    let poll = |ts_ms: i64, acc: &str, pct: f64, reset: i64| LimitSnapshot {
+        ts_ms,
+        provider: Provider::OpenAI,
+        tool: Tool::Codex,
+        account: Some(account_digest(acc)),
+        limit_id: "codex".into(),
+        window: "seven_day".into(),
+        used_pct: Some(pct),
+        resets_at: Some(reset),
+        status: None,
+        plan: Some("pro".into()),
+        source: "codex_cli_usage".into(),
+        accuracy: Accuracy::Captured,
+    };
+    {
+        let mut tx = x.store.transaction().unwrap();
+        tx.insert_limits(&[poll(now - 5 * M, "acc-a", 40.0, win_a().0), poll(now - 5 * M + 2_000, "acc-b", 0.0, win_b().0)]).unwrap();
+        tx.commit().unwrap();
+    }
+    resolve(&mut x.store).unwrap();
+
+    assert_eq!(
+        tracker_core::accounts::in_use(&x.store, Provider::OpenAI, now).unwrap(),
+        Some(Some(a.clone())),
+        "simultaneous Codex poll round must pick actively used account A over idle B polled last"
+    );
+    let views = limits_view(&x.store, &PriceBook::default_book(), now, &[]).unwrap();
+    let active: Vec<_> = views
+        .iter()
+        .filter(|v| v.provider == Provider::OpenAI && v.window == "seven_day" && v.active)
+        .map(|v| v.account.clone())
+        .collect();
+    assert_eq!(active, vec![Some(a)]);
+    let _ = b;
+}
+
+#[test]
+fn simultaneous_google_poll_round_picks_active_profile_over_idle_polled_last() {
+    let mut store = Store::open_in_memory().unwrap();
+    let (p1, p2) = (account_digest("ag-default"), account_digest("ag-secondary"));
+    let reset = BASE / 1000 + 5 * 3600;
+    let now = BASE + H;
+
+    // 1. Both profiles polled in the same round at 0%, default p1 seen earlier -> p1 wins deterministically.
+    {
+        let mut tx = store.transaction().unwrap();
+        tx.insert_limits(&[
+            ag_snap(BASE, Some("ag-default"), "gemini", "five_hour", 0.0, reset),
+            ag_snap(BASE + 10 * M, Some("ag-default"), "gemini", "five_hour", 0.0, reset),
+            ag_snap(BASE + 10 * M + 1_000, Some("ag-secondary"), "gemini", "five_hour", 0.0, reset),
+        ])
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    resolve(&mut store).unwrap();
+    assert_eq!(tracker_core::accounts::in_use(&store, Provider::Google, BASE + 15 * M).unwrap(), Some(Some(p1.clone())));
+
+    // 2. Active p1 (55%) vs idle p2 (0%) polled last -> p1 wins.
+    {
+        let mut tx = store.transaction().unwrap();
+        tx.insert_limits(&[
+            ag_snap(BASE + 30 * M, Some("ag-default"), "gemini", "five_hour", 55.0, reset),
+            ag_snap(BASE + 30 * M + 1_000, Some("ag-secondary"), "gemini", "five_hour", 0.0, reset),
+        ])
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    resolve(&mut store).unwrap();
+    assert_eq!(tracker_core::accounts::in_use(&store, Provider::Google, BASE + 35 * M).unwrap(), Some(Some(p1.clone())));
+
+    // 3. Later round: p1 stays unchanged at 55% while p2 rises from 0% -> 25% -> recently active p2 wins.
+    {
+        let mut tx = store.transaction().unwrap();
+        tx.insert_limits(&[
+            ag_snap(now - M, Some("ag-default"), "gemini", "five_hour", 55.0, reset),
+            ag_snap(now - M, Some("ag-secondary"), "gemini", "five_hour", 25.0, reset),
+        ])
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    resolve(&mut store).unwrap();
+    assert_eq!(tracker_core::accounts::in_use(&store, Provider::Google, now).unwrap(), Some(Some(p2.clone())));
+    let views = limits_view(&store, &PriceBook::default_book(), now, &[]).unwrap();
+    let active: Vec<_> = views
+        .iter()
+        .filter(|v| v.provider == Provider::Google && v.window == "five_hour" && v.active)
+        .map(|v| v.account.clone())
+        .collect();
+    assert_eq!(active, vec![Some(p2)]);
+}
+
+#[test]
+fn tied_google_profiles_pick_deterministically_across_in_use_and_limits_summary() {
+    let mut store = Store::open_in_memory().unwrap();
+    let (p1, p2) = (account_digest("ag-tie-1"), account_digest("ag-tie-2"));
+    let reset = BASE / 1000 + 5 * 3600;
+    let now = BASE + 10 * M;
+
+    // Equal usage, same first-seen timestamp -> tie must resolve deterministically every call.
+    {
+        let mut tx = store.transaction().unwrap();
+        tx.insert_limits(&[
+            ag_snap(BASE, Some("ag-tie-1"), "gemini", "five_hour", 30.0, reset),
+            ag_snap(BASE, Some("ag-tie-2"), "gemini", "five_hour", 30.0, reset),
+        ])
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    resolve(&mut store).unwrap();
+
+    let expected = Some(Some(p1.min(p2)));
+    let book = PriceBook::default_book();
+    for _ in 0..50 {
+        assert_eq!(tracker_core::accounts::in_use(&store, Provider::Google, now).unwrap(), expected);
+        let views = tracker_core::analytics::limits_summary(&store, &book, now, &[]).unwrap();
+        let active: Vec<_> = views
+            .iter()
+            .filter(|v| v.provider == Provider::Google && v.window == "five_hour" && v.active)
+            .map(|v| v.account.clone())
+            .collect();
+        assert_eq!(active, vec![expected.clone().unwrap()]);
+    }
+}
+
+#[test]
+fn google_profile_used_more_recently_stays_active_past_200_poll_rows() {
+    let mut store = Store::open_in_memory().unwrap();
+    let p_recent = account_digest("ag-recent-11");
+    let reset = BASE / 1000 + 7 * DAY_S;
+
+    // Profile A rises to 60% at hour 0; Profile B rises to 11% at hour 1; then BOTH are polled flat
+    // every 5 minutes across 4 pool/window slots for 6 hours (72 * 4 = 288 rows per profile > 200).
+    let mut snaps = Vec::new();
+    for (pool, window) in [("gemini", "five_hour"), ("gemini", "seven_day"), ("claude", "five_hour"), ("claude", "seven_day")] {
+        snaps.push(ag_snap(BASE, Some("ag-idle-60"), pool, window, 0.0, reset));
+        snaps.push(ag_snap(BASE + 1, Some("ag-recent-11"), pool, window, 0.0, reset));
+        snaps.push(ag_snap(BASE + 5 * M, Some("ag-idle-60"), pool, window, 60.0, reset));
+        snaps.push(ag_snap(BASE + 5 * M + 1, Some("ag-recent-11"), pool, window, 0.0, reset));
+        snaps.push(ag_snap(BASE + H, Some("ag-idle-60"), pool, window, 60.0, reset));
+        snaps.push(ag_snap(BASE + H + 1, Some("ag-recent-11"), pool, window, 11.0, reset));
+        for step in 1..=72 {
+            let ts = BASE + H + step * 5 * M;
+            snaps.push(ag_snap(ts, Some("ag-idle-60"), pool, window, 60.0, reset));
+            snaps.push(ag_snap(ts + 1, Some("ag-recent-11"), pool, window, 11.0, reset));
+        }
+    }
+    {
+        let mut tx = store.transaction().unwrap();
+        tx.insert_limits(&snaps).unwrap();
+        tx.commit().unwrap();
+    }
+    resolve(&mut store).unwrap();
+
+    let now = BASE + 8 * H;
+    assert_eq!(
+        tracker_core::accounts::in_use(&store, Provider::Google, now).unwrap(),
+        Some(Some(p_recent.clone())),
+        "profile used last (11%) must stay active over an idle 60% profile even after >200 flat poll rows"
+    );
+    let views = tracker_core::analytics::limits_summary(&store, &PriceBook::default_book(), now, &[]).unwrap();
+    let active: Vec<_> = views
+        .iter()
+        .filter(|v| v.provider == Provider::Google && v.limit_id == "gemini" && v.window == "five_hour" && v.active)
+        .map(|v| v.account.clone())
+        .collect();
+    assert_eq!(active, vec![Some(p_recent)]);
+
+    // Verify query plans for live-reading and activity-rank queries use dedicated indexes without temp sorts.
+    let plan = |sql: &str| -> String {
+        store
+            .conn()
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+            .join(" | ")
+    };
+    let live_plan = plan(
+        "SELECT owner FROM limit_snapshot
+         WHERE +provider = 'openai' AND +tool = 'codex' AND source = 'codex_rollout' AND owner IS NOT '' AND ts_ms <= 100
+           AND NOT (resets_at IS NOT NULL AND resets_at * 1000 + 600000 < ts_ms)
+         ORDER BY ts_ms DESC",
+    );
+    assert!(live_plan.contains("limit_snapshot_source_ts") && !live_plan.contains("TEMP B-TREE"), "{live_plan}");
+
+    let activity_plan = plan(
+        "SELECT limit_id, window, ts_ms, used_pct FROM limit_snapshot
+         WHERE provider = 'google' AND owner = 'abc' AND used_pct IS NOT NULL AND ts_ms BETWEEN 1 AND 100
+           AND NOT (resets_at IS NOT NULL AND resets_at * 1000 + 600000 < ts_ms)
+         ORDER BY ts_ms DESC",
+    );
+    assert!(
+        activity_plan.contains("COVERING INDEX limit_snapshot_provider_owner_ts") && !activity_plan.contains("TEMP B-TREE"),
+        "{activity_plan}"
+    );
+}

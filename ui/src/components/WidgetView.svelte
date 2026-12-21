@@ -64,8 +64,7 @@
   )
   const periodLabel = $derived(t(`widget.period.${ws.primary_period}`))
 
-  function limit(p: Provider, kind: WidgetItemKind, pool: string | null, account: string | null) {
-    const w = kind.slice('limit_'.length)
+  function limit(p: Provider, w: string, pool: string | null, account: string | null) {
     // with several pools (Antigravity) the fullest current one is shown, as in the tray
     const mine = (x: { active: boolean; account: string | null }) => (account === null ? x.active : x.account === account)
     const l = (data?.limits ?? []).filter((x) => x.provider === p && x.window === w && (pool === null || x.limit_id === pool) && mine(x)).sort((a, b) => poolRank(b) - poolRank(a))[0]
@@ -82,9 +81,28 @@
     const mark = ran === null ? null : limitShown(ran, mode)
     return { pct, val: pct === null ? null : limitShown(pct, mode), mark, last, locked, resets, estimated: l.accuracy === 'estimated', captured: l.accuracy === 'captured' }
   }
+  const USUAL_WINDOWS = ['five_hour', 'seven_day']
+  const PLAN_FALLBACK = ['one_day', 'thirty_day']
+  // When a plan has neither 5-hour nor 7-day limits (e.g. Codex free's 30-day window), show its
+  // own window(s) whenever a standard limit row is enabled, matching `tileWindows` in the panel.
+  function windowsFor(p: Provider, pool: string | null, account: string | null, kinds: WidgetItemKind[]) {
+    const wanted = kinds.map((k) => k.slice('limit_'.length))
+    const rows = wanted.map((w) => ({ w, l: limit(p, w, pool, account) })).filter((x) => x.l !== null) as { w: string; l: NonNullable<ReturnType<typeof limit>> }[]
+    if (rows.length || !wanted.some((w) => USUAL_WINDOWS.includes(w)) || USUAL_WINDOWS.some((w) => limit(p, w, pool, account) !== null)) return rows
+    return PLAN_FALLBACK.map((w) => ({ w, l: limit(p, w, pool, account) })).filter((x) => x.l !== null) as { w: string; l: NonNullable<ReturnType<typeof limit>> }[]
+  }
   // a tool's own color only for the calm range; warnings keep their colors
   const level = (pct: number, p: Provider) => (pct >= ws.high_at ? 'var(--critical)' : pct >= ws.warn_at ? 'var(--serious)' : colors?.[p] || 'var(--w-accent)')
-  const winShort = (k: WidgetItemKind) => (k === 'limit_five_hour' ? t('widget.5h') : k === 'limit_seven_day_fable' ? t('widget.fable') : t('widget.week'))
+  const winShort = (w: string) =>
+    w === 'five_hour'
+      ? t('widget.5h')
+      : w === 'seven_day_fable'
+        ? t('widget.fable')
+        : w === 'one_day'
+          ? t('panel.window.one_day')
+          : w === 'thirty_day'
+            ? t('panel.window.thirty_day')
+            : t('widget.week')
 
   let now = $state(Date.now())
   $effect(() => {
@@ -218,12 +236,12 @@
 {/snippet}
 
 {#snippet providerLimits(p: Provider, pool: string | null, account: string | null, kinds: WidgetItemKind[])}
-  {@const rows = kinds.map((k) => ({ k, l: limit(p, k, pool, account) })).filter((x) => x.l !== null) as { k: WidgetItemKind; l: NonNullable<ReturnType<typeof limit>> }[]}
+  {@const rows = windowsFor(p, pool, account, kinds)}
   {@const tag = accountTag(p, account ?? inUse(p))}
   {#if rows.length}
     {@const lead = rows[0]}
     {#if ws.limit_style === 'ring'}
-      <div class="ring" role="img" aria-label="{t(`provider.${p}`)}{tag ? ` ${tag}` : pool && has(`widget.pool.${p}.${pool}`) ? ` ${t(`widget.pool.${p}.${pool}`)}` : ''} {rows.map((r) => `${winShort(r.k)} ${r.l.locked ? t('panel.short.locked') : r.l.val !== null ? fmtPct(r.l.val) : r.l.last ? t('widget.lastReading', { pct: fmtPct(r.l.last.pct), t: r.l.last.ago }) : '—'}`).join(', ')}">
+      <div class="ring" role="img" aria-label="{t(`provider.${p}`)}{tag ? ` ${tag}` : pool && has(`widget.pool.${p}.${pool}`) ? ` ${t(`widget.pool.${p}.${pool}`)}` : ''} {rows.map((r) => `${winShort(r.w)} ${r.l.locked ? t('panel.short.locked') : r.l.val !== null ? fmtPct(r.l.val) : r.l.last ? t('widget.lastReading', { pct: fmtPct(r.l.last.pct), t: r.l.last.ago }) : '—'}`).join(', ')}">
         <svg viewBox="0 0 40 40" aria-hidden="true">
           <circle cx="20" cy="20" r={R} class="track" />
           {#if lead.l.pct !== null}
@@ -238,9 +256,9 @@
         <div class="rl">
           {@render name(p, pool, account)}
           <span class="sub">
-            {winShort(lead.k)}{lead.l.estimated ? ' ≈' : ''}{lead.l.locked ? ` · ${t('panel.short.locked')}` : lead.l.last ? ` · ${t('widget.lastShort', { pct: fmtPct(lead.l.last.pct) })}` : ws.show_reset_time && lead.l.resets ? ` · ${fmtSpan(lead.l.resets * 1000 - now)}` : ''}
-            {#each rows.slice(1) as r (r.k)}
-              · {winShort(r.k)} <b class="num" style="color:{r.l.pct !== null && r.l.pct >= ws.warn_at ? level(r.l.pct, p) : 'inherit'}">{r.l.locked ? t('panel.short.locked') : r.l.val !== null ? fmtPct(r.l.val) : r.l.last ? '?' : '—'}</b>
+            {winShort(lead.w)}{lead.l.estimated ? ' ≈' : ''}{lead.l.locked ? ` · ${t('panel.short.locked')}` : lead.l.last ? ` · ${t('widget.lastShort', { pct: fmtPct(lead.l.last.pct) })}` : ws.show_reset_time && lead.l.resets ? ` · ${fmtSpan(lead.l.resets * 1000 - now)}` : ''}
+            {#each rows.slice(1) as r (r.w)}
+              · {winShort(r.w)} <b class="num" style="color:{r.l.pct !== null && r.l.pct >= ws.warn_at ? level(r.l.pct, p) : 'inherit'}">{r.l.locked ? t('panel.short.locked') : r.l.val !== null ? fmtPct(r.l.val) : r.l.last ? '?' : '—'}</b>
             {/each}
           </span>
         </div>
@@ -248,9 +266,9 @@
     {:else if ws.limit_style === 'bar'}
       <div class="barrow">
         {@render name(p, pool, account)}
-        {#each rows as r (r.k)}
+        {#each rows as r (r.w)}
           <div class="bh">
-            <span class="sub">{winShort(r.k)}{ws.show_reset_time && r.l.resets ? ` · ${fmtSpan(r.l.resets * 1000 - now)}` : ''}</span>
+            <span class="sub">{winShort(r.w)}{ws.show_reset_time && r.l.resets ? ` · ${fmtSpan(r.l.resets * 1000 - now)}` : ''}</span>
             <span class="pv num">{#if r.l.locked}<Icon name="lock" size={12} />{:else}{r.l.val !== null ? fmtPct(r.l.val) : r.l.last ? '?' : '—'}{r.l.estimated ? ' ≈' : ''}{/if}</span>
           </div>
           <div class="bt-wrap">
@@ -262,9 +280,9 @@
     {:else}
       <span class="textlimit">
         {@render name(p, pool, account)}
-        {#each rows as r, i (r.k)}
+        {#each rows as r, i (r.w)}
           {#if i > 0}<span class="sub">·</span>{/if}
-          <span class="sub">{winShort(r.k)}</span>
+          <span class="sub">{winShort(r.w)}</span>
           <b class="num" style="color:{r.l.pct !== null && r.l.pct >= ws.warn_at ? level(r.l.pct, p) : 'inherit'}">{r.l.locked ? t('panel.short.locked') : r.l.val !== null ? fmtPct(r.l.val) : r.l.last ? '?' : '—'}</b>
         {/each}
       </span>

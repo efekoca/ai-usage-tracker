@@ -58,15 +58,35 @@
     }
   }
 
+  let lastLoadAt = 0
+  let dataChangedTimer: ReturnType<typeof setTimeout> | undefined
+  function loadSoon() {
+    const nowMs = Date.now()
+    const wait = 500 - (nowMs - lastLoadAt)
+    if (nowMs < lastLoadAt || wait <= 0) {
+      clearTimeout(dataChangedTimer)
+      dataChangedTimer = undefined
+      lastLoadAt = nowMs
+      load()
+    } else if (!dataChangedTimer) {
+      dataChangedTimer = setTimeout(() => {
+        dataChangedTimer = undefined
+        lastLoadAt = Date.now()
+        load()
+      }, wait)
+    }
+  }
+
   onMount(() => {
     load()
-    const subs = [on('data-changed', load)]
+    const subs = [on('data-changed', loadSoon)]
     const poll = setInterval(load, 20_000)
     const away = (e: PointerEvent) => {
       if (!(e.target as Element | null)?.closest?.('.menu-wrap')) menu = null
     }
     if (!strip) window.addEventListener('pointerdown', away)
     return () => {
+      clearTimeout(dataChangedTimer)
       clearInterval(poll)
       for (const id of errorTimers.values()) clearTimeout(id)
       errorTimers.clear()

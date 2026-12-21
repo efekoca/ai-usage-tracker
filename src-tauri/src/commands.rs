@@ -336,7 +336,7 @@ pub async fn get_project_details(app: AppHandle, period: Period, filter: Option<
 pub(crate) fn routes(state: &AppState) -> Res<Vec<analytics::Route>> {
     let settings = state.settings.read().unwrap().clone();
     let providers = enabled_providers(&settings);
-    let views = analytics::limits_view(&state.db(), &state.book.read().unwrap(), now_ms(), &settings.thresholds).map_err(err)?;
+    let views = analytics::limits_summary(&state.db(), &state.book.read().unwrap(), now_ms(), &settings.thresholds).map_err(err)?;
     let plans = tracker_core::plans::PlansFile::bundled();
     let plan_of = |p: tracker_core::model::Provider, account: Option<&str>, read: Option<&str>| {
         plans.account_plan(p, account.and_then(|a| settings.account_plans.get(a)).map(String::as_str), read, settings.plans.get(p.as_str()).map(String::as_str))
@@ -380,15 +380,35 @@ pub async fn get_accounts(app: AppHandle) -> Res<Vec<tracker_core::accounts::Acc
 }
 
 /// A known account, by which the unnamed ones are numbered per provider.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct KnownAccount {
-    provider: Provider,
-    id: String,
+    pub(crate) provider: Provider,
+    pub(crate) id: String,
 }
 
 /// Every provider's known accounts in order of first use.
 pub(crate) fn known_accounts(store: &tracker_core::store::Store) -> Result<Vec<KnownAccount>, String> {
     Ok(tracker_core::accounts::accounts(store).map_err(err)?.into_iter().filter_map(|a| Some(KnownAccount { provider: a.provider, id: a.id? })).collect())
+}
+
+/// Cached [`known_accounts`] keyed by SQLite's `change_token` so idle panel, widget and tray
+/// refreshes skip repeated `accounts::accounts` scans.
+pub(crate) fn known_accounts_cached(state: &AppState, store: &tracker_core::store::Store) -> Result<Vec<KnownAccount>, String> {
+    let token = store.change_token().ok();
+    if let Some(tok) = token {
+        let cache = state.read_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_tok, accounts)) = &cache.known_accounts
+            && *cached_tok == tok
+        {
+            return Ok(accounts.clone());
+        }
+    }
+    let accounts = known_accounts(store)?;
+    if let Some(tok) = token {
+        let mut cache = state.read_cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.known_accounts = Some((tok, accounts.clone()));
+    }
+    Ok(accounts)
 }
 
 #[derive(Serialize)]
@@ -450,35 +470,6 @@ pub struct WidgetCache {
     more: usize,
 }
 
-fn widget_period(events: &[tracker_core::store::EventRow], book: &PriceBook, shown: &impl Fn(Tool) -> bool) -> WidgetPeriod {
-    let mut out = WidgetPeriod::default();
-    let mut per: std::collections::BTreeMap<&'static str, WidgetTool> = Default::default();
-    for e in events {
-        if !shown(e.tool) {
-            continue;
-        }
-        let cost = book.cost(&tracker_core::pricing::CostInput {
-            model: &e.model,
-            tokens: &e.tokens,
-            request_input: e.request_input,
-            web_search_requests: e.web_search,
-            speed: e.speed.as_deref(),
-            inference_geo: e.inference_geo.as_deref(),
-            ts_ms: Some(e.ts_ms),
-        });
-        let c = cost.map(|c| c.total()).unwrap_or(0.0);
-        out.has_unpriced |= cost.is_none();
-        out.tokens += e.tokens.total();
-        out.cost_usd += c;
-        let t = per.entry(e.tool.as_str()).or_insert(WidgetTool { tool: e.tool, tokens: 0, cost_usd: 0.0, has_unpriced: false });
-        t.tokens += e.tokens.total();
-        t.cost_usd += c;
-        t.has_unpriced |= cost.is_none();
-    }
-    out.tools = per.into_values().collect();
-    out
-}
-
 #[tauri::command]
 pub async fn get_widget_data(app: AppHandle) -> Res<WidgetData> {
     blocking(move || {
@@ -489,10 +480,14 @@ pub async fn get_widget_data(app: AppHandle) -> Res<WidgetData> {
         let providers = enabled_providers(&settings);
         let store = state.db();
         let book = state.book.read().unwrap();
-        let limits = analytics::limits_view(&store, &book, now, &settings.thresholds)
+        let limits = analytics::limits_summary(&store, &book, now, &settings.thresholds)
             .map_err(err)?
             .into_iter()
-            .filter(|l| (l.active || l.account.is_some()) && providers.contains(&l.provider) && matches!(l.window.as_str(), "five_hour" | "seven_day" | "seven_day_fable"))
+            .filter(|l| {
+                (l.active || l.account.is_some())
+                    && providers.contains(&l.provider)
+                    && matches!(l.window.as_str(), "five_hour" | "one_day" | "seven_day" | "thirty_day" | "seven_day_fable")
+            })
             .map(|l| WidgetLimit {
                 provider: l.provider,
                 limit_id: l.limit_id,
@@ -508,7 +503,7 @@ pub async fn get_widget_data(app: AppHandle) -> Res<WidgetData> {
                 blocked: l.blocked,
             })
             .collect();
-        let accounts = known_accounts(&store)?;
+        let accounts = known_accounts_cached(&state, &store)?;
         let opencode = settings.enabled_sources.contains(&SourceId::OpenCode);
         let shown = |t: Tool| t.provider().map_or(opencode, |p| providers.contains(&p));
         let mut provs: Vec<Provider> = providers.iter().copied().collect();
@@ -517,10 +512,43 @@ pub async fn get_widget_data(app: AppHandle) -> Res<WidgetData> {
         let month_range = analytics::period_range(Period::Month1, &tz, now, None);
         let days7_from = analytics::period_range(Period::Days7, &tz, now, None).from_ms;
         let today_from = analytics::period_range(Period::Today, &tz, now, None).from_ms;
-        let events = store.events_between(month_range.from_ms, month_range.to_ms).map_err(err)?;
-        let month1 = widget_period(&events, &book, &shown);
-        let days7 = widget_period(&events[events.partition_point(|e| e.ts_ms < days7_from)..], &book, &shown);
-        let today = widget_period(&events[events.partition_point(|e| e.ts_ms < today_from)..], &book, &shown);
+        let starts = [today_from, days7_from, month_range.from_ms];
+        let mut periods = [WidgetPeriod::default(), WidgetPeriod::default(), WidgetPeriod::default()];
+        let mut per: [std::collections::BTreeMap<&'static str, WidgetTool>; 3] = Default::default();
+        store
+            .for_each_event_between(month_range.from_ms, month_range.to_ms, |e| {
+                if !shown(e.tool) {
+                    return;
+                }
+                let cost = book.cost(&tracker_core::pricing::CostInput {
+                    model: &e.model,
+                    tokens: &e.tokens,
+                    request_input: e.request_input,
+                    web_search_requests: e.web_search,
+                    speed: e.speed.as_deref(),
+                    inference_geo: e.inference_geo.as_deref(),
+                    ts_ms: Some(e.ts_ms),
+                });
+                let c = cost.map(|c| c.total()).unwrap_or(0.0);
+                let unpriced = cost.is_none();
+                let total = e.tokens.total();
+                for i in 0..3 {
+                    if e.ts_ms >= starts[i] {
+                        periods[i].has_unpriced |= unpriced;
+                        periods[i].tokens += total;
+                        periods[i].cost_usd += c;
+                        let t = per[i].entry(e.tool.as_str()).or_insert(WidgetTool { tool: e.tool, tokens: 0, cost_usd: 0.0, has_unpriced: false });
+                        t.tokens += total;
+                        t.cost_usd += c;
+                        t.has_unpriced |= unpriced;
+                    }
+                }
+            })
+            .map_err(err)?;
+        for (p, map) in periods.iter_mut().zip(per) {
+            p.tools = map.into_values().collect();
+        }
+        let [today, days7, month1] = periods;
         Ok(WidgetData {
             today,
             days7,
@@ -646,6 +674,7 @@ pub async fn save_pricing(window: WebviewWindow, app: AppHandle, file: PricingFi
         export::write_atomically(&state.user_pricing_path(), |f| std::io::Write::write_all(f, json.as_bytes()).map_err(|e| e.to_string()))?;
         *held = book;
         *state.pricing_origin.write().unwrap() = "user".into();
+        state.bump_price_gen();
         drop(held);
         let _ = app.emit("data-changed", ());
         Ok(())
@@ -666,6 +695,7 @@ pub async fn reset_pricing(window: WebviewWindow, app: AppHandle) -> Res<()> {
         let (book, origin) = load_price_book(&state.data_dir);
         *held = book;
         *state.pricing_origin.write().unwrap() = origin;
+        state.bump_price_gen();
         drop(held);
         let _ = app.emit("data-changed", ());
         Ok(())
@@ -751,6 +781,7 @@ pub async fn import_database(window: WebviewWindow, app: AppHandle, path: PathBu
         if let Err(e) = tracker_core::accounts::resolve(&mut db) {
             log::warn!("accounts not resolved after import: {e}");
         }
+        state.clear_read_cache();
         Ok::<_, String>(merged)
     })
     .await
@@ -804,6 +835,7 @@ fn wipe_all(app: &AppHandle) -> Res<Vec<String>> {
         crate::opener::forget(&state);
         crate::alerts::forget(&state.data_dir);
         crate::caches::forget();
+        state.clear_read_cache();
         Ok::<_, String>(s)
     })();
     let s = match wiped {

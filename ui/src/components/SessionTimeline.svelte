@@ -63,7 +63,7 @@
   let preClickPin: number | null = null
   let preClickAt = 0
   $effect(() => {
-    const k = `${session.session_id}:${n}`
+    const k = `${session.tool}:${session.session_id}`
     if (k !== lastTimelineKey) {
       lastTimelineKey = k
       zoomView = null

@@ -65,7 +65,7 @@ impl ParserKind {
     }
     /// A whole-document parser that still carries its state to the next read of the same file.
     pub fn keeps_state(self) -> bool {
-        matches!(self, ParserKind::OpenCodeDb)
+        matches!(self, ParserKind::OpenCodeDb | ParserKind::AntigravityDb | ParserKind::AntigravitySummary)
     }
 }
 

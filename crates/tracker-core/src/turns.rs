@@ -115,17 +115,17 @@ pub fn turns(store: &Store, book: &PriceBook, range: Range, filter: &Filter) -> 
     let mut partial: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut kept: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut left_out: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for (e, key) in &store.turn_events(range.from_ms, range.to_ms)? {
-        let Some(turn) = e.turn.as_deref() else { continue };
-        if !filter.matches(e) {
+    store.for_each_turn_event(range.from_ms, range.to_ms, |e, key| {
+        let Some(turn) = e.turn.as_deref() else { return };
+        if !filter.matches(&e) {
             // an advisor calls no tools
-            if scope.matches(e) && !e.advisor {
+            if scope.matches(&e) && !e.advisor {
                 partial.insert(turn.to_owned());
             }
-            left_out.insert(key.clone());
-            continue;
+            left_out.insert(key);
+            return;
         }
-        kept.insert(key.clone());
+        kept.insert(key);
         let a = map.entry(turn.to_owned()).or_default();
         if a.client.is_none() {
             a.client = e.client.clone();
@@ -136,7 +136,7 @@ pub fn turns(store: &Store, book: &PriceBook, range: Range, filter: &Filter) -> 
         }
         a.ended = a.ended.max(e.ts_ms);
         a.tokens = a.tokens.saturating_add(e.tokens.total());
-        let cost = book.cost(&input_of(e)).map(|c| c.total());
+        let cost = book.cost(&input_of(&e)).map(|c| c.total());
         match cost {
             Some(c) => {
                 a.cost += c;
@@ -160,7 +160,7 @@ pub fn turns(store: &Store, book: &PriceBook, range: Range, filter: &Filter) -> 
             a.requests += 1;
             part.requests += 1;
         }
-    }
+    })?;
     for c in store.turn_calls(range.from_ms, range.to_ms)? {
         let passes = (filter.tools.is_empty() || filter.tools.contains(&c.tool)) && (filter.projects.is_empty() || c.project_id.is_some_and(|p| filter.projects.contains(&p)));
         let (true, Some(a)) = (passes, map.get_mut(&c.turn)) else { continue };
@@ -230,10 +230,11 @@ pub fn turns(store: &Store, book: &PriceBook, range: Range, filter: &Filter) -> 
     out.reverse();
 
     let unrecorded = store.turns_without_record(range.from_ms, range.to_ms)?;
-    let requests_outside = store
-        .events_between(range.from_ms, range.to_ms)?
-        .iter()
-        .filter(|e| e.turn.as_ref().is_none_or(|t| unrecorded.contains(t)) && !e.advisor && TURN_TOOLS.contains(&e.tool) && filter.matches(e))
-        .count() as u64;
+    let mut requests_outside = 0u64;
+    store.for_each_event_between(range.from_ms, range.to_ms, |e| {
+        if e.turn.as_ref().is_none_or(|t| unrecorded.contains(t)) && !e.advisor && TURN_TOOLS.contains(&e.tool) && filter.matches(&e) {
+            requests_outside += 1;
+        }
+    })?;
     Ok(Turns { turns: out, tracked: store.has_turns()?, requests_outside })
 }

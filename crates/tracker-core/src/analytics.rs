@@ -325,9 +325,48 @@ pub(crate) fn cache_writers<'a>(events: impl Iterator<Item = &'a EventRow>) -> i
     move |e| e.tool.provider() == Some(Provider::Anthropic) || models.contains(&(e.tool, e.model.clone()))
 }
 
-fn sorted_groups(map: HashMap<String, (String, bool, Totals)>) -> Vec<Group> {
-    let mut v: Vec<Group> =
-        map.into_iter().map(|(key, (label, hidden, totals))| Group { key, label, hidden, totals }).collect();
+/// Single-pass `Totals` accumulator that matches two-pass [`cache_writers`] without buffering
+/// every event in memory: non-Anthropic `cache_read` is held per `(tool, model)` until the pass
+/// finishes and flushed into `cache_read_with_writes` only for models that logged a cache write.
+#[derive(Default)]
+struct TotalsAcc {
+    totals: Totals,
+    deferred_reads: HashMap<(Tool, String), u64>,
+}
+
+impl TotalsAcc {
+    fn add(&mut self, e: &EventRow, cost: Option<&Cost>, savings: f64, writers: &mut HashSet<(Tool, String)>) {
+        let anthropic = e.tool.provider() == Some(Provider::Anthropic);
+        if !anthropic && e.tokens.cache_write > 0 {
+            writers.insert((e.tool, e.model.clone()));
+        }
+        self.totals.add_counted(e, cost, savings, anthropic);
+        if !anthropic {
+            // An event with `cache_write > 0` always puts `(tool, model)` into `writers`.
+            self.totals.cache_write_with_reads += e.tokens.cache_write;
+            if e.tokens.cache_read > 0 {
+                *self.deferred_reads.entry((e.tool, e.model.clone())).or_default() += e.tokens.cache_read;
+            }
+        }
+    }
+
+    fn finish(mut self, writers: &HashSet<(Tool, String)>) -> Totals {
+        for (key, reads) in self.deferred_reads {
+            if writers.contains(&key) {
+                self.totals.cache_read_with_writes += reads;
+            }
+        }
+        self.totals
+    }
+}
+
+type GroupMap = HashMap<String, (String, bool, TotalsAcc)>;
+
+fn sorted_groups(map: GroupMap, writers: &HashSet<(Tool, String)>) -> Vec<Group> {
+    let mut v: Vec<Group> = map
+        .into_iter()
+        .map(|(key, (label, hidden, acc))| Group { key, label, hidden, totals: acc.finish(writers) })
+        .collect();
     v.sort_by(|a, b| {
         b.totals.cost_usd.total_cmp(&a.totals.cost_usd).then(b.totals.total_tokens.cmp(&a.totals.total_tokens)).then(a.key.cmp(&b.key))
     });
@@ -335,22 +374,23 @@ fn sorted_groups(map: HashMap<String, (String, bool, Totals)>) -> Vec<Group> {
 }
 
 pub fn totals_in(store: &Store, book: &PriceBook, range: Range, filter: &Filter) -> Result<Totals> {
-    let events = store.events_between(range.from_ms, range.to_ms)?;
-    let writers = cache_writers(events.iter().filter(|e| filter.matches(e)));
-    let mut totals = Totals::default();
-    for e in events.iter().filter(|e| filter.matches(e)) {
-        totals.add_counted(e, cost_of(book, e).as_ref(), savings_of(book, e), writers(e));
-    }
-    Ok(totals)
+    let mut writers = HashSet::new();
+    let mut totals = TotalsAcc::default();
+    store.for_each_event_between(range.from_ms, range.to_ms, |e| {
+        if filter.matches(&e) {
+            totals.add(&e, cost_of(book, &e).as_ref(), savings_of(book, &e), &mut writers);
+        }
+    })?;
+    Ok(totals.finish(&writers))
 }
 
 /// `now_ms` cuts the previous period to the same elapsed time, so a range still running compares fairly.
 pub fn report<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Range, filter: &Filter, tz: &Tz, now_ms: i64) -> Result<Report> {
     let projects: HashMap<i64, ProjectRow> = store.projects()?.into_iter().map(|p| (p.id, p)).collect();
-    let events = store.events_between(range.from_ms, range.to_ms)?;
 
-    let mut totals = Totals::default();
-    let (mut by_tool, mut by_client, mut by_model, mut by_project) =
+    let mut writers = HashSet::new();
+    let mut totals_acc = TotalsAcc::default();
+    let (mut by_tool, mut by_client, mut by_model, mut by_project): (GroupMap, GroupMap, GroupMap, GroupMap) =
         (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
     // per local day: totals, tokens per tool, cost per tool
     type DayAcc = (Totals, BTreeMap<String, u64>, BTreeMap<String, f64>);
@@ -365,14 +405,15 @@ pub fn report<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Range, filte
     let mut catalog = std::collections::BTreeSet::new();
     let mut by_accuracy = BTreeMap::new();
 
-    let writers = cache_writers(events.iter().filter(|e| filter.matches(e)));
-    for e in events.iter().filter(|e| filter.matches(e)) {
-        let c = cost_of(book, e);
-        let sv = savings_of(book, e);
-        let reuse = writers(e);
-        totals.add_counted(e, c.as_ref(), sv, reuse);
-        let add = |m: &mut HashMap<String, (String, bool, Totals)>, key: String, label: String, hidden: bool| {
-            m.entry(key).or_insert_with(|| (label, hidden, Totals::default())).2.add_counted(e, c.as_ref(), sv, reuse);
+    store.for_each_event_between(range.from_ms, range.to_ms, |e| {
+        if !filter.matches(&e) {
+            return;
+        }
+        let c = cost_of(book, &e);
+        let sv = savings_of(book, &e);
+        totals_acc.add(&e, c.as_ref(), sv, &mut writers);
+        let mut add = |m: &mut HashMap<String, (String, bool, TotalsAcc)>, key: String, label: String, hidden: bool| {
+            m.entry(key).or_insert_with(|| (label, hidden, TotalsAcc::default())).2.add(&e, c.as_ref(), sv, &mut writers);
         };
         add(&mut by_tool, e.tool.as_str().into(), e.tool.as_str().into(), false);
         let client = e.client.clone().unwrap_or_else(|| "unknown".into());
@@ -392,7 +433,7 @@ pub fn report<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Range, filte
         if let Some(local) = tz.timestamp_millis_opt(e.ts_ms).single() {
             let d = days.entry(local.date_naive()).or_default();
             let usd = c.as_ref().map(Cost::total).unwrap_or(0.0);
-            d.0.add_counted(e, c.as_ref(), sv, reuse);
+            d.0.add(&e, c.as_ref(), sv);
             *d.1.entry(e.tool.as_str().to_owned()).or_insert(0) += e.tokens.total();
             *d.2.entry(e.tool.as_str().to_owned()).or_insert(0.0) += usd;
             let wd = local.weekday().num_days_from_monday() as usize;
@@ -401,10 +442,11 @@ pub fn report<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Range, filte
             heat_cost[wd][hr] += usd;
             heat_events[wd][hr] += 1;
             if let Some(h) = hours.get_mut(hr) {
-                h.add(e, c.as_ref());
+                h.add(&e, c.as_ref());
             }
         }
-    }
+    })?;
+    let totals = totals_acc.finish(&writers);
 
     if (range.from_ms..range.to_ms).contains(&now_ms)
         && let Some(now) = tz.timestamp_millis_opt(now_ms).single()
@@ -412,51 +454,52 @@ pub fn report<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Range, filte
         hours.truncate(now.hour() as usize + 1);
     }
 
-    // One read for the full period before `range`: feeds both the elapsed-matched `previous` totals
-    // and the bucket-aligned `previous_series` for the chart comparison overlay.
+    // One streaming read for the full period before `range`: feeds both the elapsed-matched
+    // `previous` totals and the bucket-aligned `previous_series` for the chart comparison overlay.
     let prev_full = range.previous(tz);
     let prev_until = range.previous_until(tz, now_ms);
-    let prev_events = if prev_full.from_ms < prev_full.to_ms {
-        store.events_between(prev_full.from_ms, prev_full.to_ms)?
-    } else {
-        Vec::new()
-    };
-    let prev_writers = cache_writers(prev_events.iter().filter(|e| e.ts_ms < prev_until.to_ms && filter.matches(e)));
-    let mut previous = Totals::default();
+    let mut prev_writers = HashSet::new();
+    let mut prev_acc = TotalsAcc::default();
     let mut prev_any = false;
     type PrevAcc = (u64, f64, BTreeMap<String, u64>, BTreeMap<String, f64>);
     let mut prev_days: HashMap<NaiveDate, PrevAcc> = HashMap::new();
     let mut prev_hours: Vec<PrevAcc> = if first == last { vec![(0, 0.0, BTreeMap::new(), BTreeMap::new()); 24] } else { Vec::new() };
-    for e in prev_events.iter().filter(|e| filter.matches(e)) {
-        let c = cost_of(book, e);
-        let usd = c.as_ref().map(Cost::total).unwrap_or(0.0);
-        if e.ts_ms < prev_until.to_ms {
-            previous.add_counted(e, c.as_ref(), savings_of(book, e), prev_writers(e));
-        }
-        if let Some(local) = tz.timestamp_millis_opt(e.ts_ms).single() {
-            let tool = e.tool.as_str().to_owned();
-            if first == last {
-                let hr = local.hour() as usize;
-                // Only flag prior data on a running single-day range if it falls within the visible hours
-                if hr < hours.len() {
+    if prev_full.from_ms < prev_full.to_ms {
+        store.for_each_event_between(prev_full.from_ms, prev_full.to_ms, |e| {
+            if !filter.matches(&e) {
+                return;
+            }
+            let c = cost_of(book, &e);
+            let usd = c.as_ref().map(Cost::total).unwrap_or(0.0);
+            if e.ts_ms < prev_until.to_ms {
+                prev_acc.add(&e, c.as_ref(), savings_of(book, &e), &mut prev_writers);
+            }
+            if let Some(local) = tz.timestamp_millis_opt(e.ts_ms).single() {
+                let tool = e.tool.as_str().to_owned();
+                if first == last {
+                    let hr = local.hour() as usize;
+                    // Only flag prior data on a running single-day range if it falls within the visible hours
+                    if hr < hours.len() {
+                        prev_any = true;
+                    }
+                    if let Some(slot) = prev_hours.get_mut(hr) {
+                        slot.0 += e.tokens.total();
+                        slot.1 += usd;
+                        *slot.2.entry(tool.clone()).or_default() += e.tokens.total();
+                        *slot.3.entry(tool).or_default() += usd;
+                    }
+                } else {
                     prev_any = true;
-                }
-                if let Some(slot) = prev_hours.get_mut(hr) {
+                    let slot = prev_days.entry(local.date_naive()).or_default();
                     slot.0 += e.tokens.total();
                     slot.1 += usd;
                     *slot.2.entry(tool.clone()).or_default() += e.tokens.total();
                     *slot.3.entry(tool).or_default() += usd;
                 }
-            } else {
-                prev_any = true;
-                let slot = prev_days.entry(local.date_naive()).or_default();
-                slot.0 += e.tokens.total();
-                slot.1 += usd;
-                *slot.2.entry(tool.clone()).or_default() += e.tokens.total();
-                *slot.3.entry(tool).or_default() += usd;
             }
-        }
+        })?;
     }
+    let previous = prev_acc.finish(&prev_writers);
 
     // dense daily series over the whole range
     let mut daily = Vec::new();
@@ -517,10 +560,10 @@ pub fn report<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Range, filte
         previous,
         previous_from_ms: prev_full.from_ms,
         previous_series,
-        by_tool: sorted_groups(by_tool),
-        by_client: sorted_groups(by_client),
-        by_model: sorted_groups(by_model),
-        by_project: sorted_groups(by_project),
+        by_tool: sorted_groups(by_tool, &writers),
+        by_client: sorted_groups(by_client, &writers),
+        by_model: sorted_groups(by_model, &writers),
+        by_project: sorted_groups(by_project, &writers),
         daily,
         hourly: hours,
         heatmap: heat,
@@ -648,12 +691,23 @@ fn provider_tools(p: Provider) -> &'static [Tool] {
 /// A Claude Code request to another vendor's model behind an Anthropic-style endpoint goes through
 /// no Claude plan. A request whose model was not logged is taken as Claude's.
 pub(crate) fn on_plan(tool: Tool, model: &str) -> bool {
-    let m = model.to_ascii_lowercase();
-    tool.provider() != Some(Provider::Anthropic) || m.contains("claude") || m == "unknown"
+    on_plan_lc(tool, &model.to_ascii_lowercase())
+}
+
+fn on_plan_lc(tool: Tool, model_lc: &str) -> bool {
+    tool.provider() != Some(Provider::Anthropic) || model_lc.contains("claude") || model_lc == "unknown"
 }
 
 pub(crate) fn counts_toward(provider: Provider, limit_id: &str, window: &str, e: &EventRow) -> bool {
-    let model = e.model.to_ascii_lowercase();
+    if !provider_tools(provider).contains(&e.tool) {
+        return false;
+    }
+    counts_toward_model_lc(provider, limit_id, window, e.tool, &e.model.to_ascii_lowercase())
+}
+
+/// Model-only half of [`counts_toward`] assuming `provider_tools(provider).contains(&tool)` already
+/// passed and `model_lc` is lowercased ASCII.
+fn counts_toward_model_lc(provider: Provider, limit_id: &str, window: &str, tool: Tool, model_lc: &str) -> bool {
     let family = match window {
         "seven_day_opus" => Some("opus"),
         "seven_day_sonnet" => Some("sonnet"),
@@ -663,11 +717,11 @@ pub(crate) fn counts_toward(provider: Provider, limit_id: &str, window: &str, e:
     // Antigravity's Gemini models and its other models (Claude, GPT-OSS) have separate pools
     let pool = match (provider, limit_id) {
         (Provider::Google, "") => true,
-        (Provider::Google, GEMINI_POOL) => model.starts_with("gemini"),
-        (Provider::Google, _) => !model.starts_with("gemini"),
+        (Provider::Google, GEMINI_POOL) => model_lc.starts_with("gemini"),
+        (Provider::Google, _) => !model_lc.starts_with("gemini"),
         _ => logs_pool(provider, limit_id),
     };
-    provider_tools(provider).contains(&e.tool) && on_plan(e.tool, &e.model) && pool && family.is_none_or(|f| model.contains(f))
+    on_plan_lc(tool, model_lc) && pool && family.is_none_or(|f| model_lc.contains(f))
 }
 
 /// Whether the local logs tell which requests a pool counted: a Codex request does not name the
@@ -681,6 +735,18 @@ pub(crate) fn logs_pool(provider: Provider, limit_id: &str) -> bool {
 pub const OTHER_ACCOUNT_MS: i64 = 14 * 86_400_000;
 
 pub fn limits_view(store: &Store, book: &PriceBook, now_ms: i64, thresholds: &[Threshold]) -> Result<Vec<LimitView>> {
+    limits_view_inner(store, book, now_ms, thresholds, true)
+}
+
+/// Lighter version of [`limits_view`] for callers that do not display per-window usage totals,
+/// project shares, unlogged percentages, or post-reading usage totals (tray, widget, panel,
+/// routing, opener, CLI). All summary fields (`state`, `used_pct`, `resets_at`, `forecast`,
+/// `blocked`, `plan`, `active`, `account`, and user-threshold percentages) match [`limits_view`].
+pub fn limits_summary(store: &Store, book: &PriceBook, now_ms: i64, thresholds: &[Threshold]) -> Result<Vec<LimitView>> {
+    limits_view_inner(store, book, now_ms, thresholds, false)
+}
+
+fn limits_view_inner(store: &Store, book: &PriceBook, now_ms: i64, thresholds: &[Threshold], include_usage: bool) -> Result<Vec<LimitView>> {
     // a provider's readings are told apart by account only when the archive holds more than one
     let several = crate::accounts::several(store)?;
     // newest reading per (provider, account, limit_id, window) across all sources: Claude's
@@ -692,8 +758,27 @@ pub fn limits_view(store: &Store, book: &PriceBook, now_ms: i64, thresholds: &[T
     let full_read = |s: &LimitSnapshot| [crate::capture::claude_usage::SOURCE, crate::capture::codex_limits::SOURCE, crate::capture::antigravity_limits::SOURCE].contains(&s.source.as_str());
     let mut current_plan: HashMap<(Provider, Option<String>), (i64, String)> = HashMap::new();
     let mut last_read: HashMap<(Provider, Option<String>, String), i64> = HashMap::new();
-    for (s, owner) in store.latest_owned_limits()? {
-        let owner = owner.filter(|_| several.contains(&s.provider));
+    // Collect latest valid readings per multi-account provider directly from `latest_owned_limits()`
+    // so `accounts::pick_in_use` avoids redundant full scans whenever all readings are <= `now_ms`.
+    let mut latest_by_provider: HashMap<Provider, Vec<crate::accounts::LatestReading>> = HashMap::new();
+    let mut has_future_reading: HashSet<Provider> = HashSet::new();
+    for (s, raw_owner) in store.latest_owned_limits()? {
+        if several.contains(&s.provider)
+            && raw_owner.as_deref() != Some(crate::accounts::NAMELESS)
+            && (s.provider != Provider::OpenAI || s.tool == Tool::Codex)
+        {
+            if s.ts_ms > now_ms {
+                has_future_reading.insert(s.provider);
+            } else {
+                latest_by_provider.entry(s.provider).or_default().push(crate::accounts::LatestReading {
+                    ts_ms: s.ts_ms,
+                    owner: raw_owner.clone(),
+                    source: s.source.clone(),
+                    used_pct: s.used_pct,
+                });
+            }
+        }
+        let owner = raw_owner.filter(|_| several.contains(&s.provider));
         if owner.as_deref() == Some(crate::accounts::NAMELESS) {
             continue;
         }
@@ -724,7 +809,6 @@ pub fn limits_view(store: &Store, book: &PriceBook, now_ms: i64, thresholds: &[T
         }
     }
     // a reading without a reset time (Claude's desktop history) still belongs to the window
-    // another source knows the end of, as long as that end comes after it
     // another source knows the end of, as long as that end comes after it and its use has not
     // fallen since (a window that started again early)
     for (k, s) in newest.iter_mut() {
@@ -738,9 +822,10 @@ pub fn limits_view(store: &Store, book: &PriceBook, now_ms: i64, thresholds: &[T
     }
     // a provider without accounts has one view per window, all in use
     let mut active: HashMap<Provider, Option<String>> = HashMap::new();
-    for p in &several {
-        if let Some(o) = crate::accounts::in_use(store, *p, now_ms)? {
-            active.insert(*p, o);
+    for &p in &several {
+        let hint = (!has_future_reading.contains(&p)).then(|| latest_by_provider.get(&p).map(Vec::as_slice).unwrap_or(&[]));
+        if let Some(o) = crate::accounts::pick_in_use(store, p, now_ms, hint)? {
+            active.insert(p, o);
         }
     }
     // drop windows that belong to a plan the account no longer has (e.g. a monthly window on an old plan)
@@ -766,7 +851,11 @@ pub fn limits_view(store: &Store, book: &PriceBook, now_ms: i64, thresholds: &[T
         reset_ms: Option<i64>,
         state: LimitState,
         start: Option<i64>,
+        age: i64,
         needs_since: bool,
+        track_usage: bool,
+        /// Earliest event timestamp this window can ever match (`i64::MAX` if it needs no events).
+        lo_ts: i64,
     }
 
     let events_upper = now_ms.saturating_add(1);
@@ -790,9 +879,10 @@ pub fn limits_view(store: &Store, book: &PriceBook, now_ms: i64, thresholds: &[T
         let minutes = window_minutes(&s.window);
         let dur_ms = minutes.map(|m| m * 60_000);
         let reset_ms = s.resets_at_ms();
+        let age = now_ms.saturating_sub(s.ts_ms);
         let state = match (reset_ms, dur_ms) {
             (Some(r), _) if r <= now_ms => LimitState::Reset,
-            (None, Some(d)) if now_ms.saturating_sub(s.ts_ms) > d => LimitState::Stale,
+            (None, Some(d)) if age > d => LimitState::Stale,
             _ => LimitState::Fresh,
         };
         if !is_active && (now_ms - s.ts_ms > OTHER_ACCOUNT_MS || (owner.is_none() && matches!(state, LimitState::Reset | LimitState::Stale))) {
@@ -804,7 +894,9 @@ pub fn limits_view(store: &Store, book: &PriceBook, now_ms: i64, thresholds: &[T
         {
             continue;
         }
-        let needs_since = state == LimitState::Fresh && now_ms.saturating_sub(s.ts_ms) >= BEHIND_GRACE_MS;
+        // In summary mode, readings older than `MAX_FRESH_AGE_MS` already become `Behind` without
+        // scanning local events; full mode still computes `usage_since` for the Limits page.
+        let needs_since = state == LimitState::Fresh && age >= BEHIND_GRACE_MS && (include_usage || age <= MAX_FRESH_AGE_MS);
         if needs_since {
             note_from(s.ts_ms.saturating_add(1));
         }
@@ -816,18 +908,22 @@ pub fn limits_view(store: &Store, book: &PriceBook, now_ms: i64, thresholds: &[T
             None if s.used_pct == Some(0.0) => s.ts_ms.max(now_ms - d),
             None => now_ms - d,
         });
-        if let Some(st) = start
-            && logs_pool(s.provider, &s.limit_id)
-        {
+        let track_usage = include_usage && start.is_some() && logs_pool(s.provider, &s.limit_id);
+        let mut lo_ts = i64::MAX;
+        if needs_since {
+            lo_ts = lo_ts.min(s.ts_ms.saturating_add(1));
+        }
+        if track_usage && let Some(st) = start {
+            lo_ts = lo_ts.min(st);
             note_from(st);
         }
         if is_active {
             covered.insert((s.provider, s.window.as_str()));
         }
-        kept_snaps.push(KeptSnap { s, is_active, account, unowned, minutes, dur_ms, reset_ms, state, start, needs_since });
+        kept_snaps.push(KeptSnap { s, is_active, account, unowned, minutes, dur_ms, reset_ms, state, start, age, needs_since, track_usage, lo_ts });
     }
 
-    let mut kept_thresholds: Vec<(&Threshold, i64, i64)> = Vec::new();
+    let mut kept_thresholds: Vec<(&Threshold, i64, i64, Option<Option<&str>>)> = Vec::new();
     for t in thresholds {
         // another account's reading does not stand in for the account in use
         if covered.contains(&(t.provider, t.window.as_str())) {
@@ -837,38 +933,96 @@ pub fn limits_view(store: &Store, book: &PriceBook, now_ms: i64, thresholds: &[T
         let start = now_ms - minutes * 60_000;
         note_from(start);
         covered.insert((t.provider, t.window.as_str()));
-        kept_thresholds.push((t, minutes, start));
+        let account = active.get(&t.provider).map(Option::as_deref);
+        kept_thresholds.push((t, minutes, start, account));
     }
 
-    let projects: HashMap<i64, ProjectRow> = store.projects()?.into_iter().map(|p| (p.id, p)).collect();
-    // preload the single widest event window once instead of querying SQLite per limit window
-    let all_events = match min_from {
-        Some(from) => store.events_between(from, events_upper)?,
-        None => Vec::new(),
+    let projects: HashMap<i64, ProjectRow> = if include_usage {
+        store.projects()?.into_iter().map(|p| (p.id, p)).collect()
+    } else {
+        HashMap::new()
     };
 
-    let mut out = Vec::with_capacity(kept_snaps.len() + kept_thresholds.len());
-    for k in kept_snaps {
-        let KeptSnap { s, is_active, account, unowned, minutes, dur_ms, reset_ms, mut state, start, needs_since } = k;
-        let mut usage_since = Totals::default();
-        if state == LimitState::Fresh {
-            let age = now_ms.saturating_sub(s.ts_ms);
-            if needs_since {
-                for e in slice_between(&all_events, s.ts_ms.saturating_add(1), events_upper)
-                    .iter()
-                    .filter(|e| counts_toward(s.provider, &s.limit_id, &s.window, e) && (of_account(e, account) || (unowned && e.account.is_none())))
+    let mut snap_since: Vec<Totals> = (0..kept_snaps.len()).map(|_| Totals::default()).collect();
+    let mut snap_acc: Vec<WindowAcc> = kept_snaps
+        .iter()
+        .map(|k| WindowAcc {
+            track_rises: k.track_usage
+                && k.state == LimitState::Fresh
+                && k.age <= MAX_FRESH_AGE_MS
+                && k.s.used_pct.is_some_and(|u| u > 0.0)
+                && k.reset_ms.is_some()
+                && k.dur_ms.is_some(),
+            ..Default::default()
+        })
+        .collect();
+    let mut thresh_acc: Vec<WindowAcc> = (0..kept_thresholds.len()).map(|_| WindowAcc::default()).collect();
+
+    // Stream the single widest required event window once without buffering every `EventRow`.
+    if let Some(from) = min_from {
+        store.for_each_event_between(from, events_upper, |e| {
+            let mut priced: Option<(Option<Cost>, f64)> = None;
+            let mut price = |e: &EventRow| -> (Option<Cost>, f64) {
+                *priced.get_or_insert_with(|| (cost_of(book, e), savings_of(book, e)))
+            };
+            let mut model_lc: Option<String> = None;
+            for ((k, since), acc) in kept_snaps.iter().zip(snap_since.iter_mut()).zip(snap_acc.iter_mut()) {
+                // Cheap checks first (timestamp, tool enum, account) before lowercasing model name.
+                if e.ts_ms < k.lo_ts || !provider_tools(k.s.provider).contains(&e.tool) {
+                    continue;
+                }
+                let mine = of_account(&e, k.account);
+                let unknown = !mine && k.unowned && e.account.is_none();
+                if !mine && !unknown {
+                    continue;
+                }
+                let lc = model_lc.get_or_insert_with(|| e.model.to_ascii_lowercase());
+                if !counts_toward_model_lc(k.s.provider, &k.s.limit_id, &k.s.window, e.tool, lc) {
+                    continue;
+                }
+                if k.needs_since && e.ts_ms > k.s.ts_ms {
+                    if include_usage {
+                        let (c, sv) = price(&e);
+                        since.add(&e, c.as_ref(), sv);
+                    } else {
+                        since.events += 1;
+                    }
+                    if acc.track_rises {
+                        acc.track_rises = false;
+                        acc.requests = Vec::new();
+                    }
+                }
+                if k.track_usage
+                    && let Some(st) = k.start
+                    && e.ts_ms >= st
                 {
-                    usage_since.add(e, cost_of(book, e).as_ref(), savings_of(book, e));
+                    let (c, sv) = price(&e);
+                    acc.add(&e, c.as_ref(), sv, unknown, true);
                 }
             }
-            if usage_since.events > 0 || age > MAX_FRESH_AGE_MS {
-                state = LimitState::Behind;
+            for ((t, _, start, account), acc) in kept_thresholds.iter().zip(thresh_acc.iter_mut()) {
+                if e.ts_ms < *start || !provider_tools(t.provider).contains(&e.tool) || !of_account(&e, *account) {
+                    continue;
+                }
+                let lc = model_lc.get_or_insert_with(|| e.model.to_ascii_lowercase());
+                if counts_toward_model_lc(t.provider, "", &t.window, e.tool, lc) {
+                    let (c, sv) = price(&e);
+                    acc.add(&e, c.as_ref(), sv, false, include_usage);
+                }
             }
+        })?;
+    }
+
+    let mut out = Vec::with_capacity(kept_snaps.len() + kept_thresholds.len());
+    for ((k, since), acc) in kept_snaps.into_iter().zip(snap_since).zip(snap_acc) {
+        let KeptSnap { s, is_active, account, minutes, dur_ms, reset_ms, mut state, start, age, track_usage, .. } = k;
+        if state == LimitState::Fresh && (since.events > 0 || age > MAX_FRESH_AGE_MS) {
+            state = LimitState::Behind;
         }
         // project shares of a limit only make sense against a current reading
         let used = if state == LimitState::Fresh { s.used_pct } else { None };
-        let reads = match (state, reset_ms, dur_ms) {
-            (LimitState::Fresh, Some(r), Some(d)) => store.pool_readings(s.provider, &s.limit_id, &s.window, account, r - d, now_ms)?,
+        let reads = match (state, reset_ms, dur_ms, s.used_pct) {
+            (LimitState::Fresh, Some(r), Some(d), Some(_)) => store.pool_readings(s.provider, &s.limit_id, &s.window, account, r - d, now_ms)?,
             _ => Vec::new(),
         };
         let forecast = match (state, reset_ms, dur_ms, s.used_pct) {
@@ -877,10 +1031,7 @@ pub fn limits_view(store: &Store, book: &PriceBook, now_ms: i64, thresholds: &[T
         };
         // with no request to weigh, every rise of a pool the logs cannot tell would read as use elsewhere
         let (usage, shares, unlogged) = match start {
-            Some(st) if logs_pool(s.provider, &s.limit_id) => {
-                let evs = slice_between(&all_events, st, events_upper);
-                window_usage(evs, book, &projects, s.provider, &s.limit_id, &s.window, account, unowned, st, used, &reads)
-            }
+            Some(st) if track_usage => acc.finish(&projects, st, used, &reads),
             _ => (Totals::default(), Vec::new(), None),
         };
         out.push(LimitView {
@@ -901,7 +1052,7 @@ pub fn limits_view(store: &Store, book: &PriceBook, now_ms: i64, thresholds: &[T
             window_start_ms: start,
             local_usage: logs_pool(s.provider, &s.limit_id),
             window_usage: usage,
-            usage_since,
+            usage_since: if include_usage { since } else { Totals::default() },
             forecast,
             projects: shares,
             unlogged_pct: unlogged,
@@ -910,10 +1061,12 @@ pub fn limits_view(store: &Store, book: &PriceBook, now_ms: i64, thresholds: &[T
     }
 
     // user thresholds fill in windows without any real reading
-    for (t, minutes, start) in kept_thresholds {
-        let account = active.get(&t.provider).map(Option::as_deref);
-        let evs = slice_between(&all_events, start, events_upper);
-        let (usage, mut shares, _) = window_usage(evs, book, &projects, t.provider, "", &t.window, account, false, start, None, &[]);
+    for ((t, minutes, start, account), acc) in kept_thresholds.into_iter().zip(thresh_acc) {
+        let (usage, mut shares, _) = if include_usage {
+            acc.finish(&projects, start, None, &[])
+        } else {
+            (acc.total, Vec::new(), None)
+        };
         let pct = match (t.cost_usd, t.tokens) {
             (Some(c), _) if c > 0.0 => Some(usage.cost_usd / c * 100.0),
             (_, Some(n)) if n > 0 => Some(usage.total_tokens as f64 / n as f64 * 100.0),
@@ -941,7 +1094,7 @@ pub fn limits_view(store: &Store, book: &PriceBook, now_ms: i64, thresholds: &[T
             forecast: None,
             window_start_ms: Some(start),
             local_usage: true,
-            window_usage: usage,
+            window_usage: if include_usage { usage } else { Totals::default() },
             projects: shares,
             unlogged_pct: None,
             blocked: false,
@@ -1078,80 +1231,74 @@ pub(crate) fn of_account(e: &EventRow, account: Option<Option<&str>>) -> bool {
     account.is_none_or(|a| e.account.as_deref() == a)
 }
 
-/// Slice of `events` (sorted ascending by `ts_ms`) with `from_ms <= ts_ms < to_ms`.
-fn slice_between(events: &[EventRow], from_ms: i64, to_ms: i64) -> &[EventRow] {
-    if from_ms >= to_ms {
-        return &[];
-    }
-    let lo = events.partition_point(|e| e.ts_ms < from_ms);
-    let hi = events.partition_point(|e| e.ts_ms < to_ms);
-    &events[lo..hi]
+type ShareKey = (bool, Option<i64>);
+type RisePoint = (i64, ShareKey, f64, u64);
+
+/// Streaming per-window usage and project-share accumulator for [`limits_view_inner`].
+#[derive(Default)]
+struct WindowAcc {
+    total: Totals,
+    weighed: Totals,
+    // keyed by (no known account, project); the unknown account's requests form one share
+    per: HashMap<ShareKey, Totals>,
+    requests: Vec<RisePoint>,
+    track_rises: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn window_usage(
-    events: &[EventRow],
-    book: &PriceBook,
-    projects: &HashMap<i64, ProjectRow>,
-    provider: Provider,
-    limit_id: &str,
-    window: &str,
-    account: Option<Option<&str>>,
-    unowned: bool,
-    from_ms: i64,
-    used_pct: Option<f64>,
-    reads: &[(i64, f64)],
-) -> (Totals, Vec<ProjectShare>, Option<f64>) {
-    let mut total = Totals::default();
-    let mut weighed = Totals::default();
-    // keyed by (no known account, project); the unknown account's requests form one share
-    let mut per: HashMap<(bool, Option<i64>), Totals> = HashMap::new();
-    let mut requests = Vec::new();
-    for e in events.iter().filter(|e| counts_toward(provider, limit_id, window, e)) {
-        let unknown = !of_account(e, account) && unowned && e.account.is_none();
-        if !of_account(e, account) && !unknown {
-            continue;
-        }
-        let c = cost_of(book, e);
-        let sv = savings_of(book, e);
+impl WindowAcc {
+    fn add(&mut self, e: &EventRow, cost: Option<&Cost>, savings: f64, unknown: bool, track_projects: bool) {
         if !unknown {
-            total.add(e, c.as_ref(), sv);
+            self.total.add(e, cost, savings);
         }
-        weighed.add(e, c.as_ref(), sv);
-        let key = if unknown { (true, None) } else { (false, e.project_id) };
-        per.entry(key).or_default().add(e, c.as_ref(), sv);
-        requests.push((e.ts_ms, key, c.map_or(0.0, |c| c.total()), e.tokens.total()));
-    }
-    let by_cost = weighed.cost_usd > 0.0 && weighed.unpriced_events == 0;
-    let requests: Vec<_> = requests.into_iter().map(|(ts, key, cost, tokens)| (ts, key, if by_cost { cost } else { tokens as f64 })).collect();
-    let rises = used_pct.filter(|&u| u > 0.0).and_then(|_| split_rises(&requests, reads, from_ms));
-    let mut shares: Vec<ProjectShare> = per
-        .into_iter()
-        .map(|((unknown_account, pid), t)| {
-            let share = if let Some((parts, _)) = &rises {
-                parts.get(&(unknown_account, pid)).copied().unwrap_or(0.0)
-            } else if by_cost {
-                t.cost_usd / weighed.cost_usd
-            } else if weighed.total_tokens > 0 {
-                t.total_tokens as f64 / weighed.total_tokens as f64
-            } else {
-                0.0
-            };
-            let p = pid.and_then(|id| projects.get(&id));
-            ProjectShare {
-                project_id: pid,
-                name: p.map(|p| p.name.clone()).unwrap_or_default(),
-                hidden: p.is_some_and(|p| p.hidden),
-                totals: t,
-                share,
-                estimated_pct: used_pct.map(|u| u * share),
-                unknown_account,
+        if track_projects {
+            self.weighed.add(e, cost, savings);
+            let key = if unknown { (true, None) } else { (false, e.project_id) };
+            self.per.entry(key).or_default().add(e, cost, savings);
+            if self.track_rises {
+                self.requests.push((e.ts_ms, key, cost.map_or(0.0, Cost::total), e.tokens.total()));
             }
-        })
-        .collect();
-    shares.sort_by(|a, b| b.share.total_cmp(&a.share));
-    let unlogged = rises.map(|(_, rest)| rest).filter(|&rest| rest > 0.0).and_then(|rest| used_pct.map(|u| u * rest));
-    (total, shares, unlogged)
+        }
+    }
+
+    fn finish(self, projects: &HashMap<i64, ProjectRow>, from_ms: i64, used_pct: Option<f64>, reads: &[(i64, f64)]) -> (Totals, Vec<ProjectShare>, Option<f64>) {
+        let by_cost = self.weighed.cost_usd > 0.0 && self.weighed.unpriced_events == 0;
+        let rises = used_pct.filter(|&u| u > 0.0).and_then(|_| {
+            let reqs: Vec<_> = self
+                .requests
+                .into_iter()
+                .map(|(ts, key, cost, tokens)| (ts, key, if by_cost { cost } else { tokens as f64 }))
+                .collect();
+            split_rises(&reqs, reads, from_ms)
+        });
+        let mut shares: Vec<ProjectShare> = self
+            .per
+            .into_iter()
+            .map(|((unknown_account, pid), t)| {
+                let share = if let Some((parts, _)) = &rises {
+                    parts.get(&(unknown_account, pid)).copied().unwrap_or(0.0)
+                } else if by_cost {
+                    t.cost_usd / self.weighed.cost_usd
+                } else if self.weighed.total_tokens > 0 {
+                    t.total_tokens as f64 / self.weighed.total_tokens as f64
+                } else {
+                    0.0
+                };
+                let p = pid.and_then(|id| projects.get(&id));
+                ProjectShare {
+                    project_id: pid,
+                    name: p.map(|p| p.name.clone()).unwrap_or_default(),
+                    hidden: p.is_some_and(|p| p.hidden),
+                    totals: t,
+                    share,
+                    estimated_pct: used_pct.map(|u| u * share),
+                    unknown_account,
+                }
+            })
+            .collect();
+        shares.sort_by(|a, b| b.share.total_cmp(&a.share));
+        let unlogged = rises.map(|(_, rest)| rest).filter(|&rest| rest > 0.0).and_then(|rest| used_pct.map(|u| u * rest));
+        (self.total, shares, unlogged)
+    }
 }
 
 /// Splits a window's use (fractions 0–1) through the rises between its readings (`reads`, oldest
@@ -1211,19 +1358,19 @@ pub fn month_spend<Tz: TimeZone>(store: &Store, book: &PriceBook, tz: &Tz, now_m
     let first = local_date(tz, now_ms).with_day(1).expect("every month has a first day");
     let next = first.checked_add_months(Months::new(1)).unwrap_or(first + Days::new(31));
     let (starts_ms, ends_ms) = (start_of_day(tz, first), start_of_day(tz, next));
-    let events = store.events_between(starts_ms, now_ms + 1)?;
-    let writers = cache_writers(events.iter());
-    let mut totals = Totals::default();
-    for e in &events {
-        totals.add_counted(e, cost_of(book, e).as_ref(), savings_of(book, e), writers(e));
-    }
+    let mut spent_usd = 0.0;
+    store.for_each_event_between(starts_ms, now_ms + 1, |e| {
+        if let Some(c) = cost_of(book, &e) {
+            spent_usd += c.total();
+        }
+    })?;
     let share = (now_ms - starts_ms) as f64 / (ends_ms - starts_ms) as f64;
     Ok(MonthSpend {
         month: first.format("%Y-%m-%d").to_string(),
         starts_ms,
         ends_ms,
-        spent_usd: totals.cost_usd,
-        projected_usd: (share >= 0.1).then(|| totals.cost_usd / share),
+        spent_usd,
+        projected_usd: (share >= 0.1).then(|| spent_usd / share),
     })
 }
 
@@ -1270,23 +1417,24 @@ pub fn project_details<Tz: TimeZone>(
     #[derive(Default)]
     struct Acc {
         project_id: Option<i64>,
-        totals: Totals,
+        totals: TotalsAcc,
         days: HashSet<NaiveDate>,
         sessions: HashSet<String>,
         last_seen_ms: Option<i64>,
-        by_tool: HashMap<String, (String, bool, Totals)>,
-        by_model: HashMap<String, (String, bool, Totals)>,
+        by_tool: HashMap<String, (String, bool, TotalsAcc)>,
+        by_model: HashMap<String, (String, bool, TotalsAcc)>,
     }
-    let events = store.events_between(range.from_ms, range.to_ms)?;
-    let writers = cache_writers(events.iter().filter(|e| filter.matches(e)));
+    let mut writers = HashSet::new();
     let mut accs: HashMap<String, Acc> = HashMap::new();
-    for e in events.iter().filter(|e| filter.matches(e)) {
+    store.for_each_event_between(range.from_ms, range.to_ms, |e| {
+        if !filter.matches(&e) {
+            return;
+        }
         let key = e.project_id.map_or_else(|| "none".into(), |id| id.to_string());
-        let c = cost_of(book, e);
-        let sv = savings_of(book, e);
-        let reuse = writers(e);
+        let c = cost_of(book, &e);
+        let sv = savings_of(book, &e);
         let a = accs.entry(key).or_insert_with(|| Acc { project_id: e.project_id, ..Default::default() });
-        a.totals.add_counted(e, c.as_ref(), sv, reuse);
+        a.totals.add(&e, c.as_ref(), sv, &mut writers);
         if let Some(local) = tz.timestamp_millis_opt(e.ts_ms).single() {
             a.days.insert(local.date_naive());
         }
@@ -1295,19 +1443,18 @@ pub fn project_details<Tz: TimeZone>(
         }
         a.last_seen_ms = Some(a.last_seen_ms.map_or(e.ts_ms, |prev| prev.max(e.ts_ms)));
         let tk = e.tool.as_str().to_owned();
-        a.by_tool.entry(tk.clone()).or_insert_with(|| (tk, false, Totals::default())).2.add_counted(e, c.as_ref(), sv, reuse);
-        a.by_model.entry(e.model.clone()).or_insert_with(|| (e.model.clone(), false, Totals::default())).2.add_counted(e, c.as_ref(), sv, reuse);
-    }
+        a.by_tool.entry(tk.clone()).or_insert_with(|| (tk, false, TotalsAcc::default())).2.add(&e, c.as_ref(), sv, &mut writers);
+        a.by_model.entry(e.model.clone()).or_insert_with(|| (e.model.clone(), false, TotalsAcc::default())).2.add(&e, c.as_ref(), sv, &mut writers);
+    })?;
 
     // Current calendar month spend per project (unfiltered, like `month_spend`)
-    let month_events = store.events_between(month_starts_ms, now_ms + 1)?;
     let mut month_spend_by_key: HashMap<String, f64> = HashMap::new();
-    for e in &month_events {
-        if let Some(c) = cost_of(book, e) {
+    store.for_each_event_between(month_starts_ms, now_ms + 1, |e| {
+        if let Some(c) = cost_of(book, &e) {
             let key = e.project_id.map_or_else(|| "none".into(), |id| id.to_string());
             *month_spend_by_key.entry(key).or_default() += c.total();
         }
-    }
+    })?;
     // Ensure projects with current-month spend also appear when idle in the chosen period (e.g. Today)
     for (key, &spent) in &month_spend_by_key {
         if spent > 0.0 && !accs.contains_key(key) {
@@ -1321,16 +1468,16 @@ pub fn project_details<Tz: TimeZone>(
         .map(|(key, a)| {
             let month_spent_usd = month_spend_by_key.get(&key).copied().unwrap_or(0.0);
             let month_projected_usd = (month_share >= 0.1 && month_spent_usd > 0.0).then(|| month_spent_usd / month_share);
-            let mut top_models = sorted_groups(a.by_model);
+            let mut top_models = sorted_groups(a.by_model, &writers);
             top_models.truncate(5);
             ProjectDetail {
                 key,
                 project_id: a.project_id,
-                totals: a.totals,
+                totals: a.totals.finish(&writers),
                 active_days: a.days.len() as u32,
                 sessions: a.sessions.len() as u32,
                 last_seen_ms: a.last_seen_ms,
-                by_tool: sorted_groups(a.by_tool),
+                by_tool: sorted_groups(a.by_tool, &writers),
                 top_models,
                 month_spent_usd,
                 month_projected_usd,
@@ -1557,22 +1704,24 @@ pub fn time_series_with_resolution<Tz: TimeZone>(
     let mut points: Vec<TimePoint> = buckets.iter().map(|&(start_ms, end_ms)| TimePoint { start_ms, end_ms, ..TimePoint::default() }).collect();
     let mut ctx_sizes: Vec<Vec<u64>> = if kind == TimeSeriesKind::Context { vec![Vec::new(); points.len()] } else { Vec::new() };
 
-    let events = store.events_between(aligned_from, aligned_to)?;
-    for e in events.iter().filter(|e| filter.matches(e)) {
+    store.for_each_event_between(aligned_from, aligned_to, |e| {
+        if !filter.matches(&e) {
+            return;
+        }
         if kind == TimeSeriesKind::Context && e.request_input == 0 {
-            continue;
+            return;
         }
         let idx = points.partition_point(|p| p.start_ms <= e.ts_ms).saturating_sub(1);
-        let Some(pt) = points.get_mut(idx) else { continue };
+        let Some(pt) = points.get_mut(idx) else { return };
         if e.ts_ms < pt.start_ms || e.ts_ms >= pt.end_ms {
-            continue;
+            return;
         }
         pt.events += 1;
         match kind {
             TimeSeriesKind::Usage => {
                 let tool = e.tool.as_str().to_owned();
                 *pt.by_tool.entry(tool.clone()).or_insert(0) += e.tokens.total();
-                let usd = cost_of(book, e).as_ref().map(Cost::total).unwrap_or(0.0);
+                let usd = cost_of(book, &e).as_ref().map(Cost::total).unwrap_or(0.0);
                 *pt.cost_by_tool.entry(tool).or_insert(0.0) += usd;
             }
             TimeSeriesKind::Cache => {
@@ -1583,7 +1732,7 @@ pub fn time_series_with_resolution<Tz: TimeZone>(
                 ctx_sizes[idx].push(e.request_input);
             }
         }
-    }
+    })?;
 
     if kind == TimeSeriesKind::Context {
         for (pt, sizes) in points.iter_mut().zip(ctx_sizes.iter_mut()) {
@@ -1890,5 +2039,122 @@ mod tests {
         // shift_range_back_days preserves local calendar boundaries
         let shifted = shift_range_back_days(Range { from_ms: at(12, 15, 0), to_ms: at(12, 22, 0) }, 7, &tz);
         assert_eq!((shifted.from_ms, shifted.to_ms), (at(12, 8, 0), at(12, 15, 0)));
+    }
+
+    #[test]
+    fn streaming_totals_acc_matches_cache_writers_and_limits_summary_matches_limits_view() {
+        use crate::model::{Accuracy, LimitSnapshot, Provider, Tokens, UsageEvent};
+        let tz = FixedOffset::east_opt(0).unwrap();
+        let mut store = Store::open_in_memory().unwrap();
+        let book = PriceBook::default_book();
+        let t0 = tz.with_ymd_and_hms(2026, 12, 20, 10, 0, 0).unwrap().timestamp_millis();
+        let min = 60_000;
+
+        let mk = |key: &str, ts_ms: i64, tool: Tool, model: &str, cache_read: u64, cache_write: u64| UsageEvent {
+            key: key.into(),
+            ts_ms,
+            tool,
+            client: Some("cli".into()),
+            model: model.into(),
+            project_path: Some("/work/app".into()),
+            session_id: Some("s1".into()),
+            tokens: Tokens { input: 1_000, cache_read, cache_write, cache_write_1h: 0, output: 100, reasoning: 0 },
+            request_input: 1_000 + cache_read + cache_write,
+            web_search_requests: 0,
+            speed: None,
+            service_tier: None,
+            inference_geo: None,
+            request_id: None,
+            accuracy: Accuracy::Exact,
+            source: "test".into(),
+            branch: None,
+            agent: None,
+            thread_id: None,
+            limit_reset: None,
+            creator: None,
+            turn: None,
+        };
+        let snap = |ts_ms: i64, provider: Provider, tool: Tool, limit_id: &str, window: &str, used_pct: f64, resets_at: i64| LimitSnapshot {
+            ts_ms,
+            provider,
+            tool,
+            account: None,
+            limit_id: limit_id.into(),
+            window: window.into(),
+            used_pct: Some(used_pct),
+            resets_at: Some(resets_at),
+            status: Some("ok".into()),
+            plan: Some("pro".into()),
+            source: "claude_usage".into(),
+            accuracy: Accuracy::Exact,
+        };
+
+        {
+            let mut tx = store.transaction().unwrap();
+            tx.upsert_events(&[
+                // Non-Anthropic model with a cache_read BEFORE a later event logs cache_write:
+                // single-pass TotalsAcc must still credit the earlier cache_read once finished.
+                mk("oc1", t0 + min, Tool::OpenCode, "gpt-5", 4_000, 0),
+                mk("oc2", t0 + 2 * min, Tool::OpenCode, "gpt-5", 1_000, 500),
+                // Non-Anthropic model with cache_read ONLY (no cache_write): must NOT count toward reuse.
+                mk("cx1", t0 + 3 * min, Tool::Codex, "gpt-5.3-codex", 9_000, 0),
+                // Claude event after the 5h snapshot to trigger `Behind` state.
+                mk("cc1", t0 + 20 * min, Tool::ClaudeCode, "claude-sonnet-4-5", 2_000, 0),
+            ])
+            .unwrap();
+            tx.insert_limits(&[
+                // Claude 5h snapshot at t0 (will be Behind at now = t0 + 25m because cc1 ran at t0 + 20m)
+                snap(t0, Provider::Anthropic, Tool::ClaudeCode, "", "five_hour", 40.0, (t0 + 4 * 3_600_000) / 1000),
+                // Claude 7d snapshot at t0 + 22m (Fresh, full at 100% -> blocks five_hour!)
+                snap(t0 + 22 * min, Provider::Anthropic, Tool::ClaudeCode, "", "seven_day", 100.0, (t0 + 5 * 86_400_000) / 1000),
+                // Codex 5h snapshot already reset
+                snap(t0 - 6 * 3_600_000, Provider::OpenAI, Tool::Codex, "codex", "five_hour", 80.0, (t0 - 3_600_000) / 1000),
+            ])
+            .unwrap();
+            tx.commit().unwrap();
+        }
+
+        let range = Range { from_ms: t0, to_ms: t0 + 60 * min };
+        let rep = report(&store, &book, range, &Filter::default(), &tz, t0 + 25 * min).unwrap();
+        // Anthropic (2000) + OpenCode gpt-5 (4000 + 1000) = 7000; Codex (9000) excluded.
+        assert_eq!(rep.totals.cache_read_with_writes, 7_000);
+        assert_eq!(rep.totals.cache_write_with_reads, 500);
+        let tot = totals_in(&store, &book, range, &Filter::default()).unwrap();
+        assert_eq!(tot.cache_read_with_writes, 7_000);
+        assert_eq!(tot.cache_write_with_reads, 500);
+
+        let thresholds = [Threshold { provider: Provider::Google, window: "five_hour".into(), tokens: Some(10_000), cost_usd: None }];
+        let now = t0 + 25 * min;
+        let full = limits_view(&store, &book, now, &thresholds).unwrap();
+        let summary = limits_summary(&store, &book, now, &thresholds).unwrap();
+        assert_eq!(full.len(), summary.len());
+        for (a, b) in full.iter().zip(&summary) {
+            assert_eq!(a.provider, b.provider);
+            assert_eq!(a.account, b.account);
+            assert_eq!(a.active, b.active);
+            assert_eq!(a.limit_id, b.limit_id);
+            assert_eq!(a.window, b.window);
+            assert_eq!(a.window_minutes, b.window_minutes);
+            assert_eq!(a.used_pct, b.used_pct);
+            assert_eq!(a.resets_at, b.resets_at);
+            assert_eq!(a.observed_ms, b.observed_ms);
+            assert_eq!(a.source, b.source);
+            assert_eq!(a.status, b.status);
+            assert_eq!(a.plan, b.plan);
+            assert_eq!(a.accuracy, b.accuracy);
+            assert_eq!(a.state, b.state);
+            assert_eq!(a.window_start_ms, b.window_start_ms);
+            assert_eq!(a.local_usage, b.local_usage);
+            assert_eq!(
+                a.forecast.as_ref().map(|f| (f.kind, f.fills_at_ms, f.at_reset_pct)),
+                b.forecast.as_ref().map(|f| (f.kind, f.fills_at_ms, f.at_reset_pct))
+            );
+            assert_eq!(a.blocked, b.blocked);
+            assert!(b.projects.is_empty());
+            assert!(b.unlogged_pct.is_none());
+        }
+        let claude_5h = summary.iter().find(|v| v.provider == Provider::Anthropic && v.window == "five_hour").unwrap();
+        assert_eq!(claude_5h.state, LimitState::Behind);
+        assert!(claude_5h.blocked);
     }
 }

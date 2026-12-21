@@ -68,4 +68,14 @@ describe("Claude's Fable week on the widget", () => {
     expect(leftMark).not.toBeNull()
     expect(Math.round(Number.parseFloat(leftMark!.style.left))).toBe(12)
   })
+
+  it('falls back to daily and 30-day plan windows when a provider has neither 5-hour nor weekly limits', () => {
+    expect(render(['limit_five_hour', 'limit_seven_day'], [limit('openai', 'thirty_day', 42)])).toEqual(['30 days 42%'])
+    i18n.lang = 'tr'
+    expect(render(['limit_five_hour', 'limit_seven_day'], [limit('openai', 'one_day', 15), limit('openai', 'thirty_day', 42)])).toEqual(['Gün %15 · 30 gün %42'])
+    // Fable-only mode stays quiet when the provider has no Fable window
+    expect(render(['limit_seven_day_fable'], [limit('openai', 'thirty_day', 42)])).toEqual([])
+    // When a provider already has a usual window (e.g. weekly), enabling only 5-hour must not fall back to 30-day
+    expect(render(['limit_five_hour'], [limit('openai', 'seven_day', 20), limit('openai', 'thirty_day', 42)])).toEqual([])
+  })
 })

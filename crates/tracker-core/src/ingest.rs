@@ -23,6 +23,9 @@ pub struct IngestReport {
     pub warnings: Vec<(String, String)>,
     pub warning_count: usize,
     pub errors: Vec<(String, String)>,
+    /// Whole-document files that were actually parsed during this scan (not skipped by checkpoint).
+    #[serde(skip)]
+    pub parsed_whole_docs: Vec<std::path::PathBuf>,
 }
 
 impl IngestReport {
@@ -45,7 +48,8 @@ pub fn ingest(store: &mut Store, files: &[DiscoveredFile], mut on_progress: impl
         limits_before: store.limit_count().unwrap_or(0),
         ..Default::default()
     };
-    let (mut codex_read, mut claude_read) = (false, false);
+    let mut codex_changed = false;
+    let mut claude_changed = false;
     let mut summaries = antigravity::SummaryCache::default();
     for (i, f) in files.iter().enumerate() {
         // one damaged file must not stop the scan; its open transaction rolls back on unwind
@@ -54,8 +58,13 @@ pub fn ingest(store: &mut Store, files: &[DiscoveredFile], mut on_progress: impl
         match read {
             Ok(Some(read)) => {
                 rep.files_read += 1;
-                codex_read |= f.parser == ParserKind::CodexRollout;
-                claude_read |= f.parser.is_claude();
+                if !f.parser.is_incremental() {
+                    rep.parsed_whole_docs.push(f.path.clone());
+                }
+                if read.records > 0 || read.changed {
+                    codex_changed |= f.parser == ParserKind::CodexRollout;
+                    claude_changed |= f.parser.is_claude();
+                }
                 rep.records_written += read.records;
                 rep.warning_count += read.warning_count;
                 let p = file_key(&f.path);
@@ -75,10 +84,10 @@ pub fn ingest(store: &mut Store, files: &[DiscoveredFile], mut on_progress: impl
     if rep.files_read > 0 {
         let _ = store.prune_projects();
     }
-    if codex_read && let Err(e) = crate::accounts::resolve_codex(store) {
+    if codex_changed && let Err(e) = crate::accounts::resolve_codex(store) {
         log::warn!("codex accounts not resolved: {e}");
     }
-    if claude_read && let Err(e) = crate::accounts::resolve_claude(store) {
+    if claude_changed && let Err(e) = crate::accounts::resolve_claude(store) {
         log::warn!("claude accounts not resolved: {e}");
     }
     rep.events_after = store.event_count().unwrap_or(0);
@@ -101,6 +110,9 @@ pub struct FileRead {
     pub warnings: Vec<String>,
     pub warning_count: usize,
     pub records: usize,
+    /// True when metadata that affects account resolution changed even without new records
+    /// (e.g. a newly discovered Claude log recording its `session_root` or stale rows dropped).
+    pub changed: bool,
 }
 
 /// Returns `Ok(None)` when the file was unchanged and skipped. A long file is read in rounds of
@@ -139,7 +151,8 @@ fn ingest_file_with(store: &mut Store, f: &DiscoveredFile, mut summaries: Option
         _ => (0, serde_json::Value::Null), // new, replaced, truncated or whole-document file
     };
 
-    let mut read = FileRead::default();
+    let is_new_file = cp.is_none();
+    let mut read = FileRead { changed: is_new_file && f.parser == ParserKind::ClaudeCodeJsonl, ..Default::default() };
     // where the first record dated too far ahead was read, and the earliest such record's time:
     // the file waits until the clock reaches it (or the file changes), instead of re-reading on
     // every scan or skipping it for good
@@ -171,6 +184,9 @@ fn ingest_file_with(store: &mut Store, f: &DiscoveredFile, mut summaries: Option
         }
 
         let mut tx = store.transaction().map_err(|e| e.to_string())?;
+        if !out.stale_events.is_empty() || !out.stale_tool_calls.is_empty() || !out.stale_limits.is_empty() {
+            read.changed = true;
+        }
         tx.drop_stale(&out.stale_events, &out.stale_tool_calls, &out.stale_limits).map_err(|e| e.to_string())?;
         for (i, thread) in &out.copies {
             if let Some(ts) = tx.absorb_offset_copy(thread, &out.events[*i].tokens).map_err(|e| e.to_string())? {
@@ -336,14 +352,8 @@ fn parse(f: &DiscoveredFile, offset: u64, state: &serde_json::Value, summaries: 
         ParserKind::ClaudeDesktopSession => claude_sessions::parse_file(&f.path),
         ParserKind::CodexRollout => codex::parse_file(&f.path, offset, state),
         ParserKind::StatuslineCapture => statusline::parse_file(&f.path, offset),
-        ParserKind::AntigravityDb => match summaries {
-            Some(c) => antigravity::parse_file_with_cache(&f.path, c),
-            None => antigravity::parse_file(&f.path),
-        },
-        ParserKind::AntigravitySummary => match summaries {
-            Some(c) => antigravity::parse_summary_with_cache(&f.path, c),
-            None => antigravity::parse_summary(&f.path),
-        },
+        ParserKind::AntigravityDb => antigravity::parse_file_with_state(&f.path, summaries, state),
+        ParserKind::AntigravitySummary => antigravity::parse_summary_with_state(&f.path, summaries, state),
         ParserKind::OpenCodeDb => opencode::parse_file(&f.path, state),
     }
 }

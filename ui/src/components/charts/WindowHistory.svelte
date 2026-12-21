@@ -15,6 +15,7 @@
     height = 150,
     defaultScale = 'zero',
     interactive = true,
+    resetKey,
   }: {
     windows: WindowRecord[]
     fromMs: number
@@ -23,6 +24,7 @@
     height?: number
     defaultScale?: ScaleMode
     interactive?: boolean
+    resetKey?: string
   } = $props()
 
   let width = $state(480)
@@ -46,11 +48,27 @@
   const minSpan = $derived(Math.min(fullSpan, Math.max(6 * 3600_000, fullSpan / 60)))
   const canZoom = $derived(interactive && fullSpan > minSpan * 1.05)
 
-  let lastRangeKey = ''
+  let lastResetKey: string | undefined = undefined
+  let lastRange: Range | null = null
   $effect(() => {
-    const k = `${fromMs}:${toMs}`
-    if (k !== lastRangeKey) {
-      lastRangeKey = k
+    if (resetKey !== undefined) {
+      if (resetKey !== lastResetKey) {
+        lastResetKey = resetKey
+        zoomView = null
+        hoverKey = null
+        pinnedKey = null
+        drag = null
+      }
+      return
+    }
+    const span = Math.max(1, toMs - fromMs)
+    const prev = lastRange
+    lastRange = [fromMs, toMs]
+    if (!prev) return
+    const prevSpan = Math.max(1, prev[1] - prev[0])
+    const drift = Math.abs(fromMs - prev[0]) + Math.abs(toMs - prev[1])
+    // Only reset on a genuine range switch, not live `toMs` ticks
+    if (Math.abs(span - prevSpan) > 60_000 || drift > Math.max(120_000, prevSpan * 0.1)) {
       zoomView = null
       hoverKey = null
       pinnedKey = null

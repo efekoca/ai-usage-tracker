@@ -64,7 +64,6 @@ pub(crate) fn json_lines(out: impl Read + Send + 'static) -> mpsc::Receiver<Valu
     rx
 }
 
-/// A relative PATH entry would resolve against the current folder, which is not trusted.
 /// A CLI this app reads limits through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cli {
@@ -160,8 +159,6 @@ fn run_installer(mut cmd: Command, timeout: Duration) -> Result<(), String> {
     Err(format!("install_failed:{}", if last.is_empty() { status.to_string() } else { last }))
 }
 
-/// Ends a child and everything it started. On Unix the child must lead its own process group
-/// (`process_group(0)`).
 /// How long a CLI gets to exit by itself once its input closes, so it is not cut off while it saves
 /// its settings or a refreshed sign-in.
 pub const EXIT_GRACE: Duration = Duration::from_secs(2);

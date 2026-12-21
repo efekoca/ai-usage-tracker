@@ -102,10 +102,13 @@ pub fn sessions(store: &Store, book: &PriceBook, range: Range, filter: &Filter) 
     }
     let mut map: HashMap<String, Acc> = HashMap::new();
     let mut without = 0u64;
-    for e in store.events_between(range.from_ms, range.to_ms)?.iter().filter(|e| filter.matches(e)) {
+    store.for_each_event_between(range.from_ms, range.to_ms, |e| {
+        if !filter.matches(&e) {
+            return;
+        }
         let Some(sid) = e.session_id.as_deref().filter(|s| !s.is_empty()) else {
             without += 1;
-            continue;
+            return;
         };
         let a = map.entry(format!("{}:{sid}", e.tool.as_str())).or_insert_with(|| Acc {
             tool: e.tool,
@@ -125,8 +128,8 @@ pub fn sessions(store: &Store, book: &PriceBook, range: Range, filter: &Filter) 
             a.client = e.client.clone();
         }
         *a.projects.entry(e.project_id).or_default() += 1;
-        add(&mut a.totals, book, e);
-        let c = book.cost(&input_of(e));
+        add(&mut a.totals, book, &e);
+        let c = book.cost(&input_of(&e));
         let m = a.models.entry(e.model.clone()).or_insert_with(|| SessionModel {
             model: e.model.clone(),
             events: 0,
@@ -146,7 +149,7 @@ pub fn sessions(store: &Store, book: &PriceBook, range: Range, filter: &Filter) 
             a.ctx_sum = a.ctx_sum.saturating_add(e.request_input);
             a.ctx_n += 1;
         }
-    }
+    })?;
     let mut sessions: Vec<SessionRow> = map
         .into_iter()
         .map(|(key, a)| {
@@ -821,26 +824,43 @@ pub(crate) fn cache_ttl_ms(written: u64, written_1h: u64) -> i64 {
 /// that used it; one that wrote both lifetimes loses its five-minute part first. Subagents and
 /// advisors keep caches of their own and are left out.
 pub fn live_caches(store: &Store, book: &PriceBook, now_ms: i64) -> Result<Vec<LiveCache>> {
-    let events = store.events_between(now_ms - ONE_HOUR, now_ms + 1)?;
-    let mut sessions: BTreeMap<&str, Vec<&EventRow>> = BTreeMap::new();
-    // captured telemetry also holds helper requests and does not tell the two cache lifetimes apart
-    for e in events.iter().filter(|e| e.tool == Tool::ClaudeCode && e.agent.is_none() && !e.advisor && e.accuracy != Accuracy::Captured) {
-        if let Some(s) = e.session_id.as_deref() {
-            sessions.entry(s).or_default().push(e);
-        }
+    // Track only the newest cached event and newest non-empty event per session instead of
+    // buffering every request from the last hour.
+    struct SessionEdge {
+        last_cached: Option<EventRow>,
+        latest_any: Option<EventRow>,
     }
+    let mut sessions: BTreeMap<String, SessionEdge> = BTreeMap::new();
+    // captured telemetry also holds helper requests and does not tell the two cache lifetimes apart
+    store.for_each_event_between(now_ms - ONE_HOUR, now_ms + 1, |e| {
+        if e.tool != Tool::ClaudeCode || e.agent.is_some() || e.advisor || e.accuracy == Accuracy::Captured {
+            return;
+        }
+        let Some(sid) = e.session_id.clone() else { return };
+        let has_cache = e.tokens.cache_read + e.tokens.cache_write > 0;
+        let has_any = has_cache || e.tokens.input + e.tokens.output > 0;
+        if !has_any {
+            return;
+        }
+        let edge = sessions.entry(sid).or_insert(SessionEdge { last_cached: None, latest_any: None });
+        if has_cache && edge.last_cached.as_ref().is_none_or(|cur| e.ts_ms >= cur.ts_ms) {
+            edge.last_cached = Some(e.clone());
+        }
+        if edge.latest_any.as_ref().is_none_or(|cur| e.ts_ms >= cur.ts_ms) {
+            edge.latest_any = Some(e);
+        }
+    })?;
     let mut out = Vec::new();
-    for (session_id, evs) in sessions {
+    for (session_id, edge) in sessions {
         // a failed request logs no tokens and leaves the cache as it was
-        let Some(last) = evs.iter().filter(|e| e.tokens.cache_read + e.tokens.cache_write > 0).max_by_key(|e| e.ts_ms) else { continue };
+        let Some(last) = edge.last_cached.as_ref() else { continue };
         // a later answer without the cache may be another account's or model's, whose next request
         // could not read it; one not known to be the same leaves nothing to refresh
-        let latest = evs.iter().filter(|e| e.tokens.input + e.tokens.output + e.tokens.cache_read + e.tokens.cache_write > 0).max_by_key(|e| e.ts_ms);
-        if latest.is_some_and(|e| e.ts_ms > last.ts_ms && (e.account != last.account || e.model != last.model)) {
+        if edge.latest_any.as_ref().is_some_and(|e| e.ts_ms > last.ts_ms && (e.account != last.account || e.model != last.model)) {
             continue;
         }
         // the lifetime is the one the cache was last written with, however long reads kept it since
-        let Some((written, written_1h)) = store.last_cache_write(session_id, &last.model, last.account.as_deref(), last.ts_ms)? else { continue };
+        let Some((written, written_1h)) = store.last_cache_write(&session_id, &last.model, last.account.as_deref(), last.ts_ms)? else { continue };
         let ttl_ms = cache_ttl_ms(written, written_1h);
         let expires_ms = last.ts_ms + ttl_ms;
         if expires_ms <= now_ms {
@@ -850,14 +870,14 @@ pub fn live_caches(store: &Store, book: &PriceBook, now_ms: i64) -> Result<Vec<L
         let cost = |t: crate::model::Tokens| book.cost(&CostInput { tokens: &t, request_input: tokens, web_search_requests: 0, ..input_of(last) }).map(|c| c.total());
         let one_hour = if ttl_ms == ONE_HOUR { tokens } else { 0 };
         out.push(LiveCache {
-            session_id: session_id.to_owned(),
+            started_ms: store.session_started_ms(&session_id)?.unwrap_or(last.ts_ms),
+            session_id,
             project_id: last.project_id,
             branch: last.branch.clone(),
             model: last.model.clone(),
             client: last.client.clone(),
             ttl_ms,
             expires_ms,
-            started_ms: store.session_started_ms(session_id)?.unwrap_or(last.ts_ms),
             tokens,
             refresh_usd: cost(crate::model::Tokens { cache_read: tokens, ..Default::default() }),
             rewrite_usd: cost(crate::model::Tokens { cache_write: tokens, cache_write_1h: one_hour, ..Default::default() }),
@@ -1200,7 +1220,13 @@ pub fn cache_misses<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Range,
         .collect();
     out.projects.sort_by(|a, b| b.misses.cmp(&a.misses).then(b.last_ms.cmp(&a.last_ms)).then(a.project.cmp(&b.project)));
     if out.recached_tokens > 0 {
-        out.cost_usd = store.events_between(range.from_ms, range.to_ms)?.iter().filter(|e| e.tool == Tool::ClaudeCode && filter.matches(e)).filter_map(|e| book.cost(&input_of(e))).map(|c| c.total()).sum();
+        let mut cost_usd = 0.0;
+        store.for_each_event_between(range.from_ms, range.to_ms, |e| {
+            if e.tool == Tool::ClaudeCode && filter.matches(&e) && let Some(c) = book.cost(&input_of(&e)) {
+                cost_usd += c.total();
+            }
+        })?;
+        out.cost_usd = cost_usd;
     }
     Ok(out)
 }
@@ -1221,9 +1247,9 @@ pub fn plan_value<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Range, t
     let several = crate::accounts::several(store)?;
     let mut acc: BTreeMap<Provider, (Totals, Vec<f64>)> = BTreeMap::new();
     let mut by_account: BTreeMap<(Provider, Option<String>), (Totals, Vec<f64>)> = BTreeMap::new();
-    for e in store.events_between(range.from_ms, range.to_ms)? {
+    store.for_each_event_between(range.from_ms, range.to_ms, |e| {
         // a plan's value counts only usage known to go through that plan
-        let Some(p) = e.tool.provider().filter(|_| crate::analytics::on_plan(e.tool, &e.model)) else { continue };
+        let Some(p) = e.tool.provider().filter(|_| crate::analytics::on_plan(e.tool, &e.model)) else { return };
         let date = local_date(tz, e.ts_ms);
         let i = idx.get(&date).copied().or_else(|| (date < first && !dates.is_empty()).then_some(0));
         let cost = book.cost(&input_of(&e)).map(|c| c.total());
@@ -1237,7 +1263,7 @@ pub fn plan_value<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Range, t
             tally(by_account.entry((p, e.account.clone())).or_insert_with(|| (Totals::default(), vec![0.0; dates.len()])));
         }
         tally(acc.entry(p).or_insert_with(|| (Totals::default(), vec![0.0; dates.len()])));
-    }
+    })?;
     let running = |daily: Vec<f64>| -> Vec<f64> {
         let mut run = 0.0;
         daily
@@ -1305,7 +1331,10 @@ pub fn branches(store: &Store, book: &PriceBook, range: Range, filter: &Filter) 
     }
     let mut map: HashMap<(Option<i64>, Option<String>), Acc> = HashMap::new();
     let (mut with, mut without) = (0u64, 0u64);
-    for e in store.events_between(range.from_ms, range.to_ms)?.iter().filter(|e| filter.matches(e)) {
+    store.for_each_event_between(range.from_ms, range.to_ms, |e| {
+        if !filter.matches(&e) {
+            return;
+        }
         if e.branch.is_some() {
             with += 1;
         } else {
@@ -1318,14 +1347,14 @@ pub fn branches(store: &Store, book: &PriceBook, range: Range, filter: &Filter) 
             first: e.ts_ms,
             last: e.ts_ms,
         });
-        add(&mut a.totals, book, e);
+        add(&mut a.totals, book, &e);
         if let Some(s) = &e.session_id {
             a.sessions.insert(format!("{}:{s}", e.tool.as_str()));
         }
         a.tools.insert(e.tool.as_str());
         a.first = a.first.min(e.ts_ms);
         a.last = a.last.max(e.ts_ms);
-    }
+    })?;
     let mut rows: Vec<BranchRow> = map
         .into_iter()
         .map(|((project_id, branch), a)| {
@@ -1573,9 +1602,12 @@ pub fn subagent_cache<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Rang
 
     let prev = range.previous(tz);
     let (mut previous_main, mut previous_subagents) = (PromptShare::default(), PromptShare::default());
-    for e in store.events_between(prev.from_ms, prev.to_ms)?.iter().filter(|e| filter.matches(e)) {
-        if !is_subagent(e) { previous_main.add(&e.tokens) } else { previous_subagents.add(&e.tokens) }
-    }
+    store.for_each_event_between(prev.from_ms, prev.to_ms, |e| {
+        if !filter.matches(&e) {
+            return;
+        }
+        if !is_subagent(&e) { previous_main.add(&e.tokens) } else { previous_subagents.add(&e.tokens) }
+    })?;
 
     let prompt = |t: &Totals| t.tokens.input + t.tokens.cache_read + t.tokens.cache_write;
     let mut rows: Vec<CacheAgentRow> = acc
@@ -1780,14 +1812,17 @@ pub fn working_day<Tz: TimeZone>(store: &Store, now_ms: i64, tz: &Tz, weekdays: 
     let today = local_date(tz, now_ms);
     let (from, to) = (crate::analytics::start_of_day(tz, today - Days::new(WORKING_DAYS_BACK)), crate::analytics::start_of_day(tz, today));
     let mut by_day: BTreeMap<NaiveDate, (i64, i64, usize)> = BTreeMap::new();
-    for e in store.events_between(from, to)?.iter().filter(|e| e.tool.provider() == Some(Provider::Anthropic) && crate::analytics::on_plan(e.tool, &e.model)) {
+    store.for_each_event_between(from, to, |e| {
+        if e.tool.provider() != Some(Provider::Anthropic) || !crate::analytics::on_plan(e.tool, &e.model) {
+            return;
+        }
         let day = local_date(tz, e.ts_ms);
         if !weekdays.contains(&(day.weekday().number_from_monday() as u8)) {
-            continue;
+            return;
         }
         let d = by_day.entry(day).or_insert((e.ts_ms, e.ts_ms, 0));
         (d.0, d.1, d.2) = (d.0.min(e.ts_ms), d.1.max(e.ts_ms), d.2 + 1);
-    }
+    })?;
     let minute = |ms: i64| tz.timestamp_millis_opt(ms).single().map(|t| t.hour() * 60 + t.minute());
     let (mut firsts, mut lasts): (Vec<u32>, Vec<u32>) = by_day.values().filter(|d| d.2 >= WORKING_DAY_REQUESTS).filter_map(|d| Some((minute(d.0)?, minute(d.1)?))).unzip();
     if firsts.len() < WORKING_DAYS_MIN {

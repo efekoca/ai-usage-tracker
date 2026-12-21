@@ -664,7 +664,7 @@ fn wanted(a: &Alert, n: &NotifySettings) -> bool {
         Alert::Reset { .. } => n.reset,
     };
     let window = match a.limit().window.as_str() {
-        "five_hour" => n.five_hour,
+        "five_hour" | "one_day" => n.five_hour,
         _ => n.seven_day,
     };
     kind && window
@@ -680,9 +680,10 @@ fn step(used: f64, early_at: f64) -> Step {
     }
 }
 
-/// The whole week of a pool; a per-model week (Claude's Opus) ends with it and stays quiet unless full.
+/// Long rolling windows (7-day or 30-day) tell their reset whenever used; shorter windows and
+/// per-model weeks stay quiet unless full.
 fn weekly(limit: &Limit) -> bool {
-    limit.window == "seven_day"
+    matches!(limit.window.as_str(), "seven_day" | "thirty_day")
 }
 
 /// A week tells its reset whenever it was used at all, any other window only after it was full.
@@ -748,6 +749,10 @@ fn text<Tz: TimeZone>(a: &Alert, f: &Format<'_, Tz>) -> (String, String) {
         let window = match (l.window.as_str(), tr) {
             ("five_hour", true) => "5 saatlik",
             ("five_hour", false) => "5-hour",
+            ("one_day", true) => "günlük",
+            ("one_day", false) => "daily",
+            ("thirty_day", true) => "30 günlük",
+            ("thirty_day", false) => "30-day",
             ("seven_day_fable", true) => "Fable haftalık",
             ("seven_day_fable", false) => "Fable weekly",
             (_, true) => "haftalık",
@@ -1635,5 +1640,31 @@ mod tests {
         assert_eq!(target("resume-s1"), "automations:resume");
         assert_eq!(target("handoff-h1"), "automations:handoff");
         assert_eq!(target("limit-claude"), "limits");
+    }
+
+    #[test]
+    fn daily_and_thirty_day_windows_produce_localized_alert_texts_and_follow_settings() {
+        let tz = FixedOffset::east_opt(3 * 3600).unwrap();
+        let cfg = TraySettings::default();
+        let f = |tr| Format { cfg: &cfg, tr, app_remaining: false, warn_at: 70.0, currency: "USD", fx: 1.0, now_ms: NOW * 1000, tz: &tz, hour12: false };
+
+        let daily = Limit { provider: Provider::OpenAI, pool: "codex".into(), window: "one_day".into(), account: None };
+        let monthly = Limit { provider: Provider::OpenAI, pool: "codex".into(), window: "thirty_day".into(), account: None };
+
+        let daily_close = Alert::Close { limit: daily.clone(), used: 80.0, fills_at_ms: None, resets_at: None };
+        assert_eq!(text(&daily_close, &f(false)).0, "Codex daily limit: 80% used");
+        assert_eq!(text(&daily_close, &f(true)).0, "Codex günlük limit: %80 kullanıldı");
+        assert_eq!(text(&Alert::Full { limit: daily.clone(), resets_at: None }, &f(false)).0, "Your Codex daily limit is full");
+        assert_eq!(text(&Alert::Reset { limit: daily, was_full: true }, &f(true)).0, "Codex günlük limitiniz sıfırlandı");
+
+        let monthly_close = Alert::Close { limit: monthly.clone(), used: 85.0, fills_at_ms: None, resets_at: None };
+        assert_eq!(text(&monthly_close, &f(false)).0, "Codex 30-day limit: 85% used");
+        assert_eq!(text(&monthly_close, &f(true)).0, "Codex 30 günlük limit: %85 kullanıldı");
+        assert_eq!(text(&Alert::Full { limit: monthly, resets_at: None }, &f(true)).0, "Codex 30 günlük limitiniz doldu");
+
+        let no_weekly = NotifySettings { seven_day: false, ..NotifySettings::default() };
+        assert!(wanted(&daily_close, &no_weekly), "daily window stays enabled when weekly alerts are off");
+        assert!(!wanted(&monthly_close, &no_weekly), "30-day window follows the weekly/long-window switch");
+        assert!(wanted(&monthly_close, &NotifySettings::default()));
     }
 }

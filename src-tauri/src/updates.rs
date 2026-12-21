@@ -300,12 +300,25 @@ fn root_install(ext: &str, file: &std::path::Path, sha: &str, tool: &[String]) -
 /// How often a check waiting for the first setup looks again, so it runs soon after.
 pub(crate) const UNTIL_ONBOARDED: Duration = Duration::from_secs(30);
 
+/// Short retries after a failed background check (for instance when the network is not yet ready
+/// at login), before falling back to the normal interval.
+const RETRY_DELAYS: [Duration; 3] = [Duration::from_secs(120), Duration::from_secs(600), Duration::from_secs(1800)];
+
+pub(crate) fn next_delay(normal: Duration, failures: usize) -> Duration {
+    if failures == 0 {
+        normal
+    } else {
+        RETRY_DELAYS.get(failures - 1).copied().unwrap_or(normal).min(normal)
+    }
+}
+
 pub fn start(app: AppHandle) {
     if endpoint().is_none() {
         return;
     }
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(60)).await;
+        let mut failures = 0usize;
         loop {
             let state = app.state::<AppState>();
             if state.quitting.load(Ordering::SeqCst) {
@@ -317,14 +330,20 @@ pub fn start(app: AppHandle) {
             };
             // nothing goes out before the user finished the first setup, which says so
             if !onboarded {
+                failures = 0;
                 tokio::time::sleep(UNTIL_ONBOARDED).await;
                 continue;
             }
             let busy = state.updates.lock().unwrap_or_else(|e| e.into_inner()).installing;
             if on && !busy {
-                let _ = check(&app).await;
+                match check(&app).await {
+                    Ok(_) => failures = 0,
+                    Err(_) => failures = failures.saturating_add(1),
+                }
+            } else {
+                failures = 0;
             }
-            tokio::time::sleep(interval()).await;
+            tokio::time::sleep(next_delay(interval(), failures)).await;
         }
     });
 }
@@ -415,5 +434,16 @@ mod tests {
     fn the_shipped_file_parses() {
         let f: UpdatesFile = serde_json::from_str(UPDATES_JSON).unwrap();
         assert!(f.check_every_hours >= 1);
+    }
+
+    #[test]
+    fn failed_background_checks_retry_with_short_backoff_before_the_normal_interval() {
+        let normal = Duration::from_secs(6 * 3600);
+        assert_eq!(next_delay(normal, 0), normal);
+        assert_eq!(next_delay(normal, 1), Duration::from_secs(120));
+        assert_eq!(next_delay(normal, 2), Duration::from_secs(600));
+        assert_eq!(next_delay(normal, 3), Duration::from_secs(1800));
+        assert_eq!(next_delay(normal, 4), normal);
+        assert_eq!(next_delay(Duration::from_secs(60), 1), Duration::from_secs(60));
     }
 }
