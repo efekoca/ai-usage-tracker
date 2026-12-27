@@ -275,7 +275,7 @@ The Windows uninstaller and removing the Linux package undo these changes, excep
 |---|---|---|
 | **Claude limit reads** | Reads your limits through Claude Code's own usage query, every 5 minutes while you use Claude, across your default, extra and K2/T3 Code Claude homes. Use in Claude desktop, Cowork and on the web shows up too | Claude Code signed in with Pro, Max or Ultra (`claude` → `/login`) |
 | **Codex limit reads** | Reads your limits through Codex's official interface, every 5 minutes or as often as you set under **How often**, across your default, extra and separate K2/T3 Code Codex homes | Codex, signed in |
-| **Antigravity limit reads** | Reads the Gemini and Claude/GPT limits through the `/usage` command of `agy`, every 5 minutes or as often as you set, across your default and K2/T3 Code Antigravity profiles | The Antigravity CLI (`agy`). The app and IDE cannot do this read |
+| **Antigravity limit reads** | Reads the Gemini and Claude/GPT limits through the `/usage` command of `agy`, every 5 minutes or as often as you set, for the account `agy` is signed in to | The Antigravity CLI (`agy`). The app and IDE cannot do this read |
 | **Claude Code status-line bridge** | Records limits and cache misses from Claude Code's official `statusLine` data, and can add the cache time and the conversation's cost to your status line | Claude Code with Pro, Max or Ultra, in the terminal. The Claude desktop Code tab runs no status lines |
 | **Local telemetry receiver** | Takes per-request token counts and the Claude account from Claude Code's official telemetry, including helper calls the logs lack. It listens on `127.0.0.1` only, with a key made for this install, and never turns prompt logging on | Claude Code |
 
@@ -300,6 +300,7 @@ Once you finish the first setup, the app checks for a new version at startup and
 - **Desktop chats** in Claude and ChatGPT have no local token counts.
 - **Older Codex logs** do not record the fast tier, so their requests use the standard price.
 - **Older Antigravity conversations** that were kept as encrypted `.pb` files are not read.
+- **Antigravity limits** are read for one account, the one the `agy` CLI is signed in to. The usage of every K2/T3 Code profile still counts, but the limits of their separate Google accounts are not shown.
 - **Google AI plan prices** differ by country and offer, so you enter what you pay for Antigravity.
 - **OpenCode** costs are the model maker's API price, not what OpenRouter, GitHub Copilot or OpenCode Zen charged. A model with no maker price stays out of the cost.
 - **Log formats** are not documented interfaces and may change. The app skips unknown fields and lists unrecognized files under **Sources**.

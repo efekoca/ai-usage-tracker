@@ -342,7 +342,7 @@ fn record(items: &[&Reading], reset: Option<(i64, i64, i64)>, dur_ms: i64, now_m
         readings: items.len() as u32,
         full: full_at.is_some(),
         full_at_ms: full_at,
-        full_minutes: (full_at.is_some() && reset.is_some()).then(|| full_spans.iter().map(|(a, b)| b - a).sum::<i64>() / MIN_MS),
+        full_minutes: (full_at.is_some() && reset.is_some()).then_some(full_spans.iter().map(|(a, b)| b - a).sum::<i64>() / MIN_MS),
         full_spans,
         complete,
         in_progress,

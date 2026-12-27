@@ -1370,7 +1370,7 @@ pub fn month_spend<Tz: TimeZone>(store: &Store, book: &PriceBook, tz: &Tz, now_m
         starts_ms,
         ends_ms,
         spent_usd,
-        projected_usd: (share >= 0.1).then(|| spent_usd / share),
+        projected_usd: (share >= 0.1).then_some(spent_usd / share),
     })
 }
 
@@ -1467,7 +1467,7 @@ pub fn project_details<Tz: TimeZone>(
         .into_iter()
         .map(|(key, a)| {
             let month_spent_usd = month_spend_by_key.get(&key).copied().unwrap_or(0.0);
-            let month_projected_usd = (month_share >= 0.1 && month_spent_usd > 0.0).then(|| month_spent_usd / month_share);
+            let month_projected_usd = (month_share >= 0.1 && month_spent_usd > 0.0).then_some(month_spent_usd / month_share);
             let mut top_models = sorted_groups(a.by_model, &writers);
             top_models.truncate(5);
             ProjectDetail {

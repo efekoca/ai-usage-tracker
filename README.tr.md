@@ -275,7 +275,7 @@ Windows kaldırıcısı ve Linux paketinin kaldırılması, GNOME kısayolu dı�
 |---|---|---|
 | **Claude limit okuma** | Claude'u kullanırken limitlerinizi 5 dakikada bir Claude Code'un kendi kullanım sorgusuyla, varsayılan, ek ve K2/T3 Code Claude klasörlerinizde okur. Claude masaüstü, Cowork ve web kullanımı da yansır | Claude Code'da Pro, Max ya da Ultra hesabıyla giriş (`claude` → `/login`) |
 | **Codex limit okuma** | Limitlerinizi Codex'in resmi arayüzüyle 5 dakikada bir ya da **Sıklık** alanında seçtiğiniz aralıkla, varsayılan, ek ve ayrı K2/T3 Code Codex klasörlerinizde okur | Giriş yapılmış Codex |
-| **Antigravity limit okuma** | Gemini ve Claude/GPT limitlerini `agy` aracının `/usage` komutuyla 5 dakikada bir ya da seçtiğiniz aralıkla, varsayılan ve K2/T3 Code Antigravity profillerinizde okur | Antigravity CLI (`agy`). Antigravity uygulaması ve IDE bu okumayı yapamaz |
+| **Antigravity limit okuma** | Gemini ve Claude/GPT limitlerini `agy` aracının `/usage` komutuyla 5 dakikada bir ya da seçtiğiniz aralıkla, `agy` hangi hesapla giriş yaptıysa onun için okur | Antigravity CLI (`agy`). Antigravity uygulaması ve IDE bu okumayı yapamaz |
 | **Claude Code durum satırı köprüsü** | Claude Code'un resmi `statusLine` verisinden limitleri ve önbellek yeniden yazmalarını kaydeder. İsterseniz durum satırınıza önbelleğin süresini ve konuşmanın maliyetini de ekler | Terminalde Pro, Max ya da Ultra hesaplı Claude Code. Claude masaüstündeki Code sekmesi durum satırı çalıştırmaz |
 | **Yerel telemetri alıcısı** | Claude Code'un resmi telemetrisinden istek bazında token sayılarını ve Claude hesabını alır. Kayıtlarda olmayan yardımcı çağrıları da yakalar. Yalnızca `127.0.0.1` adresini dinler, bu kuruluma özel bir anahtar kullanır ve prompt kaydını hiçbir zaman açmaz | Claude Code |
 
@@ -300,6 +300,7 @@ Her şey sizin bilgisayarınızda olur:
 - **Masaüstü sohbetlerinin** (Claude ve ChatGPT) token sayıları yerelde bulunmaz.
 - **Eski Codex kayıtları** hızlı katmanı içermez, bu yüzden o isteklerde standart fiyat kullanılır.
 - **Eski Antigravity konuşmaları** okunmaz. Antigravity'nin eski sürümleri bunları şifreli `.pb` dosyaları olarak saklıyordu.
+- **Antigravity limitleri** tek hesap için okunur: `agy` CLI'da giriş yaptığınız hesap. K2/T3 Code profillerinizin kullanımı yine sayılır, ama bu profillerdeki farklı Google hesaplarının limitleri gösterilmez.
 - **Google AI plan fiyatları** ülkeye ve kampanyaya göre değiştiği için Antigravity planınızın ücretini kendiniz girersiniz.
 - **OpenCode** maliyeti, modeli yapan şirketin API fiyatıdır. OpenRouter, GitHub Copilot ya da OpenCode Zen'in aldığı ücret değildir. Üretici fiyatı olmayan model maliyete girmez.
 - **Kayıt biçimleri** resmi olarak belgelenmiş değildir ve değişebilir. Uygulama bilmediği alanları atlar ve tanıyamadığı dosyaları **Kaynaklar** ekranında listeler.
