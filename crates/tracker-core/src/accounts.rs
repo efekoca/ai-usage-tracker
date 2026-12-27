@@ -95,9 +95,9 @@ fn rows_of(provider: Provider) -> (&'static str, &'static str) {
 }
 
 /// The providers whose accounts are told apart, in the order the app lists providers.
-pub const PROVIDERS: [Provider; 3] = [Provider::Anthropic, Provider::OpenAI, Provider::Google];
+pub const PROVIDERS: [Provider; 2] = [Provider::Anthropic, Provider::OpenAI];
 
-/// Every provider's accounts: Claude, Codex, then Antigravity, each oldest first. A provider is
+/// Every provider's accounts: Claude, then Codex, each oldest first. A provider is
 /// left out while its archive shows at most one account, so a single account changes nothing in the
 /// app.
 pub fn accounts(store: &Store) -> Result<Vec<Account>> {
@@ -108,13 +108,8 @@ pub fn accounts(store: &Store) -> Result<Vec<Account>> {
     Ok(out)
 }
 
-fn has_multiple_owners(provider: Provider, named: usize, has_null: bool) -> bool {
-    match provider {
-        // Antigravity logs do not carry per-event accounts (`usage_event.owner` is always NULL),
-        // so a single named profile alongside unowned usage events is still one account.
-        Provider::Google => named >= 2,
-        _ => named > 0 && named + usize::from(has_null) >= 2,
-    }
+fn has_multiple_owners(named: usize, has_null: bool) -> bool {
+    named > 0 && named + usize::from(has_null) >= 2
 }
 
 /// The providers with more than one account. Uses covering index scans and short-circuits once a
@@ -135,18 +130,13 @@ pub fn several(store: &Store) -> Result<HashSet<Provider>> {
                 None => has_null = true,
             }
         }
-        if has_multiple_owners(provider, named.len(), has_null) {
+        if has_multiple_owners(named.len(), has_null) {
             out.insert(provider);
             continue;
         }
         // Only check distinct candidate owners from the `(tool, owner)` covering index, and stop
         // at the first non-superseded row per unseen owner instead of scanning every event.
-        let event_candidates = if provider == Provider::Google {
-            format!("SELECT DISTINCT owner FROM usage_event WHERE {requests} AND owner IS NOT NULL")
-        } else {
-            format!("SELECT DISTINCT owner FROM usage_event WHERE {requests}")
-        };
-        let mut cand_st = conn.prepare_cached(&event_candidates)?;
+        let mut cand_st = conn.prepare_cached(&format!("SELECT DISTINCT owner FROM usage_event WHERE {requests}"))?;
         let candidates: Vec<Option<String>> = cand_st.query_map([], |r| r.get(0))?.collect::<Result<_>>()?;
         let mut exists_st = conn.prepare_cached(&format!(
             "SELECT EXISTS (SELECT 1 FROM usage_event u WHERE {requests} AND u.owner IS ?1 AND {})",
@@ -165,7 +155,7 @@ pub fn several(store: &Store) -> Result<HashSet<Provider>> {
                     }
                     None => has_null = true,
                 }
-                if has_multiple_owners(provider, named.len(), has_null) {
+                if has_multiple_owners(named.len(), has_null) {
                     out.insert(provider);
                     break;
                 }
@@ -199,7 +189,7 @@ fn provider_accounts(store: &Store, provider: Provider) -> Result<Vec<Account>> 
         note(id, first, last, 0);
     }
     let named = seen.keys().filter(|k| k.is_some()).count();
-    if !has_multiple_owners(provider, named, seen.contains_key(&None)) {
+    if !has_multiple_owners(named, seen.contains_key(&None)) {
         return Ok(Vec::new());
     }
     // SQLite takes the bare `plan` from the row holding the newest reading; rows dated ahead of the clock are ignored
@@ -328,7 +318,7 @@ fn newest_live_reading_owner(store: &Store, provider: Provider, now_ms: i64, can
 }
 
 /// Lookback horizon for detecting which profile's quota rose most recently when a multi-profile
-/// poll round has no per-event or live-reading signal (e.g. Antigravity).
+/// poll round has no per-event or live-reading signal.
 const ACTIVITY_LOOKBACK_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 
 /// Most recent timestamp within [`ACTIVITY_LOOKBACK_MS`] where `(provider, owner)`'s `used_pct`
@@ -635,24 +625,34 @@ fn shared(reads: &mut [Read]) -> bool {
 pub fn resolve(store: &mut Store) -> Result<()> {
     resolve_codex(store)?;
     resolve_claude(store)?;
-    resolve_google(store)
+    merge_antigravity_profiles(store)
 }
 
-/// Ties every Google (Antigravity) reading to its recorded profile digest (`NULL` when empty) and
-/// stores the result where it changed.
-pub fn resolve_google(store: &mut Store) -> Result<()> {
+/// Versions 1.10 to 2.0 read Antigravity's limits once per K2/T3 Code profile and named each reading
+/// after its folder, though every one was of the CLI's own sign-in. Keeps the first of each round
+/// and drops the names.
+pub fn merge_antigravity_profiles(store: &mut Store) -> Result<()> {
     apply_resolved(
         store,
         |conn| {
             conn.query_row(
-                "SELECT EXISTS (SELECT 1 FROM limit_snapshot WHERE provider = 'google' AND owner IS NOT NULLIF(account, ''))",
+                "SELECT EXISTS (SELECT 1 FROM limit_snapshot WHERE provider = 'google' AND (account <> '' OR owner IS NOT NULL))",
                 [],
                 |r| r.get::<_, bool>(0),
             )
         },
-        |needs_update| needs_update.then_some(()),
+        |found| found.then_some(()),
         |tx, ()| {
-            tx.execute("UPDATE limit_snapshot SET owner = NULLIF(account, '') WHERE provider = 'google' AND owner IS NOT NULLIF(account, '')", [])?;
+            tx.execute(
+                "DELETE FROM limit_snapshot WHERE id IN (
+                   SELECT s.id FROM limit_snapshot s
+                   WHERE s.provider = 'google' AND s.account <> '' AND EXISTS (
+                     SELECT 1 FROM limit_snapshot f
+                     WHERE f.source = s.source AND f.limit_id = s.limit_id AND f.window = s.window
+                       AND f.ts_ms > s.ts_ms - ?1 AND f.ts_ms <= s.ts_ms AND (f.ts_ms < s.ts_ms OR f.id < s.id)))",
+                [POLL_ROUND_MS],
+            )?;
+            tx.execute("UPDATE OR REPLACE limit_snapshot SET account = '', owner = NULL WHERE provider = 'google' AND (account <> '' OR owner IS NOT NULL)", [])?;
             Ok(())
         },
     )
@@ -1381,7 +1381,7 @@ mod tests {
         let _writer = settling(&b).unwrap();
         resolve_codex(&mut a).unwrap();
         resolve_claude(&mut a).unwrap();
-        resolve_google(&mut a).unwrap();
+        merge_antigravity_profiles(&mut a).unwrap();
     }
 
     #[test]

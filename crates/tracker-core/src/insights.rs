@@ -607,8 +607,8 @@ fn experiment_side(store: &Store, book: &PriceBook, range: Range, filter: &Filte
         sessions.extend(session);
     }
     side.sessions = sessions.len() as u64;
-    side.cost_per_session = (!priced.is_empty()).then(|| priced_usd / priced.len() as f64);
-    side.cache_hit_pct = (share.prompt > 0).then(|| share.cache_read as f64 * 100.0 / share.prompt as f64);
+    side.cost_per_session = (!priced.is_empty()).then_some(priced_usd / priced.len() as f64);
+    side.cache_hit_pct = (share.prompt > 0).then_some(share.cache_read as f64 * 100.0 / share.prompt as f64);
     let starts: Vec<u64> = firsts_among(store, events, range, filter)?.iter().map(|e| e.request_input).collect();
     side.started = starts.len() as u64;
     side.starting_load = (!starts.is_empty()).then(|| median(&starts));
@@ -620,7 +620,7 @@ fn experiment_side(store: &Store, book: &PriceBook, range: Range, filter: &Filte
             side.tool_failed += u64::from(failed);
         }
     }
-    side.tool_error_pct = (side.tool_calls > 0).then(|| side.tool_failed as f64 * 100.0 / side.tool_calls as f64);
+    side.tool_error_pct = (side.tool_calls > 0).then_some(side.tool_failed as f64 * 100.0 / side.tool_calls as f64);
     Ok(side)
 }
 

@@ -603,81 +603,63 @@ fn ag_snap(ts_ms: i64, account: Option<&str>, pool: &str, window: &str, used_pct
     }
 }
 
-#[test]
-fn google_single_profile_with_unowned_events_stays_single_account() {
-    let mut store = Store::open_in_memory().unwrap();
-    let p1 = account_digest("ag-profile-1");
-    let reset = BASE / 1000 + 5 * 3600;
+/// A Codex reading whose account is already settled, for the rules that choose between accounts.
+fn settled(ts_ms: i64, account: &str, limit_id: &str, window: &str, used_pct: f64, resets_at: i64) -> LimitSnapshot {
+    LimitSnapshot {
+        provider: Provider::OpenAI,
+        tool: Tool::Codex,
+        source: "codex_app_server".into(),
+        ..ag_snap(ts_ms, Some(account), limit_id, window, used_pct, resets_at)
+    }
+}
+
+fn add_settled(store: &mut Store, snaps: &[LimitSnapshot]) {
     let mut tx = store.transaction().unwrap();
-    // Antigravity logs carry no per-event accounts (owner stays NULL), alongside one named profile
-    // and an older unnamed snapshot.
-    tx.upsert_events(&[ag_event("ag:s1:0", BASE + M), ag_event("ag:s1:1", BASE + 2 * M)]).unwrap();
-    tx.insert_limits(&[
-        ag_snap(BASE, None, "gemini", "five_hour", 10.0, reset),
-        ag_snap(BASE + 10 * M, Some("ag-profile-1"), "gemini", "five_hour", 25.0, reset),
-    ])
-    .unwrap();
+    tx.insert_limits(snaps).unwrap();
     tx.commit().unwrap();
-
-    resolve(&mut store).unwrap();
-    let owners: Vec<(String, Option<String>)> = store
-        .conn()
-        .prepare("SELECT account, owner FROM limit_snapshot WHERE provider = 'google' ORDER BY ts_ms")
-        .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    assert_eq!(owners, [(String::new(), None), (p1.clone(), Some(p1.clone()))]);
-
-    assert!(accounts(&store).unwrap().is_empty(), "one named Google profile + unowned events is still single-account");
-    assert!(!tracker_core::accounts::several(&store).unwrap().contains(&Provider::Google));
-    assert_eq!(tracker_core::accounts::in_use(&store, Provider::Google, BASE + 20 * M).unwrap(), Some(Some(p1)));
-
-    let views = limits_view(&store, &PriceBook::default_book(), BASE + 20 * M, &[]).unwrap();
-    let google: Vec<_> = views.iter().filter(|v| v.provider == Provider::Google && v.window == "five_hour").collect();
-    assert_eq!(google.len(), 1);
-    assert!(google[0].active && google[0].account.is_none());
+    store.conn().execute("UPDATE limit_snapshot SET owner = account", []).unwrap();
 }
 
 #[test]
-fn google_multi_profile_accounts_resolve_independently_from_codex() {
-    let mut x = Archive::new();
-    let (p1, p2) = (account_digest("ag-profile-1"), account_digest("ag-profile-2"));
-    let reset = BASE / 1000 + 5 * 3600;
-    // Also add a newer Codex reading so falling back to Codex in rows_of would return the wrong account.
-    x.live(BASE + 30 * M, win_a(), Some("acc-a"));
-    let mut tx = x.store.transaction().unwrap();
+fn antigravity_profile_readings_are_one_account() {
+    let mut store = Store::open_in_memory().unwrap();
+    let (five, week) = (BASE / 1000 + 5 * 3600, BASE / 1000 + 7 * DAY_S);
+    let mut tx = store.transaction().unwrap();
     tx.upsert_events(&[ag_event("ag:s1:0", BASE + M)]).unwrap();
-    tx.insert_limits(&[
-        ag_snap(BASE + 5 * M, Some("ag-profile-1"), "gemini", "five_hour", 30.0, reset),
-        ag_snap(BASE + 15 * M, Some("ag-profile-2"), "gemini", "five_hour", 60.0, reset),
-    ])
-    .unwrap();
+    let mut snaps = vec![ag_snap(BASE, None, "gemini", "five_hour", 1.0, five)];
+    // two rounds; the second profile is read seconds later, so its use reads a little higher
+    for (at, gap, used) in [(BASE + 5 * M, 1, 4.0), (BASE + 10 * M, 9_000, 5.0)] {
+        for (window, reset) in [("five_hour", five), ("seven_day", week)] {
+            snaps.push(ag_snap(at, Some("home-1"), "gemini", window, used, reset));
+            snaps.push(ag_snap(at + gap, Some("home-2"), "gemini", window, used + 1.0, reset));
+        }
+    }
+    // the same moment under two names
+    snaps.push(ag_snap(BASE + 15 * M, Some("home-1"), "gemini", "five_hour", 6.0, five));
+    snaps.push(ag_snap(BASE + 15 * M, Some("home-2"), "gemini", "five_hour", 6.0, five));
+    tx.insert_limits(&snaps).unwrap();
     tx.commit().unwrap();
 
-    resolve(&mut x.store).unwrap();
-    assert_eq!(
-        tracker_core::accounts::in_use(&x.store, Provider::Google, BASE + 40 * M).unwrap(),
-        Some(Some(p2.clone())),
-        "Google in_use reads provider = 'google', not Codex"
-    );
+    for _ in 0..2 {
+        resolve(&mut store).unwrap();
+        let rows: Vec<(i64, String, Option<String>, f64)> = store
+            .conn()
+            .prepare("SELECT ts_ms, account, owner, used_pct FROM limit_snapshot WHERE window = 'five_hour' ORDER BY ts_ms")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let one = |ts, used| (ts, String::new(), None, used);
+        assert_eq!(rows, [one(BASE, 1.0), one(BASE + 5 * M, 4.0), one(BASE + 10 * M, 5.0), one(BASE + 15 * M, 6.0)]);
+    }
 
-    let list: Vec<_> = accounts(&x.store)
-        .unwrap()
-        .into_iter()
-        .filter(|a| a.provider == Provider::Google)
-        .map(|a| (a.id, a.requests, a.active))
-        .collect();
-    assert_eq!(list, [(Some(p1.clone()), 0, false), (Some(p2.clone()), 0, true), (None, 1, false)]);
-
-    let views = limits_view(&x.store, &PriceBook::default_book(), BASE + 40 * M, &[]).unwrap();
-    let google: Vec<_> = views
-        .iter()
-        .filter(|v| v.provider == Provider::Google && v.window == "five_hour")
-        .map(|v| (v.account.clone(), v.active, v.used_pct))
-        .collect();
-    assert_eq!(google, [(Some(p2), true, Some(60.0)), (Some(p1), false, Some(30.0))]);
+    assert!(accounts(&store).unwrap().is_empty());
+    assert!(!tracker_core::accounts::several(&store).unwrap().contains(&Provider::Google));
+    let views = limits_view(&store, &PriceBook::default_book(), BASE + 16 * M, &[]).unwrap();
+    let google: Vec<_> = views.iter().filter(|v| v.provider == Provider::Google).map(|v| (v.window.as_str(), v.account.as_deref(), v.active, v.used_pct)).collect();
+    assert_eq!(google.len(), 2, "{google:?}");
+    assert!(google.contains(&("five_hour", None, true, Some(6.0))) && google.contains(&("seven_day", None, true, Some(5.0))), "{google:?}");
 }
 
 #[test]
@@ -739,28 +721,6 @@ fn several_matches_accounts_including_superseded_captured_rows() {
     }
     assert_matches(&store, "named + unowned Claude event");
     assert!(several(&store).unwrap().contains(&Provider::Anthropic));
-
-    // One named Google profile + unowned Antigravity event remains single-account; a second profile
-    // flips Google to multi-account.
-    let reset = BASE / 1000 + 5 * 3600;
-    {
-        let mut tx = store.transaction().unwrap();
-        tx.upsert_events(&[ag_event("ag:s1:0", BASE + M)]).unwrap();
-        tx.insert_limits(&[ag_snap(BASE + 5 * M, Some("p1"), "gemini", "five_hour", 10.0, reset)]).unwrap();
-        tx.commit().unwrap();
-    }
-    resolve(&mut store).unwrap();
-    assert_matches(&store, "single Google profile + unowned event");
-    assert!(!several(&store).unwrap().contains(&Provider::Google));
-
-    {
-        let mut tx = store.transaction().unwrap();
-        tx.insert_limits(&[ag_snap(BASE + 10 * M, Some("p2"), "gemini", "five_hour", 20.0, reset)]).unwrap();
-        tx.commit().unwrap();
-    }
-    resolve(&mut store).unwrap();
-    assert_matches(&store, "two Google profiles");
-    assert!(several(&store).unwrap().contains(&Provider::Google));
 }
 
 #[test]
@@ -812,87 +772,63 @@ fn simultaneous_codex_poll_round_picks_account_with_latest_usage_not_last_polled
 }
 
 #[test]
-fn simultaneous_google_poll_round_picks_active_profile_over_idle_polled_last() {
+fn simultaneous_poll_round_picks_active_account_over_idle_polled_last() {
     let mut store = Store::open_in_memory().unwrap();
-    let (p1, p2) = (account_digest("ag-default"), account_digest("ag-secondary"));
+    let (p1, p2) = (account_digest("acc-default"), account_digest("acc-secondary"));
     let reset = BASE / 1000 + 5 * 3600;
     let now = BASE + H;
 
     // 1. Both profiles polled in the same round at 0%, default p1 seen earlier -> p1 wins deterministically.
-    {
-        let mut tx = store.transaction().unwrap();
-        tx.insert_limits(&[
-            ag_snap(BASE, Some("ag-default"), "gemini", "five_hour", 0.0, reset),
-            ag_snap(BASE + 10 * M, Some("ag-default"), "gemini", "five_hour", 0.0, reset),
-            ag_snap(BASE + 10 * M + 1_000, Some("ag-secondary"), "gemini", "five_hour", 0.0, reset),
-        ])
-        .unwrap();
-        tx.commit().unwrap();
-    }
-    resolve(&mut store).unwrap();
-    assert_eq!(tracker_core::accounts::in_use(&store, Provider::Google, BASE + 15 * M).unwrap(), Some(Some(p1.clone())));
+    add_settled(&mut store, &[
+            settled(BASE, "acc-default", "codex", "five_hour", 0.0, reset),
+            settled(BASE + 10 * M, "acc-default", "codex", "five_hour", 0.0, reset),
+            settled(BASE + 10 * M + 1_000, "acc-secondary", "codex", "five_hour", 0.0, reset),
+        ]);
+    assert_eq!(tracker_core::accounts::in_use(&store, Provider::OpenAI, BASE + 15 * M).unwrap(), Some(Some(p1.clone())));
 
     // 2. Active p1 (55%) vs idle p2 (0%) polled last -> p1 wins.
-    {
-        let mut tx = store.transaction().unwrap();
-        tx.insert_limits(&[
-            ag_snap(BASE + 30 * M, Some("ag-default"), "gemini", "five_hour", 55.0, reset),
-            ag_snap(BASE + 30 * M + 1_000, Some("ag-secondary"), "gemini", "five_hour", 0.0, reset),
-        ])
-        .unwrap();
-        tx.commit().unwrap();
-    }
-    resolve(&mut store).unwrap();
-    assert_eq!(tracker_core::accounts::in_use(&store, Provider::Google, BASE + 35 * M).unwrap(), Some(Some(p1.clone())));
+    add_settled(&mut store, &[
+            settled(BASE + 30 * M, "acc-default", "codex", "five_hour", 55.0, reset),
+            settled(BASE + 30 * M + 1_000, "acc-secondary", "codex", "five_hour", 0.0, reset),
+        ]);
+    assert_eq!(tracker_core::accounts::in_use(&store, Provider::OpenAI, BASE + 35 * M).unwrap(), Some(Some(p1.clone())));
 
     // 3. Later round: p1 stays unchanged at 55% while p2 rises from 0% -> 25% -> recently active p2 wins.
-    {
-        let mut tx = store.transaction().unwrap();
-        tx.insert_limits(&[
-            ag_snap(now - M, Some("ag-default"), "gemini", "five_hour", 55.0, reset),
-            ag_snap(now - M, Some("ag-secondary"), "gemini", "five_hour", 25.0, reset),
-        ])
-        .unwrap();
-        tx.commit().unwrap();
-    }
-    resolve(&mut store).unwrap();
-    assert_eq!(tracker_core::accounts::in_use(&store, Provider::Google, now).unwrap(), Some(Some(p2.clone())));
+    add_settled(&mut store, &[
+            settled(now - M, "acc-default", "codex", "five_hour", 55.0, reset),
+            settled(now - M, "acc-secondary", "codex", "five_hour", 25.0, reset),
+        ]);
+    assert_eq!(tracker_core::accounts::in_use(&store, Provider::OpenAI, now).unwrap(), Some(Some(p2.clone())));
     let views = limits_view(&store, &PriceBook::default_book(), now, &[]).unwrap();
     let active: Vec<_> = views
         .iter()
-        .filter(|v| v.provider == Provider::Google && v.window == "five_hour" && v.active)
+        .filter(|v| v.provider == Provider::OpenAI && v.window == "five_hour" && v.active)
         .map(|v| v.account.clone())
         .collect();
     assert_eq!(active, vec![Some(p2)]);
 }
 
 #[test]
-fn tied_google_profiles_pick_deterministically_across_in_use_and_limits_summary() {
+fn tied_accounts_pick_deterministically_across_in_use_and_limits_summary() {
     let mut store = Store::open_in_memory().unwrap();
-    let (p1, p2) = (account_digest("ag-tie-1"), account_digest("ag-tie-2"));
+    let (p1, p2) = (account_digest("acc-tie-1"), account_digest("acc-tie-2"));
     let reset = BASE / 1000 + 5 * 3600;
     let now = BASE + 10 * M;
 
     // Equal usage, same first-seen timestamp -> tie must resolve deterministically every call.
-    {
-        let mut tx = store.transaction().unwrap();
-        tx.insert_limits(&[
-            ag_snap(BASE, Some("ag-tie-1"), "gemini", "five_hour", 30.0, reset),
-            ag_snap(BASE, Some("ag-tie-2"), "gemini", "five_hour", 30.0, reset),
-        ])
-        .unwrap();
-        tx.commit().unwrap();
-    }
-    resolve(&mut store).unwrap();
+    add_settled(&mut store, &[
+            settled(BASE, "acc-tie-1", "codex", "five_hour", 30.0, reset),
+            settled(BASE, "acc-tie-2", "codex", "five_hour", 30.0, reset),
+        ]);
 
     let expected = Some(Some(p1.min(p2)));
     let book = PriceBook::default_book();
     for _ in 0..50 {
-        assert_eq!(tracker_core::accounts::in_use(&store, Provider::Google, now).unwrap(), expected);
+        assert_eq!(tracker_core::accounts::in_use(&store, Provider::OpenAI, now).unwrap(), expected);
         let views = tracker_core::analytics::limits_summary(&store, &book, now, &[]).unwrap();
         let active: Vec<_> = views
             .iter()
-            .filter(|v| v.provider == Provider::Google && v.window == "five_hour" && v.active)
+            .filter(|v| v.provider == Provider::OpenAI && v.window == "five_hour" && v.active)
             .map(|v| v.account.clone())
             .collect();
         assert_eq!(active, vec![expected.clone().unwrap()]);
@@ -900,44 +836,39 @@ fn tied_google_profiles_pick_deterministically_across_in_use_and_limits_summary(
 }
 
 #[test]
-fn google_profile_used_more_recently_stays_active_past_200_poll_rows() {
+fn account_used_more_recently_stays_active_past_200_poll_rows() {
     let mut store = Store::open_in_memory().unwrap();
-    let p_recent = account_digest("ag-recent-11");
+    let p_recent = account_digest("acc-recent-11");
     let reset = BASE / 1000 + 7 * DAY_S;
 
     // Profile A rises to 60% at hour 0; Profile B rises to 11% at hour 1; then BOTH are polled flat
     // every 5 minutes across 4 pool/window slots for 6 hours (72 * 4 = 288 rows per profile > 200).
     let mut snaps = Vec::new();
-    for (pool, window) in [("gemini", "five_hour"), ("gemini", "seven_day"), ("claude", "five_hour"), ("claude", "seven_day")] {
-        snaps.push(ag_snap(BASE, Some("ag-idle-60"), pool, window, 0.0, reset));
-        snaps.push(ag_snap(BASE + 1, Some("ag-recent-11"), pool, window, 0.0, reset));
-        snaps.push(ag_snap(BASE + 5 * M, Some("ag-idle-60"), pool, window, 60.0, reset));
-        snaps.push(ag_snap(BASE + 5 * M + 1, Some("ag-recent-11"), pool, window, 0.0, reset));
-        snaps.push(ag_snap(BASE + H, Some("ag-idle-60"), pool, window, 60.0, reset));
-        snaps.push(ag_snap(BASE + H + 1, Some("ag-recent-11"), pool, window, 11.0, reset));
+    for (pool, window) in [("codex", "five_hour"), ("codex", "seven_day"), ("codex_other", "five_hour"), ("codex_other", "seven_day")] {
+        snaps.push(settled(BASE, "acc-idle-60", pool, window, 0.0, reset));
+        snaps.push(settled(BASE + 1, "acc-recent-11", pool, window, 0.0, reset));
+        snaps.push(settled(BASE + 5 * M, "acc-idle-60", pool, window, 60.0, reset));
+        snaps.push(settled(BASE + 5 * M + 1, "acc-recent-11", pool, window, 0.0, reset));
+        snaps.push(settled(BASE + H, "acc-idle-60", pool, window, 60.0, reset));
+        snaps.push(settled(BASE + H + 1, "acc-recent-11", pool, window, 11.0, reset));
         for step in 1..=72 {
             let ts = BASE + H + step * 5 * M;
-            snaps.push(ag_snap(ts, Some("ag-idle-60"), pool, window, 60.0, reset));
-            snaps.push(ag_snap(ts + 1, Some("ag-recent-11"), pool, window, 11.0, reset));
+            snaps.push(settled(ts, "acc-idle-60", pool, window, 60.0, reset));
+            snaps.push(settled(ts + 1, "acc-recent-11", pool, window, 11.0, reset));
         }
     }
-    {
-        let mut tx = store.transaction().unwrap();
-        tx.insert_limits(&snaps).unwrap();
-        tx.commit().unwrap();
-    }
-    resolve(&mut store).unwrap();
+    add_settled(&mut store, &snaps);
 
     let now = BASE + 8 * H;
     assert_eq!(
-        tracker_core::accounts::in_use(&store, Provider::Google, now).unwrap(),
+        tracker_core::accounts::in_use(&store, Provider::OpenAI, now).unwrap(),
         Some(Some(p_recent.clone())),
         "profile used last (11%) must stay active over an idle 60% profile even after >200 flat poll rows"
     );
     let views = tracker_core::analytics::limits_summary(&store, &PriceBook::default_book(), now, &[]).unwrap();
     let active: Vec<_> = views
         .iter()
-        .filter(|v| v.provider == Provider::Google && v.limit_id == "gemini" && v.window == "five_hour" && v.active)
+        .filter(|v| v.provider == Provider::OpenAI && v.limit_id == "codex" && v.window == "five_hour" && v.active)
         .map(|v| v.account.clone())
         .collect();
     assert_eq!(active, vec![Some(p_recent)]);
@@ -964,7 +895,7 @@ fn google_profile_used_more_recently_stays_active_past_200_poll_rows() {
 
     let activity_plan = plan(
         "SELECT limit_id, window, ts_ms, used_pct FROM limit_snapshot
-         WHERE provider = 'google' AND owner = 'abc' AND used_pct IS NOT NULL AND ts_ms BETWEEN 1 AND 100
+         WHERE provider = 'openai' AND owner = 'abc' AND used_pct IS NOT NULL AND ts_ms BETWEEN 1 AND 100
            AND NOT (resets_at IS NOT NULL AND resets_at * 1000 + 600000 < ts_ms)
          ORDER BY ts_ms DESC",
     );

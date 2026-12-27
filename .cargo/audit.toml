@@ -2,4 +2,5 @@
 # RUSTSEC-2024-0429 (glib) is fixed by the patched copy in vendor/glib; a path dependency is not
 # checked against the advisory database, so it needs no entry here.
 [advisories]
-ignore = []
+# zbus 5 comes with tauri-plugin-single-instance; look again when it moves to zbus 6.9 or later.
+ignore = ["RUSTSEC-2026-0724"]

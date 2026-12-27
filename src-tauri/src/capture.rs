@@ -1162,67 +1162,15 @@ pub fn install_cli(app: &AppHandle, kind: &str) -> Result<String, String> {
     Ok(format!("{code}_installed"))
 }
 
-/// Priority for picking one error when every profile failed: prefer transient failures over
-/// permanent auth/plan/no-usage errors so an unused default home never hides a real outage.
-fn antigravity_error_rank(e: &str) -> u8 {
-    let base = e.split_once(':').map_or(e, |(h, _)| h);
-    match base {
-        antigravity_limits::NO_USAGE => 0,
-        antigravity_limits::NOT_SIGNED_IN => 1,
-        antigravity_limits::NOT_ELIGIBLE => 2,
-        _ => 3,
-    }
-}
-
-fn read_antigravity_profiles(
-    profiles: &[antigravity_limits::Profile],
-    round_ts: i64,
-    mut run: impl FnMut(Option<&Path>, i64) -> Result<Vec<tracker_core::model::LimitSnapshot>, String>,
-) -> Result<Vec<tracker_core::model::LimitSnapshot>, String> {
-    let mut all = Vec::new();
-    let mut best_err: Option<String> = None;
-    for (i, profile) in profiles.iter().enumerate() {
-        match run(profile.gemini_home.as_deref(), round_ts + i as i64) {
-            Ok(mut snaps) => {
-                if let Some(account) = &profile.account {
-                    for s in &mut snaps {
-                        s.account = Some(account.clone());
-                    }
-                }
-                all.extend(snaps);
-            }
-            Err(e) if e == DISCARDED => return Err(DISCARDED.into()),
-            Err(e) => {
-                let better = best_err.as_deref().is_none_or(|cur| antigravity_error_rank(&e) > antigravity_error_rank(cur));
-                if better {
-                    best_err = Some(e);
-                }
-            }
-        }
-    }
-    if !all.is_empty() {
-        return Ok(all);
-    }
-    Err(best_err.unwrap_or_else(|| antigravity_limits::NO_USAGE.into()))
-}
-
 /// Runs in an empty folder of the app's own, never in one of the user's projects.
 fn read_antigravity(state: &AppState, bin: &Path, epoch: u64) -> Result<Vec<tracker_core::model::LimitSnapshot>, String> {
     let work = state.data_dir.join("antigravity-usage");
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-    let profiles = antigravity_limits::profiles(&Env::from_system());
-    // One base timestamp + 1 ms per profile so unnamed reads never collide on the UNIQUE key while
-    // staying inside POLL_ROUND_MS so whichever profile finishes last does not look newer.
-    read_antigravity_profiles(&profiles, now_ms(), |home, ts| {
-        if state.quitting.load(Ordering::SeqCst) || state.capture.wipes.load(Ordering::SeqCst) != epoch {
-            return Err(DISCARDED.into());
-        }
-        let res = antigravity_limits::query(bin, &work, home, Duration::from_secs(30), ts);
-        if state.quitting.load(Ordering::SeqCst) || state.capture.wipes.load(Ordering::SeqCst) != epoch {
-            return Err(DISCARDED.into());
-        }
-        res
-    })
+    let snaps = antigravity_limits::query(bin, &work, Duration::from_secs(30), now_ms());
+    if state.quitting.load(Ordering::SeqCst) || state.capture.wipes.load(Ordering::SeqCst) != epoch {
+        return Err(DISCARDED.into());
+    }
+    snaps
 }
 
 fn codex_error_rank(e: &str) -> u8 {
@@ -1818,21 +1766,15 @@ fn store_limits(state: &AppState, epoch: u64, snaps: &[tracker_core::model::Limi
     tx.insert_limits(snaps).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     // a read may name the signed-in account, which settles whose windows are whose
-    if snaps.iter().any(|s| s.provider == Provider::Google) {
-        if let Err(e) = tracker_core::accounts::resolve(&mut store) {
-            log::warn!("accounts not resolved: {e}");
-        }
-    } else {
-        if snaps.iter().any(|s| s.tool == tracker_core::model::Tool::Codex)
-            && let Err(e) = tracker_core::accounts::resolve_codex(&mut store)
-        {
-            log::warn!("codex accounts not resolved: {e}");
-        }
-        if snaps.iter().any(|s| s.provider == Provider::Anthropic)
-            && let Err(e) = tracker_core::accounts::resolve_claude(&mut store)
-        {
-            log::warn!("claude accounts not resolved: {e}");
-        }
+    if snaps.iter().any(|s| s.tool == tracker_core::model::Tool::Codex)
+        && let Err(e) = tracker_core::accounts::resolve_codex(&mut store)
+    {
+        log::warn!("codex accounts not resolved: {e}");
+    }
+    if snaps.iter().any(|s| s.provider == Provider::Anthropic)
+        && let Err(e) = tracker_core::accounts::resolve_claude(&mut store)
+    {
+        log::warn!("claude accounts not resolved: {e}");
     }
     Ok(())
 }
@@ -2669,43 +2611,22 @@ mod tests {
     }
 
     #[test]
-    fn multi_profile_antigravity_and_codex_succeed_if_any_profile_returns_limits() {
+    fn several_codex_homes_succeed_if_any_returns_limits() {
         use tracker_core::model::{Accuracy, LimitSnapshot, Tool};
         let snap = |provider, tool| LimitSnapshot {
             ts_ms: 100,
             provider,
             tool,
             account: None,
-            limit_id: "gemini".into(),
+            limit_id: "codex".into(),
             window: "five_hour".into(),
             used_pct: Some(15.0),
             resets_at: Some(200),
             status: None,
             plan: None,
-            source: antigravity_limits::SOURCE.into(),
+            source: codex_limits::SOURCE.into(),
             accuracy: Accuracy::Captured,
         };
-        let profiles = vec![
-            antigravity_limits::Profile { gemini_home: None, account: Some("1111111111111111".into()) },
-            antigravity_limits::Profile { gemini_home: Some(PathBuf::from("/k2/a")), account: Some("2222222222222222".into()) },
-        ];
-        // ineligible default home must not block an eligible K2 profile
-        let ok = read_antigravity_profiles(&profiles, 1_000, |home, _| match home {
-            None => Err("agy_not_eligible:https://accounts.google.com/v3/signin".into()),
-            Some(_) => Ok(vec![snap(Provider::Google, Tool::Antigravity)]),
-        })
-        .unwrap();
-        assert_eq!(ok.len(), 1);
-        assert_eq!(ok[0].account.as_deref(), Some("2222222222222222"));
-
-        // when all fail, prefer transient over eligibility over sign-out
-        let err = read_antigravity_profiles(&profiles, 1_000, |home, _| match home {
-            None => Err(antigravity_limits::NOT_SIGNED_IN.into()),
-            Some(_) => Err("agy did not answer in time".into()),
-        })
-        .unwrap_err();
-        assert_eq!(err, "agy did not answer in time");
-
         let homes = vec![None, Some(PathBuf::from("/k2/shadow"))];
         let codex_ok = read_codex_homes(&homes, 1_000, |home, _| match home {
             None => Err(codex_limits::NOT_SIGNED_IN.into()),
@@ -2721,12 +2642,6 @@ mod tests {
         assert_eq!(codex_err, codex_limits::NO_PLAN_LIMITS);
 
         // DISCARDED aborts immediately even when an earlier profile succeeded or returned a higher-ranked error
-        let ag_discarded = read_antigravity_profiles(&profiles, 1_000, |home, _| match home {
-            None => Ok(vec![snap(Provider::Google, Tool::Antigravity)]),
-            Some(_) => Err(DISCARDED.into()),
-        });
-        assert_eq!(ag_discarded.unwrap_err(), DISCARDED);
-
         let codex_discarded = read_codex_homes(&homes, 1_000, |home, _| match home {
             None => Ok(vec![snap(Provider::OpenAI, Tool::Codex)]),
             Some(_) => Err(DISCARDED.into()),
