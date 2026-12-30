@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "ai-usage-tracker"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "arboard",
  "block2",
@@ -4781,7 +4781,7 @@ dependencies = [
 
 [[package]]
 name = "tracker-core"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "chrono",
  "dirs",
