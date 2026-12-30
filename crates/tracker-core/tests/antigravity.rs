@@ -650,6 +650,7 @@ fn the_archive_refuses_an_implausible_count_from_any_source() {
         limit_reset: None,
         creator: None,
         turn: None,
+        effort: None,
     };
     let mut tx = store.transaction().unwrap();
     tx.upsert_events(&[ev("ok", 5_000), ev("bad", u64::MAX), ev("too-big", 2_000_000_000_000)]).unwrap();
@@ -916,7 +917,7 @@ fn an_archive_from_before_this_version_reads_its_conversations_again() {
         let mut store = Store::open(&path).unwrap();
         run_ag(&mut store, &env);
         // what an older version kept: the generation alone, with the conversation marked as read
-        store.conn().execute_batch(&format!("DELETE FROM usage_event WHERE key = 'ag:{id}:s1'; PRAGMA user_version = 21;")).unwrap();
+        store.conn().execute_batch(&format!("DELETE FROM usage_event WHERE key = 'ag:{id}:s1'; ALTER TABLE usage_event DROP COLUMN effort; PRAGMA user_version = 21;")).unwrap();
         assert_eq!(run_ag(&mut store, &env).files_read, 0);
     }
     let mut store = Store::open(&path).unwrap();

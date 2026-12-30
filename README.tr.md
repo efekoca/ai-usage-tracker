@@ -90,6 +90,8 @@ Windows, macOS ve Linux için, verilerinizi bilgisayarınızda tutan bir uygulam
 
 **Kullanım → Modeller ve araçlar** sekmesi alt ajanların ana konuşmanın yanında ne kadar tuttuğunu, her aracın kaç kez çağrıldığını ve çağrıların ne sıklıkla hata verdiğini de gösterir. Yalnızca aracın adı ve sonucu saklanır, girdisi ve çıktısı hiçbir zaman saklanmaz.
 
+Aynı sekmedeki listede bir modeli açarak kullanımını çaba düzeyine (effort) göre görün. Açılan tabloda `max`, `xhigh`, `high` gibi her düzeyin istek sayısı, token sayısı, tutarı ve payı yer alır. **Konuşmalar** sayfasında açtığınız bir konuşmada da kullanılan düzeyleri görürsünüz. Düzeyi Claude Code ve Codex kendi kayıtlarına yazar. Kaydı silinmiş olanlar gibi düzeyi bilinmeyen istekler diğerlerinin yanında **Kaydedilmemiş** olarak görünür. Antigravity ve OpenCode isteklerinde düzey yoktur, bu yüzden yalnızca onlarda kullanılan bir modelde düzey görünmez.
+
 ![Alt ajanlar tablosu: istek, token ve maliyetin ana konuşma ile Explore gibi alt ajanlar arasındaki dağılımı](assets/readme/agents-tr.webp)
 
 ### Konuşmalarınızı, önbelleği, bağlamı ve projelerinizi inceleyin
@@ -238,7 +240,7 @@ Her sürümde, her dosyanın sağlama değerini içeren bir `SHA256SUMS` dosyas�
 
 > **Prompt ve yanıtlarınız arşive alınmaz.** Uygulama kayıtlardan yalnızca token sayısı, model ve zaman gibi bilgileri alır. Prompt ve yanıt metinleri arşive kaydedilmez, kullanım verileriniz bilgisayarınızdan çıkmaz ve uygulamada telemetri yoktur.
 
-- **Okunanlar:** zaman damgası, model, proje klasörü, git dalı, konuşma kimliği, alt ajan adı, her istemin gönderildiği an ve türü (metni asla), token sayıları, araç çağrılarının adı ve sonucu (girdisi ya da çıktısı asla) ve limit yüzdeleri. Önbellek listesi ile önbellek ve limit bildirimleri ayrıca konuşmanın Claude Code'daki ya da Claude uygulamasındaki adını gösterir. Bu ad konuşmanın kaydının sonundan okunur ve hiç saklanmaz. Proje adlarını gizlerseniz bu ad da gizlenir.
+- **Okunanlar:** zaman damgası, model, çaba düzeyi, proje klasörü, git dalı, konuşma kimliği, alt ajan adı, her istemin gönderildiği an ve türü (metni asla), token sayıları, araç çağrılarının adı ve sonucu (girdisi ya da çıktısı asla) ve limit yüzdeleri. Önbellek listesi ile önbellek ve limit bildirimleri ayrıca konuşmanın Claude Code'daki ya da Claude uygulamasındaki adını gösterir. Bu ad konuşmanın kaydının sonundan okunur ve hiç saklanmaz. Proje adlarını gizlerseniz bu ad da gizlenir.
 - **Saklananlar:** yalnızca bu değerler, uygulamanın veri klasöründeki `tracker.db` (SQLite) dosyasında: Windows'ta `%LOCALAPPDATA%\AIUsageTracker`, macOS'te `~/Library/Application Support/AIUsageTracker`, Linux'ta `~/.local/share/AIUsageTracker`. Proje adlarını gizleyebilirsiniz, gizlenen adlar dışa aktarımlarda da maskelenir.
 - **Hiçbir zaman tutulmayanlar:** prompt ve yanıtlar, dosya içerikleri, kimlik bilgileri ve erişim token'ları. Uygulama, araçların kimlik bilgisi dosyalarını okumaz.
 - **Hesaplar:** Uygulama hesapları ayırt etmek için Codex hesap kimliğinin ve Claude planının bağlı olduğu kuruluş kimliğinin yalnızca geri çözülemeyen bir özetini saklar. Claude'da yalnızca bu kimliği okur: `~/.claude.json` dosyasından, telemetri kayıtlarından ve Claude masaüstünün Code sekmesindeki konuşma listesinden. Hesap adları sizin verdiğiniz adlardır ve e-posta adresi hiç okunmaz.
@@ -277,7 +279,7 @@ Windows kaldırıcısı ve Linux paketinin kaldırılması, GNOME kısayolu dı�
 | **Codex limit okuma** | Limitlerinizi Codex'in resmi arayüzüyle 5 dakikada bir ya da **Sıklık** alanında seçtiğiniz aralıkla, varsayılan, ek ve ayrı K2/T3 Code Codex klasörlerinizde okur | Giriş yapılmış Codex |
 | **Antigravity limit okuma** | Gemini ve Claude/GPT limitlerini `agy` aracının `/usage` komutuyla 5 dakikada bir ya da seçtiğiniz aralıkla, `agy` hangi hesapla giriş yaptıysa onun için okur | Antigravity CLI (`agy`). Antigravity uygulaması ve IDE bu okumayı yapamaz |
 | **Claude Code durum satırı köprüsü** | Claude Code'un resmi `statusLine` verisinden limitleri ve önbellek yeniden yazmalarını kaydeder. İsterseniz durum satırınıza önbelleğin süresini ve konuşmanın maliyetini de ekler | Terminalde Pro, Max ya da Ultra hesaplı Claude Code. Claude masaüstündeki Code sekmesi durum satırı çalıştırmaz |
-| **Yerel telemetri alıcısı** | Claude Code'un resmi telemetrisinden istek bazında token sayılarını ve Claude hesabını alır. Kayıtlarda olmayan yardımcı çağrıları da yakalar. Yalnızca `127.0.0.1` adresini dinler, bu kuruluma özel bir anahtar kullanır ve prompt kaydını hiçbir zaman açmaz | Claude Code |
+| **Yerel telemetri alıcısı** | Claude Code'un resmi telemetrisinden her isteğin token sayılarını, modelini ve çaba düzeyini, bir de Claude hesabını alır. Kayıtlarda olmayan yardımcı çağrıları da yakalar. Yalnızca `127.0.0.1` adresini dinler, bu kuruluma özel bir anahtar kullanır ve prompt kaydını hiçbir zaman açmaz | Claude Code |
 
 Limit okuma için gereken araç kurulu değilse kartında **Kur** düğmesi çıkar. Bu düğme üreticinin kendi kurulum betiğini kullanır (`claude.ai/install`, `chatgpt.com/codex/install` ya da `antigravity.google/cli/install`). Araçta giriş yapılmamışsa kart nasıl giriş yapacağınızı gösterir. Kendi telemetri kurulumunuz varsa uygulama ona dokunmaz ve sizi uyarır.
 

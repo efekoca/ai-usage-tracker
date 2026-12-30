@@ -158,6 +158,7 @@ fn ev(key: &str, ts: i64, tool: Tool, model: &str, project: &str, input: u64, ou
         limit_reset: None,
         creator: None,
         turn: None,
+        effort: None,
     }
 }
 
@@ -790,7 +791,7 @@ fn a_web_search_count_past_u32_is_never_imported_or_kept() {
                  ALTER TABLE usage_event DROP COLUMN limit_reset; ALTER TABLE usage_event DROP COLUMN creator;
                  ALTER TABLE usage_event DROP COLUMN owner; ALTER TABLE limit_snapshot DROP COLUMN owner;
                  DROP INDEX usage_event_turn; DROP INDEX tool_call_turn; ALTER TABLE usage_event DROP COLUMN turn; ALTER TABLE tool_call DROP COLUMN turn;
-                 ALTER TABLE tool_call DROP COLUMN request; PRAGMA user_version = 10;",
+                 ALTER TABLE tool_call DROP COLUMN request; ALTER TABLE usage_event DROP COLUMN effort; PRAGMA user_version = 10;",
             )
             .unwrap();
     }
@@ -1414,4 +1415,36 @@ fn a_day_whose_midnight_is_skipped_starts_when_its_clock_does() {
 
 fn fresh_err(store: &mut Store, path: &std::path::Path) -> tracker_core::rusqlite::Error {
     store.merge_from(path).expect_err("refused")
+}
+
+#[test]
+fn a_models_efforts_add_up_to_the_model_and_one_without_any_is_left_out() {
+    let mut store = Store::open_in_memory().unwrap();
+    let at = |key: &str, model: &str, effort: Option<&str>, input: u64| UsageEvent {
+        effort: effort.map(str::to_owned),
+        session_id: Some("s".into()),
+        ..ev(key, 1_000, Tool::ClaudeCode, model, "/work/app", input, 100)
+    };
+    let mut tx = store.transaction().unwrap();
+    tx.upsert_events(&[
+        at("cc:1", "claude-opus-5-6", Some("max"), 9_000),
+        at("cc:2", "claude-opus-5-6", Some("xhigh"), 2_000),
+        at("cc:3", "claude-opus-5-6", Some("max"), 1_000),
+        at("cc:4", "claude-opus-5-6", None, 500),
+        at("cc:5", "claude-haiku-4-5", None, 700),
+    ])
+    .unwrap();
+    tx.commit().unwrap();
+    let book = PriceBook::default_book();
+    let range = Range { from_ms: 0, to_ms: 10_000 };
+    let r = report(&store, &book, range, &Filter::default(), &tz(), i64::MAX).unwrap();
+    let got: Vec<_> = r.by_effort.iter().map(|g| (g.model.as_str(), g.effort.as_deref(), g.totals.events, g.totals.total_tokens)).collect();
+    assert_eq!(got, [("claude-opus-5-6", Some("max"), 2, 10_200), ("claude-opus-5-6", Some("xhigh"), 1, 2_100), ("claude-opus-5-6", None, 1, 600)]);
+    let model = r.by_model.iter().find(|g| g.key == "claude-opus-5-6").unwrap();
+    assert_eq!(r.by_effort.iter().map(|g| g.totals.total_tokens).sum::<u64>(), model.totals.total_tokens);
+    assert!((r.by_effort.iter().map(|g| g.totals.cost_usd).sum::<f64>() - model.totals.cost_usd).abs() < 1e-9);
+
+    let s = tracker_core::insights::sessions(&store, &book, range, &Filter::default()).unwrap();
+    let opus = s.sessions[0].models.iter().find(|m| m.model == "claude-opus-5-6").unwrap();
+    assert_eq!(opus.efforts, [(Some("max".to_owned()), 2), (None, 1), (Some("xhigh".to_owned()), 1)]);
 }

@@ -63,6 +63,7 @@ impl Claude {
             limit_reset: None,
             creator,
             turn: None,
+            effort: None,
         }
     }
 

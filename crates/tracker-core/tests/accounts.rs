@@ -583,6 +583,7 @@ fn ag_event(key: &str, ts_ms: i64) -> tracker_core::model::UsageEvent {
         limit_reset: None,
         creator: None,
         turn: None,
+        effort: None,
     }
 }
 
@@ -700,6 +701,7 @@ fn several_matches_accounts_including_superseded_captured_rows() {
         limit_reset: None,
         creator: None,
         turn: None,
+        effort: None,
     };
     {
         let mut tx = store.transaction().unwrap();

@@ -102,6 +102,7 @@ fn store_with(evs: &[Ev]) -> Store {
             limit_reset: None,
             creator: None,
             turn: None,
+            effort: None,
         })
         .collect();
     let mut tx = store.transaction().unwrap();

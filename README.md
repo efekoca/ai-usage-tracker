@@ -90,6 +90,8 @@ The **Models and tools** tab of **Usage** reprices the period's requests on ever
 
 The **Models and tools** tab of **Usage** also shows what subagents cost next to the main conversation, how often each tool is called and how often its calls fail. Only a tool's name and outcome are stored, never its input or output.
 
+Open a model in the list on the same tab to see its use by effort level: how many requests, tokens and dollars went to `max`, `xhigh`, `high` and so on. Opening a session on the **Sessions** page shows the levels it used. Claude Code and Codex write the level into their logs. Requests without one, such as those whose log is gone, are listed next to the others as **Not recorded**. Antigravity and OpenCode requests have no level, so a model used only there shows none.
+
 ![Subagents table splitting requests, tokens, and cost between the main conversation and subagents such as Explore](assets/readme/agents-en.webp)
 
 ### Explore sessions, cache, context, and projects
@@ -238,7 +240,7 @@ Every release includes `SHA256SUMS`, the checksum of each file. Put it next to y
 
 > **Content never enters the archive.** The app takes only details such as token counts, model, and time from the logs. Prompt and response text is never saved to the archive, your usage data never leaves your computer, and the app has no telemetry.
 
-- **Read:** timestamps, model, project folder, git branch, session ID, subagent name, when each prompt was sent and what kind it was (never its text), token counts, the name and outcome of each tool call (never its input or output), and limit percentages. The cache list and the cache and limit notifications also show the name a conversation has in Claude Code or the Claude app. It is read from the end of the conversation's log and never stored. Hiding project names hides it too.
+- **Read:** timestamps, model, effort level, project folder, git branch, session ID, subagent name, when each prompt was sent and what kind it was (never its text), token counts, the name and outcome of each tool call (never its input or output), and limit percentages. The cache list and the cache and limit notifications also show the name a conversation has in Claude Code or the Claude app. It is read from the end of the conversation's log and never stored. Hiding project names hides it too.
 - **Stored:** only those values, in `tracker.db` (SQLite) in the app's data folder: `%LOCALAPPDATA%\AIUsageTracker` on Windows, `~/Library/Application Support/AIUsageTracker` on macOS, and `~/.local/share/AIUsageTracker` on Linux. You can hide project names, and hidden names are masked in exports too.
 - **Never kept:** prompts, responses, file contents, credentials or access tokens. The app does not read the tools' credential files.
 - **Accounts:** to tell accounts apart, the app keeps only a one-way digest of the Codex account ID and of the Claude plan's organization ID. For Claude it reads only that ID, from `~/.claude.json`, from telemetry events and from the Claude desktop app's Code-tab session list. Account names are the ones you give, and e-mail addresses are never read.
@@ -277,7 +279,7 @@ The Windows uninstaller and removing the Linux package undo these changes, excep
 | **Codex limit reads** | Reads your limits through Codex's official interface, every 5 minutes or as often as you set under **How often**, across your default, extra and separate K2/T3 Code Codex homes | Codex, signed in |
 | **Antigravity limit reads** | Reads the Gemini and Claude/GPT limits through the `/usage` command of `agy`, every 5 minutes or as often as you set, for the account `agy` is signed in to | The Antigravity CLI (`agy`). The app and IDE cannot do this read |
 | **Claude Code status-line bridge** | Records limits and cache misses from Claude Code's official `statusLine` data, and can add the cache time and the conversation's cost to your status line | Claude Code with Pro, Max or Ultra, in the terminal. The Claude desktop Code tab runs no status lines |
-| **Local telemetry receiver** | Takes per-request token counts and the Claude account from Claude Code's official telemetry, including helper calls the logs lack. It listens on `127.0.0.1` only, with a key made for this install, and never turns prompt logging on | Claude Code |
+| **Local telemetry receiver** | Takes each request's token counts, model and effort level and the Claude account from Claude Code's official telemetry, including helper calls the logs lack. It listens on `127.0.0.1` only, with a key made for this install, and never turns prompt logging on | Claude Code |
 
 When a tool a limit read needs is missing, its card offers **Install**, which uses the maker's own installer (`claude.ai/install`, `chatgpt.com/codex/install` or `antigravity.google/cli/install`). When the tool is signed out, the card shows how to sign in. If you already have your own telemetry setup, the app leaves it alone and tells you.
 

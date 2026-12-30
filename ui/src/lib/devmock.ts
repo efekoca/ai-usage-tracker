@@ -254,6 +254,16 @@ function report(p: Period): Report {
     by_tool: [g('claude_code', 'claude_code', cc / total), g('codex', 'codex', 1 - (cc + ag + oc) / total), ...(ag ? [g('antigravity', 'antigravity', ag / total)] : []), ...(oc ? [g('opencode', 'opencode', oc / total)] : [])],
     by_client: [g('claude_code:claude-desktop', 'claude-desktop', 0.57), g('claude_code:cowork', 'cowork', 0.14), g('codex:Codex Desktop', 'Codex Desktop', 0.21), g('antigravity:antigravity_ide', 'antigravity_ide', 0.04), g('antigravity:antigravity_cli', 'antigravity_cli', 0.02), ...(ocMissing ? [] : [g('opencode:openrouter', 'openrouter', 0.008), g('opencode:github-copilot', 'github-copilot', 0.005), g('opencode:opencode', 'opencode', 0.004, true), g('opencode:anthropic', 'anthropic', 0.002), g('opencode:amazon-bedrock', 'amazon-bedrock', 0.001)])],
     by_model: models.filter(([, t]) => !(ocMissing && t === 'opencode')).map(([m, , s]) => g(m, m, s, m === 'codex-auto-review' || m === 'big-pickle')),
+    by_effort: (
+      [
+        ['claude-opus-5-5', [['max', 0.58], ['xhigh', 0.31], ['medium', 0.08], [null, 0.03]]],
+        ['claude-sonnet-5', [['medium', 1]]],
+        ['gpt-5.6-terra', [['high', 0.7], ['low', 0.3]]],
+      ] as [string, [string | null, number][]][]
+    ).flatMap(([m, parts]) => {
+      const share = models.find(([id]) => id === m)?.[2] ?? 0
+      return parts.map(([effort, p]) => ({ model: m, effort, totals: totals(Math.round(total * share * p), cost * share * p) }))
+    }),
     // masked as the app masks them: a hidden project has no name
     by_project: projects.map((p, i) => {
       const hidden = i === 4 || settings.hide_project_names
@@ -416,7 +426,10 @@ function mockSessions() {
       totals: { ...totals(tok, cost), events: 20 + (i * 13) % 140 },
       models: tool === 'opencode' && ocClients[(i >> 2) % 4] === 'opencode'
         ? [{ model: 'big-pickle', events: 20 + (i * 13) % 140, total_tokens: tok, cost_usd: 0, unpriced: true }]
-        : [{ model, events: 20 + (i * 13) % 140, total_tokens: tok, cost_usd: cost, unpriced: false }],
+        : [{
+            model, events: 20 + (i * 13) % 140, total_tokens: tok, cost_usd: cost, unpriced: false,
+            efforts: (tool === 'opencode' ? [[null, 20 + (i * 13) % 140]] : i % 3 === 0 ? [['max', 12 + (i * 13) % 140], ['xhigh', 8]] : [['high', 20 + (i * 13) % 140]]) as [string | null, number][],
+          }],
       max_context: 40_000 + ((i * 7) % 11) * 31_000, avg_context: 30_000 + ((i * 5) % 9) * 14_000,
     }
   })

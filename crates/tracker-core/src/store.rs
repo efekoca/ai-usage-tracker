@@ -299,6 +299,11 @@ const MIGRATIONS: &[&str] = &[
         OR (parser = 'antigravity_db'
             AND (path LIKE '%/providers/antigravity/%' OR path LIKE '%\providers\antigravity\%'));
     "#,
+    // v24: the reasoning effort of each request, read from the logs that are still there
+    r#"
+    ALTER TABLE usage_event ADD COLUMN effort TEXT;
+    DELETE FROM file_checkpoint WHERE parser IN ('claude_code_jsonl', 'cowork_jsonl', 'codex_rollout');
+    "#,
 ];
 
 /// Covering indexes for latest-limit, account-owner and per-pool reading lookups. Created with
@@ -464,7 +469,7 @@ fn row_columns() -> String {
     format!(
         "ts_ms, tool, client, model, project_id, session_id, input, cache_read, cache_write,
          cache_write_1h, output, reasoning, request_input, web_search, speed, inference_geo, accuracy,
-         branch, agent, thread_id, owner, {}, turn",
+         branch, agent, thread_id, owner, {}, turn, effort",
         crate::sources::claude_code::ADVISOR_SQL
     )
 }
@@ -501,18 +506,19 @@ fn event_row(r: &rusqlite::Row) -> rusqlite::Result<Option<EventRow>> {
         account: r.get(20)?,
         advisor: r.get(21)?,
         turn: r.get(22)?,
+        effort: r.get(23)?,
     }))
 }
 
 const EVENT_COLUMNS: &str = "key, ts_ms, tool, client, model, project_id, session_id, input, cache_read, cache_write,
     cache_write_1h, output, reasoning, request_input, web_search, speed, service_tier, inference_geo, accuracy, source,
-    request_id, branch, agent, thread_id, limit_reset, creator, turn";
+    request_id, branch, agent, thread_id, limit_reset, creator, turn, effort";
 
 /// Merge rule for a repeated event key: field-wise maximum (streaming duplicates), earliest
 /// timestamp, pricing modifiers from whichever copy carries them (the first streaming copy of a
 /// Claude message has no `speed`; a Codex copy that names its tier also sets the speed that tier
 /// means, Standard too), and a log-derived (exact) copy upgrades a captured one.
-/// Branch, subagent, thread and turn are kept once known; a row that learns it belongs to a subagent
+/// Branch, subagent, thread, turn and effort are kept once known; a row that learns it belongs to a subagent
 /// thread also takes that copy's session (a Codex subagent counts toward its parent session).
 /// SQLite evaluates every right-hand side against the old row, so the order does not matter.
 const UPSERT_EVENT_TAIL: &str = "ON CONFLICT(key) DO UPDATE SET
@@ -550,7 +556,8 @@ const UPSERT_EVENT_TAIL: &str = "ON CONFLICT(key) DO UPDATE SET
     thread_id = COALESCE(thread_id, excluded.thread_id),
     limit_reset = COALESCE(limit_reset, excluded.limit_reset),
     creator = COALESCE(creator, excluded.creator),
-    turn = COALESCE(turn, excluded.turn)";
+    turn = COALESCE(turn, excluded.turn),
+    effort = COALESCE(effort, excluded.effort)";
 
 /// The line a turn began with is its earliest; later lines of the same turn change nothing. A
 /// line of the conversation's own log outranks one copied into another's, which can lack what
@@ -610,6 +617,8 @@ pub struct EventRow {
     pub advisor: bool,
     /// The turn the request belongs to ([`crate::model::Turn::id`]), when its log says.
     pub turn: Option<String>,
+    /// The reasoning effort it was sent with, when its log says.
+    pub effort: Option<String>,
 }
 
 /// A turn that began in a range, with its place among its conversation's turns.
@@ -833,7 +842,7 @@ impl Store {
         let mut rows = st.query(params![from_ms, to_ms])?;
         while let Some(r) = rows.next()? {
             if let Some(e) = event_row(r)? {
-                let key: String = r.get(23)?;
+                let key: String = r.get(24)?;
                 f(e, key);
             }
         }
@@ -1217,6 +1226,12 @@ impl Store {
             if theirs >= 17 {
                 call_optional.push("request");
             }
+            // cleaned as the logs' own are; a value that is no level is left out, not the request
+            let their_effort = if theirs >= 24 {
+                format!("CASE WHEN typeof(e.effort) = 'text' AND length(CAST(trim(e.effort) AS BLOB)) BETWEEN 1 AND {MAX_EFFORT_LEN} THEN lower(trim(e.effort)) END", MAX_EFFORT_LEN = crate::sources::MAX_EFFORT_LEN)
+            } else {
+                "NULL".to_owned()
+            };
             let their_request = if theirs >= 17 { "c.request" } else { "NULL" };
             let event_texts = texts("e.", &["key", "tool", "model", "accuracy", "source"], &event_optional);
             let project_texts = texts("", &["path", "name"], if theirs >= 3 { &["display_path"] } else { &[] });
@@ -1250,7 +1265,7 @@ impl Store {
                             CASE e.client WHEN 'K2 Code' THEN 'k2-code' WHEN 'T3 Code' THEN 't3-code' ELSE e.client END,
                             e.model, p.id, e.session_id, e.input, e.cache_read,
                             e.cache_write, e.cache_write_1h, e.output, e.reasoning, e.request_input, e.web_search,
-                            e.speed, e.service_tier, e.inference_geo, e.accuracy, e.source, {their_req}, {their_v7}, {their_v12}, {}
+                            e.speed, e.service_tier, e.inference_geo, e.accuracy, e.source, {their_req}, {their_v7}, {their_v12}, {}, {their_effort}
                      FROM other.usage_event e
                      LEFT JOIN other.project op ON op.id = e.project_id
                      LEFT JOIN main.project p ON p.path = op.path
@@ -1487,7 +1502,7 @@ impl StoreTx<'_> {
             };
             let mut st = self.tx.prepare_cached(&format!(
                 "INSERT INTO usage_event({EVENT_COLUMNS})
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28)
                  {UPSERT_EVENT_TAIL}"
             ))?;
             st.execute(params![
@@ -1518,6 +1533,7 @@ impl StoreTx<'_> {
                 e.limit_reset.filter(|r| (0..=MAX_EPOCH_SECS).contains(r)),
                 e.creator,
                 e.turn,
+                e.effort,
             ])?;
         }
         Ok(())

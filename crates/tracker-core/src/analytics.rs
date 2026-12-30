@@ -274,6 +274,8 @@ pub struct Report {
     pub by_tool: Vec<Group>,
     pub by_client: Vec<Group>,
     pub by_model: Vec<Group>,
+    /// `by_model` split by reasoning effort, for the models with a request whose effort is known.
+    pub by_effort: Vec<EffortGroup>,
     pub by_project: Vec<Group>,
     pub daily: Vec<DayPoint>,
     /// A range of one local day by the hour, up to the current hour while the day runs; empty for longer ranges.
@@ -360,6 +362,14 @@ impl TotalsAcc {
     }
 }
 
+/// One model's requests at one reasoning effort; `effort` is `None` for those whose log names none.
+#[derive(Debug, Clone, Serialize)]
+pub struct EffortGroup {
+    pub model: String,
+    pub effort: Option<String>,
+    pub totals: Totals,
+}
+
 type GroupMap = HashMap<String, (String, bool, TotalsAcc)>;
 
 fn sorted_groups(map: GroupMap, writers: &HashSet<(Tool, String)>) -> Vec<Group> {
@@ -405,12 +415,15 @@ pub fn report<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Range, filte
     let mut catalog = std::collections::BTreeSet::new();
     let mut by_accuracy = BTreeMap::new();
 
+    let mut by_effort: HashMap<(String, Option<String>), TotalsAcc> = HashMap::new();
+
     store.for_each_event_between(range.from_ms, range.to_ms, |e| {
         if !filter.matches(&e) {
             return;
         }
         let c = cost_of(book, &e);
         let sv = savings_of(book, &e);
+        by_effort.entry((e.model.clone(), e.effort.clone())).or_default().add(&e, c.as_ref(), sv, &mut writers);
         totals_acc.add(&e, c.as_ref(), sv, &mut writers);
         let mut add = |m: &mut HashMap<String, (String, bool, TotalsAcc)>, key: String, label: String, hidden: bool| {
             m.entry(key).or_insert_with(|| (label, hidden, TotalsAcc::default())).2.add(&e, c.as_ref(), sv, &mut writers);
@@ -552,6 +565,16 @@ pub fn report<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Range, filte
         heat.iter().enumerate().map(|(i, r)| (i, r.iter().sum::<u64>())).filter(|(_, v)| *v > 0).max_by_key(|(_, v)| *v).map(|(i, _)| i as u32);
     let denom = days_in_range.max(1) as f64;
 
+    let known: HashSet<String> = by_effort.keys().filter(|(_, effort)| effort.is_some()).map(|(m, _)| m.clone()).collect();
+    let mut by_effort: Vec<EffortGroup> = by_effort
+        .into_iter()
+        .filter(|((m, _), _)| known.contains(m))
+        .map(|((model, effort), acc)| EffortGroup { model, effort, totals: acc.finish(&writers) })
+        .collect();
+    by_effort.sort_by(|a, b| {
+        a.model.cmp(&b.model).then(b.totals.cost_usd.total_cmp(&a.totals.cost_usd)).then(b.totals.total_tokens.cmp(&a.totals.total_tokens)).then(a.effort.cmp(&b.effort))
+    });
+
     Ok(Report {
         range,
         avg_daily_tokens: totals.total_tokens as f64 / denom,
@@ -563,6 +586,7 @@ pub fn report<Tz: TimeZone>(store: &Store, book: &PriceBook, range: Range, filte
         by_tool: sorted_groups(by_tool, &writers),
         by_client: sorted_groups(by_client, &writers),
         by_model: sorted_groups(by_model, &writers),
+        by_effort,
         by_project: sorted_groups(by_project, &writers),
         daily,
         hourly: hours,
@@ -1893,6 +1917,7 @@ mod tests {
             limit_reset: None,
             creator: None,
             turn: None,
+            effort: None,
         };
         {
             let mut tx = store.transaction().unwrap();
@@ -1979,6 +2004,7 @@ mod tests {
             limit_reset: None,
             creator: None,
             turn: None,
+            effort: None,
         };
         {
             let mut tx = store.transaction().unwrap();
@@ -2073,6 +2099,7 @@ mod tests {
             limit_reset: None,
             creator: None,
             turn: None,
+            effort: None,
         };
         let snap = |ts_ms: i64, provider: Provider, tool: Tool, limit_id: &str, window: &str, used_pct: f64, resets_at: i64| LimitSnapshot {
             ts_ms,

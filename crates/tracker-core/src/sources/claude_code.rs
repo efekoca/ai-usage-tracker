@@ -7,6 +7,8 @@
 //!   `usage.iterations[]` holds the real values. We therefore take the field-wise maximum
 //!   of the top-level usage and the sum of the response's own iterations, and the store merges
 //!   duplicates with max. Advisor iterations are separate events priced as their own model.
+//! * `effort` on an assistant line is the level its request was sent with; a model that takes none
+//!   has no value.
 //! * Resumed/forked sessions copy earlier messages into a new file → de-dup must be global.
 //! * `model: "<synthetic>"` lines are client-side error placeholders with zero usage.
 //! * `quotaLimits` appears on a line when a plan limit rejected the request.
@@ -27,7 +29,7 @@
 //! * A conversation resumed under a new id or forked starts its file with the earlier one's lines,
 //!   which keep the earlier `sessionId`.
 
-use super::{str_at, u64_at, i64_at, JsonlReader, ParseOutput};
+use super::{effort_name, str_at, u64_at, i64_at, JsonlReader, ParseOutput};
 use crate::model::{parse_ts_ms, Accuracy, LimitSnapshot, LimitStop, Provider, Tokens, Tool, ToolCall, Turn, UsageEvent, MAX_EPOCH_SECS};
 use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
@@ -517,6 +519,7 @@ pub(crate) fn usage_events(v: &Value, ctx: &ClaudeCtx) -> Vec<UsageEvent> {
             limit_reset: None,
             creator: None,
             turn: None,
+            effort: None,
         }
     };
     let searches = usage.get("server_tool_use").map(|s| u64_at(s, "web_search_requests")).unwrap_or(0);
@@ -528,6 +531,8 @@ pub(crate) fn usage_events(v: &Value, ctx: &ClaudeCtx) -> Vec<UsageEvent> {
     let mut out = vec![UsageEvent {
         web_search_requests,
         speed: str_at(usage, "speed").map(str::to_owned),
+        // an advisor's own effort is not logged
+        effort: effort_name(str_at(v, "effort")),
         ..event(key.clone(), &model, tokens, prompt)
     }];
     // the key keeps the name as logged, so a record read before stays one record

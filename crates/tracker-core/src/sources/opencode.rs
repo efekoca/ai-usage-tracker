@@ -261,6 +261,7 @@ fn read_session(conn: &Connection, sessions: &HashMap<String, Session>, id: &str
                     limit_reset: None,
                     creator: None,
                     turn: None,
+                    effort: None,
                 });
             }
             Some("tool") => {

@@ -1,7 +1,10 @@
 <script lang="ts">
   import { fitColumns } from '../lib/fit'
+  import { effortParts, mainEfforts } from '../lib/effort'
+  import { unfold } from '../lib/motion'
+  import { rowToggles } from '../lib/scroll'
   import { app, toolColor } from '../lib/store.svelte'
-  import { clientLabel, fmtCompact, fmtMoney, fmtPct, t, toolLabel } from '../lib/i18n.svelte'
+  import { clientLabel, fmtCompact, fmtInt, fmtMoney, fmtPct, t, toolLabel } from '../lib/i18n.svelte'
   import Segmented from '../components/Segmented.svelte'
   import BarList from '../components/charts/BarList.svelte'
   import Composition from '../components/charts/Composition.svelte'
@@ -19,6 +22,10 @@
   const total = $derived(Math.max(1e-9, metric === 'tokens' ? (r?.totals.total_tokens ?? 0) : (r?.totals.cost_usd ?? 0)))
   // the report lists models by cost
   const models = $derived(metric === 'tokens' ? [...(r?.by_model ?? [])].sort((a, b) => b.totals.total_tokens - a.totals.total_tokens || a.key.localeCompare(b.key)) : (r?.by_model ?? []))
+  const efforts = $derived(new Map(models.map((g) => [g.key, effortParts(r?.by_effort ?? [], g.key, metric)])))
+  const anyEffort = $derived([...efforts.values()].some((p) => p.length > 0))
+  let open = $state<string | null>(null)
+  let visibleW = $state(0)
 </script>
 
 {#if !r}
@@ -32,10 +39,11 @@
 
   <section class="card table-card">
     <h2 class="pad">{t('breakdown.models')}</h2>
-    <div class="scroll" use:fitColumns>
+    <div class="scroll" use:fitColumns bind:clientWidth={visibleW} style:--visible={visibleW ? `${visibleW}px` : undefined}>
       <table>
         <thead>
           <tr>
+            {#if anyEffort}<th scope="col" class="toggle-col"><span class="sr-only">{t('effort.title')}</span></th>{/if}
             <th scope="col">{t('common.model')}</th>
             <th scope="col" class="num opt2" data-col="input">{t('metric.input')}</th>
             <th scope="col" class="num opt2" data-col="output">{t('metric.output')}</th>
@@ -49,8 +57,25 @@
         <tbody>
           {#each models as g (g.key)}
             {@const v = metric === 'tokens' ? g.totals.total_tokens : g.totals.cost_usd}
-            <tr>
-              <th scope="row" title={g.label}>{g.label}</th>
+            {@const parts = efforts.get(g.key) ?? []}
+            {@const main = mainEfforts(parts)}
+            {@const isOpen = parts.length > 0 && open === g.key}
+            <tr class:toggles={parts.length > 0} class:open={isOpen} onclick={(e) => parts.length > 0 && rowToggles(e) && (open = isOpen ? null : g.key)}>
+              {#if anyEffort}
+                <td class="toggle-col">
+                  {#if parts.length > 0}
+                    <button class="btn ghost icon" aria-expanded={isOpen} aria-label={t('effort.toggle', { m: g.label })} onclick={() => (open = isOpen ? null : g.key)}>
+                      <span class="chev" class:down={isOpen}><Icon name="chevron" size={13} /></span>
+                    </button>
+                  {/if}
+                </td>
+              {/if}
+              <th scope="row" title={g.label}>
+                {g.label}
+                {#if main.length > 0}
+                  <span class="main-efforts" title={t(`effort.mainHelp.${metric}`)}>{main.map((e) => t('effort.mainShare', { e: e.effort, p: fmtPct(e.share) })).join(', ')}</span>
+                {/if}
+              </th>
               <td class="num opt2">{fmtCompact(g.totals.tokens.input)}</td>
               <td class="num opt2">{fmtCompact(g.totals.tokens.output)}</td>
               <td class="num opt">{fmtCompact(g.totals.tokens.cache_read)}</td>
@@ -79,6 +104,40 @@
                 />
               </td>
             </tr>
+            {#if isOpen}
+              <tr class="detail">
+                <td></td>
+                <td colspan="8">
+                  <div class="unfold" transition:unfold>
+                    <div class="efforts">
+                      <table aria-label={t('effort.toggle', { m: g.label })}>
+                        <thead>
+                          <tr>
+                            <th scope="col">{t('effort.title')}</th>
+                            <th scope="col" class="num">{t('sessions.requests')}</th>
+                            <th scope="col" class="num">{t('metric.tokens')}</th>
+                            <th scope="col" class="num">{t('metric.apiEq')}</th>
+                            <th scope="col" class="num">{t('effort.share')}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {#each parts as p (p.effort)}
+                            <tr>
+                              <th scope="row" class:subtle={p.effort === null} title={p.effort === null ? t('effort.noneHelp') : undefined}>{p.effort ?? t('effort.none')}</th>
+                              <td class="num">{fmtInt(p.group.totals.events)}</td>
+                              <td class="num">{fmtCompact(p.group.totals.total_tokens)}</td>
+                              <td class="num">{p.group.totals.unpriced_events > 0 ? '—' : fmtMoney(p.group.totals.cost_usd)}</td>
+                              <td class="num">{#if p.share === null}—{:else}<BarValue pct={p.share} text={fmtPct(p.share, 1)} />{/if}</td>
+                            </tr>
+                          {/each}
+                        </tbody>
+                      </table>
+                      {#if parts.length > 1}<p class="subtle note">{t('effort.note')}</p>{/if}
+                    </div>
+                  </div>
+                </td>
+              </tr>
+            {/if}
           {/each}
         </tbody>
       </table>
@@ -193,13 +252,93 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  tbody tr:last-child td,
-  tbody tr:last-child th {
+  /* direct children only, so the last row leaves the lines of a table inside it alone */
+  tbody > tr:last-child > :is(td, th) {
     border-bottom: 0;
   }
   .num {
     text-align: right;
     font-variant-numeric: tabular-nums;
+  }
+  .toggle-col {
+    width: 34px;
+  }
+  .table-card th.toggle-col,
+  .table-card td.toggle-col {
+    padding-left: 13px;
+    padding-right: 0;
+  }
+  .icon {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    justify-content: center;
+  }
+  .chev {
+    display: inline-flex;
+    transition: transform var(--dur) var(--ease);
+  }
+  .chev.down {
+    transform: rotate(90deg);
+  }
+  /* wraps to the width the model's name and the other columns leave it, and never widens the table */
+  .main-efforts {
+    display: block;
+    contain: inline-size;
+    margin-top: 1px;
+    font-size: 11.5px;
+    font-weight: 400;
+    white-space: normal;
+    color: var(--ink-3);
+  }
+  /* while its details are still folding shut too, so no line or tint flashes back */
+  tr.open > :is(td, th),
+  tr.toggles:has(+ tr.detail) > :is(td, th) {
+    border-bottom-color: transparent;
+  }
+  .toggles > :is(td, th) {
+    transition: background-color 150ms var(--ease);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    tr.toggles:not(.open):not(:has(+ tr.detail)):hover > :is(td, th) {
+      background: color-mix(in srgb, var(--ink) 2.5%, transparent);
+    }
+    tr.toggles:hover .toggle-col .btn {
+      background: var(--surface-hover);
+      color: var(--ink);
+    }
+  }
+  .detail > td {
+    background: var(--surface-hover, transparent);
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+  .unfold {
+    padding: 10px 0 14px;
+  }
+  /* the details keep to what is in view, less the arrow column and the cell's padding, and never widen the table */
+  .efforts {
+    position: sticky;
+    left: 0;
+    max-width: calc(var(--visible, 100%) - 39px - 30px);
+    contain: inline-size;
+    overflow-x: auto;
+    border: 0.5px solid var(--hairline-strong);
+    border-radius: 12px;
+    background: var(--surface);
+  }
+  .table-card .efforts :is(th, td):first-child {
+    padding-left: 14px;
+  }
+  .table-card .efforts :is(th, td):last-child {
+    padding-right: 14px;
+  }
+  .note {
+    margin: 0;
+    padding: 8px 14px 10px;
+    border-top: 0.5px solid var(--hairline);
+    font-size: 12px;
+    white-space: normal;
   }
   .unpriced {
     display: inline-flex;

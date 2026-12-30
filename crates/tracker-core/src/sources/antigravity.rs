@@ -848,6 +848,7 @@ fn read(path: &Path, cache: Option<&mut SummaryCache>, prev_state: &Value) -> Re
             limit_reset: None,
             creator: None,
             turn: None,
+            effort: None,
         });
     }
 
