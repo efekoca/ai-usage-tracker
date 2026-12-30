@@ -781,6 +781,7 @@ mod tests {
             limit_reset: None,
             creator: None,
             turn: None,
+            effort: None,
         }
     }
 

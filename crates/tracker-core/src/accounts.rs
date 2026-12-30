@@ -1356,6 +1356,7 @@ mod tests {
             limit_reset: None,
             creator: Some(creator.into()),
             turn: None,
+            effort: None,
         };
         let ag_snap = LimitSnapshot {
             ts_ms: 1_790_000_000_000,

@@ -1605,7 +1605,7 @@ fn a_report_an_earlier_build_passed_over_is_read_from_the_status_line_file_again
         let mut store = Store::open(&db).unwrap();
         tracker_core::ingest::ingest(&mut store, &files, |_| {});
         // the earlier build read past the report without keeping it
-        store.conn().execute_batch("DELETE FROM cache_miss_report; PRAGMA user_version = 17;").unwrap();
+        store.conn().execute_batch("DELETE FROM cache_miss_report; ALTER TABLE usage_event DROP COLUMN effort; PRAGMA user_version = 17;").unwrap();
     }
     let mut store = Store::open(&db).unwrap();
     tracker_core::ingest::ingest(&mut store, &files, |_| {});
@@ -1727,7 +1727,7 @@ fn codex_requests_read_before_this_version_learn_their_tier() {
         let mut store = Store::open(&path).unwrap();
         run(&mut store, &h.env);
         // what a build before v21 stored, with the log marked as read
-        store.conn().execute_batch("UPDATE usage_event SET speed = NULL, service_tier = NULL; PRAGMA user_version = 20;").unwrap();
+        store.conn().execute_batch("UPDATE usage_event SET speed = NULL, service_tier = NULL; ALTER TABLE usage_event DROP COLUMN effort; PRAGMA user_version = 20;").unwrap();
     }
     let mut store = Store::open(&path).unwrap();
     run(&mut store, &h.env);
@@ -1814,17 +1814,17 @@ fn v23_migration_and_upsert_normalize_k2_and_t3_clients_without_losing_history()
                  UPDATE usage_event SET client = 't3-code' WHERE key = 'cc:msg_t3';
                  UPDATE usage_event SET client = 'K2 Code' WHERE session_id = '0199aaaa-bbbb-7ccc-8ddd-eeeeffff0021';
                  UPDATE usage_event SET client = 'codex_cli_rs' WHERE session_id = '0199aaaa-bbbb-7ccc-8ddd-eeeeffff0022';
-                 PRAGMA user_version = 22;",
+                 ALTER TABLE usage_event DROP COLUMN effort; PRAGMA user_version = 22;",
             )
             .unwrap();
     }
 
     let mut store = Store::open(&db).unwrap();
-    // Normal ~/.claude checkpoint is untouched by v23, while K2 managed and workflow subagent checkpoints were reset.
+    // v23 resets the K2 managed and workflow subagent checkpoints, and v24 every other Claude and Codex one.
     let has_cp = |store: &Store, p: &str| -> i64 { store.conn().query_row("SELECT COUNT(*) FROM file_checkpoint WHERE path = ?1", [p], |r| r.get(0)).unwrap() };
-    assert_eq!(has_cp(&store, &tracker_core::discovery::file_key(&regular_claude)), 1, "regular ~/.claude checkpoint is kept");
-    assert_eq!(has_cp(&store, win_reg_claude), 1, "Windows regular ~/.claude checkpoint is kept");
-    assert_eq!(has_cp(&store, win_reg_codex), 1, "Windows regular ~/.codex checkpoint is kept");
+    assert_eq!(has_cp(&store, &tracker_core::discovery::file_key(&regular_claude)), 0, "regular ~/.claude checkpoint is reset");
+    assert_eq!(has_cp(&store, win_reg_claude), 0, "Windows regular ~/.claude checkpoint is reset");
+    assert_eq!(has_cp(&store, win_reg_codex), 0, "Windows regular ~/.codex checkpoint is reset");
     assert_eq!(has_cp(&store, win_k2_claude), 0, "Windows K2 Claude checkpoint is reset");
     assert_eq!(has_cp(&store, win_wf_claude), 0, "Windows Claude workflow subagent checkpoint is reset");
     assert_eq!(has_cp(&store, win_k2_codex), 0, "Windows K2 Codex shadow checkpoint is reset");
@@ -1940,6 +1940,7 @@ fn pruned_project_ids_are_never_reused_by_new_projects_or_backup_merge() {
         limit_reset: None,
         creator: None,
         turn: None,
+        effort: None,
     };
 
     let mut store = Store::open_in_memory().unwrap();
@@ -1989,4 +1990,181 @@ fn pruned_project_ids_are_never_reused_by_new_projects_or_backup_merge() {
         tx.commit().unwrap();
     }
     assert_eq!(id_of(&store, "/work/fresh"), 1);
+}
+
+fn efforts(store: &Store) -> Vec<(String, Option<String>)> {
+    let mut st = store.conn().prepare("SELECT key, effort FROM usage_event ORDER BY ts_ms, key").unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+}
+
+fn cx_turn_at(ts: &str, effort: Option<&str>) -> String {
+    let effort = effort.map(|e| format!(r#","effort":"{e}""#)).unwrap_or_default();
+    format!(r#"{{"timestamp":"{ts}","type":"turn_context","payload":{{"model":"gpt-5.6-sol"{effort}}}}}"#)
+}
+
+#[test]
+fn a_claude_request_keeps_the_effort_its_line_names_and_its_advisor_has_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = home.join(".claude/projects/C--Work-Effort");
+    fs::create_dir_all(&project).unwrap();
+    let line = |ts: &str, id: &str, effort: &str, iterations: &str| {
+        format!(
+            r#"{{"type":"assistant","timestamp":"2026-12-01T10:0{ts}.000Z","sessionId":"s","cwd":"C:\\Work\\Effort"{effort},"message":{{"id":"{id}","model":"claude-opus-5-6","usage":{{"input_tokens":10,"output_tokens":5{iterations}}}}}}}"#
+        )
+    };
+    let advisor = r#","iterations":[{"type":"message","input_tokens":10,"output_tokens":5},{"type":"advisor_message","model":"claude-fable-5-2","input_tokens":7,"output_tokens":3}]"#;
+    let lines = [
+        line("0:00", "m1", r#","effort":"max","perTurnEffort":"max""#, ""),
+        line("0:01", "m1", r#","effort":"max","perTurnEffort":"max""#, ""),
+        line("1:00", "m2", r#","effort":" XHigh ""#, advisor),
+        line("2:00", "m3", r#","effort":null"#, ""),
+        line("3:00", "m4", "", ""),
+        line("4:00", "m5", r#","effort":"""#, ""),
+    ];
+    fs::write(project.join("s.jsonl"), lines.join("\n") + "\n").unwrap();
+    let mut store = Store::open_in_memory().unwrap();
+    run(&mut store, &Env { home: Some(home), ..Default::default() });
+    let some = |s: &str| Some(s.to_owned());
+    assert_eq!(
+        efforts(&store),
+        [
+            ("cc:m1".to_owned(), some("max")),
+            ("cc:m2".to_owned(), some("xhigh")),
+            ("cc:m2:claude-fable-5-2".to_owned(), None),
+            ("cc:m3".to_owned(), None),
+            ("cc:m4".to_owned(), None),
+            ("cc:m5".to_owned(), None),
+        ]
+    );
+}
+
+#[test]
+fn a_codex_request_has_the_effort_of_its_turn() {
+    let h = codex_home();
+    write_rollout(
+        &h,
+        P,
+        &[
+            cx_meta("2026-09-10T10:00:00.000Z", P, ""),
+            // before the first turn context, the settings say it
+            cx_tier("2026-09-10T10:00:01.000Z", P, "default"),
+            cx_tokens("2026-09-10T10:01:00.000Z", (1_000, 0, 10), (1_000, 0, 10), false),
+            cx_turn_at("2026-09-10T10:02:00.000Z", Some("max")),
+            cx_tokens("2026-09-10T10:03:00.000Z", (2_000, 0, 20), (1_000, 0, 10), false),
+            // a turn that names none does not keep the one before it
+            cx_turn_at("2026-09-10T10:04:00.000Z", None),
+            cx_tokens("2026-09-10T10:05:00.000Z", (3_000, 0, 30), (1_000, 0, 10), false),
+        ],
+    );
+    let mut store = Store::open_in_memory().unwrap();
+    run(&mut store, &h.env);
+    let got: Vec<_> = efforts(&store).into_iter().map(|(_, e)| e).collect();
+    assert_eq!(got, [Some("high".to_owned()), Some("max".to_owned()), None]);
+}
+
+#[test]
+fn a_codex_fork_keeps_the_effort_of_the_requests_it_copied() {
+    let log = |ts: [&str; 3], id: &str, extra: &str| vec![cx_meta(ts[0], id, extra), cx_turn_at(ts[1], Some("low")), cx_tokens(ts[2], (1_000, 0, 10), (1_000, 0, 10), false)];
+    let parent = log(["2026-09-10T10:00:00.000Z", "2026-09-10T10:00:01.000Z", "2026-09-10T10:01:00.000Z"], P, "");
+    let mut fork = vec![cx_meta("2026-09-10T11:00:00.000Z", F, &format!(r#","forked_from_id":"{P}""#))];
+    fork.extend(log(["2026-09-10T11:00:00.001Z", "2026-09-10T11:00:00.002Z", "2026-09-10T11:00:00.003Z"], P, ""));
+    fork.push(cx_settings("2026-09-10T11:05:00.000Z", F));
+    fork.push(cx_turn_at("2026-09-10T11:05:01.000Z", Some("max")));
+    fork.push(cx_tokens("2026-09-10T11:06:00.000Z", (2_000, 0, 20), (1_000, 0, 10), false));
+    for parent_first in [true, false] {
+        let h = codex_home();
+        let mut store = Store::open_in_memory().unwrap();
+        let (a, b) = if parent_first { ((P, &parent), (F, &fork)) } else { ((F, &fork), (P, &parent)) };
+        for (id, lines) in [a, b] {
+            write_rollout(&h, id, lines);
+            run(&mut store, &h.env);
+        }
+        let got: Vec<_> = efforts(&store).into_iter().map(|(_, e)| e).collect();
+        assert_eq!(got, [Some("low".to_owned()), Some("max".to_owned())], "parent read first: {parent_first}");
+    }
+}
+
+#[test]
+fn requests_read_before_efforts_were_kept_learn_them_and_a_backup_brings_them() {
+    let h = codex_home();
+    let log = [
+        cx_meta("2026-09-10T10:00:00.000Z", P, ""),
+        cx_turn_at("2026-09-10T10:00:01.000Z", Some("max")),
+        cx_tokens("2026-09-10T10:01:00.000Z", (1_000, 0, 10), (1_000, 0, 10), false),
+    ];
+    write_rollout(&h, P, &log);
+    let dir = tempfile::tempdir().unwrap();
+    let (path, old) = (dir.path().join("archive.db"), dir.path().join("old.db"));
+    {
+        let mut store = Store::open(&path).unwrap();
+        run(&mut store, &h.env);
+        store.conn().execute_batch("ALTER TABLE usage_event DROP COLUMN effort; PRAGMA user_version = 23; PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+    }
+    fs::copy(&path, &old).unwrap();
+    // the log that is gone leaves its request without one
+    let mut from_old = Store::open_in_memory().unwrap();
+    from_old.merge_from(&old).unwrap();
+    assert_eq!(efforts(&from_old).into_iter().map(|(_, e)| e).collect::<Vec<_>>(), [None]);
+    {
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(efforts(&store)[0].1, None);
+        run(&mut store, &h.env);
+        assert_eq!(efforts(&store)[0].1.as_deref(), Some("max"));
+        store.conn().execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+    }
+    from_old.merge_from(&path).unwrap();
+    assert_eq!(efforts(&from_old).into_iter().map(|(_, e)| e).collect::<Vec<_>>(), [Some("max".to_owned())]);
+}
+
+#[test]
+fn a_codex_request_logged_after_the_last_read_still_has_its_turns_effort() {
+    let h = codex_home();
+    let mut log = vec![
+        cx_meta("2026-09-10T10:00:00.000Z", P, ""),
+        cx_turn_at("2026-09-10T10:00:01.000Z", Some("max")),
+        cx_tokens("2026-09-10T10:01:00.000Z", (1_000, 0, 10), (1_000, 0, 10), false),
+    ];
+    let mut store = Store::open_in_memory().unwrap();
+    write_rollout(&h, P, &log);
+    run(&mut store, &h.env);
+    log.push(cx_tokens("2026-09-10T10:02:00.000Z", (2_000, 0, 20), (1_000, 0, 10), false));
+    write_rollout(&h, P, &log);
+    run(&mut store, &h.env);
+    assert_eq!(efforts(&store).into_iter().map(|(_, e)| e).collect::<Vec<_>>(), [Some("max".to_owned()), Some("max".to_owned())]);
+}
+
+#[test]
+fn an_effort_once_known_is_kept_when_a_copy_names_another_or_none() {
+    let log = |effort| [cx_meta("2026-09-10T10:00:00.000Z", P, ""), cx_turn_at("2026-09-10T10:00:01.000Z", effort), cx_tokens("2026-09-10T10:01:00.000Z", (1_000, 0, 10), (1_000, 0, 10), false)];
+    let h = codex_home();
+    let mut store = Store::open_in_memory().unwrap();
+    for (effort, want) in [(None, None), (Some("max"), Some("max")), (Some("low"), Some("max")), (None, Some("max"))] {
+        write_rollout(&h, P, &log(effort));
+        store.conn().execute_batch("DELETE FROM file_checkpoint;").unwrap();
+        run(&mut store, &h.env);
+        assert_eq!(efforts(&store).into_iter().map(|(_, e)| e).collect::<Vec<_>>(), [want.map(str::to_owned)], "after a copy with {effort:?}");
+    }
+}
+
+#[test]
+fn a_backups_effort_is_cleaned_like_the_logs_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let backup = dir.path().join("damaged.db");
+    let values = ["'max'", "' MAX '", "''", "'   '", "x'6d6178'", "NULL", "printf('%.*c', 33, 'x')"];
+    {
+        let old = Store::open(&backup).unwrap();
+        for (i, v) in values.iter().enumerate() {
+            old.conn()
+                .execute_batch(&format!(
+                    "INSERT INTO usage_event(key, ts_ms, tool, model, input, cache_read, cache_write, cache_write_1h, output, reasoning, request_input, web_search, accuracy, source, effort)
+                     VALUES('cc:{i}', {i}, 'claude_code', 'claude-opus-5-6', 10, 0, 0, 0, 1, 0, 10, 0, 'exact', 'claude_code_jsonl', {v});"
+                ))
+                .unwrap();
+        }
+    }
+    let mut store = Store::open_in_memory().unwrap();
+    store.merge_from(&backup).unwrap();
+    let max = || Some("max".to_owned());
+    assert_eq!(efforts(&store).into_iter().map(|(_, e)| e).collect::<Vec<_>>(), [max(), max(), None, None, None, None, None]);
 }

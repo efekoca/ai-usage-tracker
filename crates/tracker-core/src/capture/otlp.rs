@@ -1,6 +1,6 @@
 //! Loopback OTLP/HTTP-JSON receiver for Claude Code log events (opt-in).
 //!
-//! Only `api_request` events are used, and from them only counts and ids: model, token
+//! Only `api_request` events are used, and from them only counts and ids: model, effort, token
 //! counts, request/session ids, timestamp, and the organisation id as a one-way digest, which
 //! tells Claude accounts apart (see [`crate::accounts`]). The e-mail and the other identity
 //! attributes Claude Code also sends are never read. The receiver binds to 127.0.0.1 only.
@@ -141,6 +141,7 @@ pub fn parse_logs(body: &Value) -> Vec<UsageEvent> {
                     limit_reset: None,
                     creator: text(&a, "organization.id").filter(|o| crate::model::is_uuid(o.trim())).map(claude_account),
                     turn: None,
+                    effort: crate::sources::effort_name(text(&a, "effort")),
                 });
             }
         }
@@ -548,7 +549,8 @@ mod tests {
                {"key": "cost_usd", "value": {"doubleValue": 0.01}},
                {"key": "request_id", "value": {"stringValue": request_id}},
                {"key": "query_source", "value": {"stringValue": "repl_main_thread"}},
-               {"key": "speed", "value": {"stringValue": "normal"}}
+               {"key": "speed", "value": {"stringValue": "normal"}},
+               {"key": "effort", "value": {"stringValue": "xhigh"}}
              ]}]}]}]})
     }
 
@@ -563,6 +565,7 @@ mod tests {
         assert_eq!(e.tokens, Tokens { input: 12, cache_read: 1000, cache_write: 200, cache_write_1h: 0, output: 40, reasoning: 0 });
         assert_eq!(e.accuracy, Accuracy::Captured);
         assert_eq!(e.speed, None);
+        assert_eq!(e.effort.as_deref(), Some("xhigh"));
         assert_eq!(e.client.as_deref(), Some("otel:repl_main_thread"));
         assert_eq!(e.creator, Some(crate::model::claude_account("7c8d9e0f-1a2b-4c3d-9e4f-5a6b7c8d9e0f")), "the organisation, as a digest");
         let dump = serde_json::to_string(e).unwrap();

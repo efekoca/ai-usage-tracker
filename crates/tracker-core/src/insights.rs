@@ -59,6 +59,8 @@ pub struct SessionModel {
     pub total_tokens: u64,
     pub cost_usd: f64,
     pub unpriced: bool,
+    /// Requests per reasoning effort, most first; `None` for those whose log names none.
+    pub efforts: Vec<(Option<String>, u64)>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -136,8 +138,13 @@ pub fn sessions(store: &Store, book: &PriceBook, range: Range, filter: &Filter) 
             total_tokens: 0,
             cost_usd: 0.0,
             unpriced: false,
+            efforts: Vec::new(),
         });
         m.events += 1;
+        match m.efforts.iter_mut().find(|(effort, _)| *effort == e.effort) {
+            Some((_, n)) => *n += 1,
+            None => m.efforts.push((e.effort.clone(), 1)),
+        }
         m.total_tokens = m.total_tokens.saturating_add(e.tokens.total());
         match c {
             Some(c) => m.cost_usd += c.total(),
@@ -157,6 +164,9 @@ pub fn sessions(store: &Store, book: &PriceBook, range: Range, filter: &Filter) 
             let project_id = a.projects.iter().max_by_key(|(id, n)| (**n, id.unwrap_or(i64::MIN))).and_then(|(id, _)| *id);
             let (project, hidden) = project_label(&projects, project_id);
             let mut models: Vec<SessionModel> = a.models.into_values().collect();
+            for m in &mut models {
+                m.efforts.sort_by(|x, y| y.1.cmp(&x.1).then_with(|| x.0.cmp(&y.0)));
+            }
             models.sort_by(|x, y| y.cost_usd.total_cmp(&x.cost_usd).then(y.total_tokens.cmp(&x.total_tokens)));
             SessionRow {
                 session_id: key.split_once(':').map(|(_, s)| s.to_owned()).unwrap_or(key),

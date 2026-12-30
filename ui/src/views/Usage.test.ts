@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   report: vi.fn(),
   limits: vi.fn(),
   accounts: vi.fn(),
+  compareModels: vi.fn(),
 }))
 vi.mock('../lib/api', () => ({ api: mocks, on: () => Promise.resolve(() => {}) }))
 
@@ -48,6 +49,7 @@ beforeEach(() => {
   mocks.report.mockResolvedValue(report)
   mocks.limits.mockResolvedValue([])
   mocks.accounts.mockResolvedValue([])
+  mocks.compareModels.mockResolvedValue({ basis_events: 0, basis_tokens: 0, excluded_events: 0, actual_cost_usd: 0, actual_by_model: [], targets: [] })
 })
 afterEach(() => {
   done.forEach((d) => d())
@@ -86,5 +88,41 @@ describe('the Usage page', () => {
     item.click()
     await settle()
     expect(mocks.setProjectHidden).toHaveBeenCalledWith(1, true)
+  })
+
+  it('opens a model to show its use by effort and offers nothing for a model without any', async () => {
+    const totals = (events: number, total_tokens: number, cost_usd: number) => ({ ...report.totals, events, total_tokens, cost_usd })
+    const group = (key: string, t: Report['totals']) => ({ key, label: key, hidden: false, totals: t })
+    const motion = vi.spyOn(window, 'matchMedia').mockImplementation((q) => ({ matches: q.includes('reduce'), addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList)
+    done.push(() => motion.mockRestore())
+    app.usageTab = 'models'
+    app.report = {
+      ...report,
+      by_model: [group('claude-opus-5-6', totals(4, 90_000, 3)), group('claude-haiku-4-5', totals(1, 10_000, 1))],
+      by_effort: [
+        { model: 'claude-opus-5-6', effort: 'xhigh', totals: totals(1, 27_000, 2) },
+        { model: 'claude-opus-5-6', effort: 'max', totals: totals(2, 54_000, 0.7) },
+        { model: 'claude-opus-5-6', effort: null, totals: totals(1, 9_000, 0.3) },
+      ],
+    }
+    const target = document.body.appendChild(document.createElement('div'))
+    const c = mount(Usage, { target })
+    done.push(() => {
+      unmount(c)
+      target.remove()
+    })
+    await settle()
+    const buttons = [...target.querySelectorAll<HTMLButtonElement>('.table-card .toggle-col button')]
+    expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual(['By effort: claude-opus-5-6'])
+    expect(target.querySelector('.main-efforts')?.textContent).toBe('max\u00a060%, xhigh\u00a030%')
+    buttons[0].click()
+    flushSync()
+    expect(buttons[0].getAttribute('aria-expanded')).toBe('true')
+    const rows = [...target.querySelectorAll('.efforts tbody tr')].map((r) => [...r.children].map((d) => d.textContent?.trim()))
+    expect(rows).toEqual([
+      ['max', '2', '54K', '$0.70', '60.0%'],
+      ['xhigh', '1', '27K', '$2.00', '30.0%'],
+      ['Not recorded', '1', '9,000', '$0.30', '10.0%'],
+    ])
   })
 })

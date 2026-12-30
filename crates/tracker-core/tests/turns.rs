@@ -416,7 +416,7 @@ fn before_turns(path: &std::path::Path) {
     s.conn()
         .execute_batch(
             "DROP INDEX usage_event_turn; DROP INDEX tool_call_turn; ALTER TABLE usage_event DROP COLUMN turn; ALTER TABLE tool_call DROP COLUMN turn;
-             ALTER TABLE tool_call DROP COLUMN request; DROP TABLE turn; DROP TABLE limit_stop; DROP TABLE session_carried; PRAGMA user_version = 15;",
+             ALTER TABLE tool_call DROP COLUMN request; DROP TABLE turn; DROP TABLE limit_stop; DROP TABLE session_carried; ALTER TABLE usage_event DROP COLUMN effort; PRAGMA user_version = 15;",
         )
         .unwrap();
 }
@@ -637,7 +637,7 @@ fn archive_of_an_earlier_build(m: &Machine, db: &std::path::Path, version: u32) 
         .execute_batch(&format!(
             "UPDATE usage_event SET turn = 'cc:f1' WHERE key = 'cc:msg_f2';
              UPDATE turn SET ts_ms = {} WHERE id = 'cc:f3';
-             {older} PRAGMA user_version = {version};",
+             {older} ALTER TABLE usage_event DROP COLUMN effort; PRAGMA user_version = {version};",
             DAY.from_ms + 10 * 3_600_000
         ))
         .unwrap();
@@ -696,8 +696,9 @@ fn in_every_order<T: std::fmt::Debug + PartialEq>(m: &Machine, logs: [&str; 2], 
             {
                 let mut store = Store::open(&db).unwrap();
                 run_first(&mut store, m, first);
-                store.conn().execute_batch(&format!("{damage}; PRAGMA user_version = 18;")).unwrap();
+                store.conn().execute_batch(&format!("{damage};")).unwrap();
                 assert_ne!(check(&store), want, "the damage shows");
+                store.conn().execute_batch("ALTER TABLE usage_event DROP COLUMN effort; PRAGMA user_version = 18;").unwrap();
             }
             let mut store = Store::open(&db).unwrap();
             run_first(&mut store, m, again);

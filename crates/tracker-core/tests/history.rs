@@ -543,6 +543,7 @@ fn usage(key: &str, ts: i64, input: u64) -> UsageEvent {
         limit_reset: None,
         creator: None,
         turn: None,
+        effort: None,
     }
 }
 

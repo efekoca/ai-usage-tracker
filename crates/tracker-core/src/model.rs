@@ -195,6 +195,8 @@ pub struct UsageEvent {
     pub creator: Option<String>,
     /// The turn the request belongs to ([`Turn::id`]), when the log says.
     pub turn: Option<String>,
+    /// The reasoning effort the request was sent with, as the tool names it (`medium`, `max`, …).
+    pub effort: Option<String>,
 }
 
 /// One prompt and everything it set off, as the tool's own log groups it (Claude Code's

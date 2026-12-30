@@ -209,6 +209,13 @@ export interface Group {
   totals: Totals
 }
 
+/** One model's requests at one reasoning effort; `effort` is null for those whose log names none. */
+export interface EffortGroup {
+  model: string
+  effort: string | null
+  totals: Totals
+}
+
 export interface DayPoint {
   date: string
   tokens: number
@@ -261,6 +268,8 @@ export interface Report {
   by_tool: Group[]
   by_client: Group[]
   by_model: Group[]
+  /** `by_model` split by reasoning effort, for the models with a request whose effort is known. */
+  by_effort?: EffortGroup[]
   by_project: Group[]
   daily: DayPoint[]
   /** A range of one local day by the hour, up to the current hour while the day runs; empty for longer ranges. */
@@ -911,6 +920,8 @@ export interface SessionModel {
   total_tokens: number
   cost_usd: number
   unpriced: boolean
+  /** Requests per reasoning effort, most first; null for those whose log names none. */
+  efforts?: [string | null, number][]
 }
 /** What happened to a conversation's cache between two reports: usually one miss or one rebuild. */
 export interface MissEvent {

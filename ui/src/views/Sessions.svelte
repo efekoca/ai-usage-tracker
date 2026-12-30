@@ -2,8 +2,8 @@
   import { fitColumns } from '../lib/fit'
   import { tick } from 'svelte'
   import { app, latest, toolColor } from '../lib/store.svelte'
-  import { api, type SessionRow, type Sessions } from '../lib/api'
-  import { clientLabel, fmtCompact, fmtDateTime, fmtInt, fmtSpan, fmtMoney, fmtPct, searchKey, t, toolLabel } from '../lib/i18n.svelte'
+  import { api, type SessionModel, type SessionRow, type Sessions } from '../lib/api'
+  import { clientLabel, fmtCompact, fmtDateTime, fmtInt, fmtSpan, fmtMoney, fmtPct, lower, searchKey, t, toolLabel } from '../lib/i18n.svelte'
   import { rowToggles, scrollPageTo } from '../lib/scroll'
   import StatStrip from '../components/StatStrip.svelte'
   import StatCell from '../components/StatCell.svelte'
@@ -45,6 +45,12 @@
   let visibleW = $state(0)
   let list = $state<HTMLElement>()
 
+  const effortText = (m: SessionModel) => {
+    const known = m.efforts ?? []
+    if (!known.some(([e]) => e !== null)) return ''
+    const list = known.length === 1 ? known[0][0] : known.map(([e, n]) => t('effort.sessionPart', { e: e ?? lower(t('effort.none')), n: fmtInt(n) })).join(', ')
+    return t('effort.session', { list: list ?? '' })
+  }
   const prompt = (s: SessionRow) => s.totals.tokens.input + s.totals.tokens.cache_read + s.totals.tokens.cache_write
   const hit = (s: SessionRow) => (prompt(s) > 0 ? s.totals.tokens.cache_read / prompt(s) : 0)
   const dur = (s: SessionRow) => s.ended_ms - s.started_ms
@@ -286,6 +292,7 @@
                                   <span class="subtle">{t('sessions.requestCount', { n: fmtInt(m.events) })}</span>
                                   <span class="num">{fmtCompact(m.total_tokens)}</span>
                                   <b class="num">{m.unpriced ? '—' : fmtMoney(m.cost_usd)}</b>
+                                  {#if effortText(m)}<span class="subtle effort">{effortText(m)}</span>{/if}
                                 </span>
                               {/each}
                             </div>
@@ -639,6 +646,16 @@
   }
   .model .subtle {
     font-size: 12px;
+  }
+  /* several efforts take a line of their own in a narrow window instead of being cut off */
+  .model:has(.effort) {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .model > .effort {
+    flex: 0 1 auto;
+    min-width: 0;
+    white-space: normal;
   }
   .meta {
     display: flex;

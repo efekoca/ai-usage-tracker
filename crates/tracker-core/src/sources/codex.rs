@@ -13,6 +13,8 @@
 //! * `thread_settings_applied.thread_settings.service_tier` comes before each turn's requests:
 //!   `priority` is the tier Codex's model list names Fast, priced as `fast`; `default` is
 //!   Standard. Logs without it have no tier and are priced at Standard.
+//! * `turn_context.effort` is the turn's reasoning effort; `thread_settings.reasoning_effort` says
+//!   the same where a log has no `turn_context` yet.
 //! * `token_count`: `info.last_token_usage` (this request) and `info.total_token_usage`
 //!   (cumulative). `input_tokens` includes cached input, `output_tokens` includes reasoning.
 //! * De-dup keys come from content, so copied history, rewritten and moved files all map to the
@@ -31,7 +33,7 @@
 //!   started. It is never updated: a resumed thread or a desktop account switch goes on under
 //!   another account, so it only vouches for the first requests (see `State::vouch_for`).
 
-use super::{f64_at, i64_at, str_at, u64_at, JsonlReader, ParseOutput};
+use super::{effort_name, f64_at, i64_at, str_at, u64_at, JsonlReader, ParseOutput};
 use crate::accounts::{MAIN_LIMIT, SAME_WINDOW_S};
 use crate::model::{account_digest, parse_ts_ms, window_name, Accuracy, LimitSnapshot, LimitStop, Provider, Tokens, Tool, ToolCall, Turn, UsageEvent, MAX_EPOCH_SECS};
 use serde::{Deserialize, Serialize};
@@ -85,6 +87,8 @@ struct State {
     carried: bool,
     /// The service tier of the last `thread_settings_applied`.
     tier: Option<String>,
+    /// The reasoning effort of the last `turn_context`.
+    effort: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -256,6 +260,7 @@ pub fn parse_file(path: &Path, offset: u64, state: &Value) -> std::io::Result<Pa
                 if let Some(m) = str_at(p, "model") {
                     st.model = Some(m.to_owned());
                 }
+                st.effort = effort_name(str_at(p, "effort"));
                 if let Some(c) = str_at(p, "cwd") {
                     let id = st.owner_id(path);
                     st.threads.entry(id).or_default().cwd = Some(c.to_owned());
@@ -306,6 +311,9 @@ pub fn parse_file(path: &Path, offset: u64, state: &Value) -> std::io::Result<Pa
                     && let Some(m) = settings.and_then(|s| str_at(s, "model"))
                 {
                     st.model = Some(m.to_owned());
+                }
+                if st.effort.is_none() {
+                    st.effort = settings.and_then(|s| effort_name(str_at(s, "reasoning_effort")));
                 }
                 st.tier = settings.and_then(|s| str_at(s, "service_tier")).filter(|t| !t.is_empty()).map(str::to_owned);
             }
@@ -502,6 +510,7 @@ fn event(who: &Who, st: &State, key: String, ts_ms: i64, last: &Value) -> UsageE
         limit_reset: None,
         creator: None,
         turn: st.turn.clone(),
+        effort: st.effort.clone(),
     }
 }
 

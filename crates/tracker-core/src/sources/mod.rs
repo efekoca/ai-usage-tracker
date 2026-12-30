@@ -316,6 +316,14 @@ pub(crate) fn u64_at(v: &Value, key: &str) -> u64 {
     }
 }
 
+/// Longer than any level's name; a value past it comes from a damaged line.
+pub(crate) const MAX_EFFORT_LEN: usize = 32;
+
+/// A reasoning effort as the tool names it, in lower case.
+pub(crate) fn effort_name(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim).filter(|s| !s.is_empty() && s.len() <= MAX_EFFORT_LEN).map(str::to_ascii_lowercase)
+}
+
 pub(crate) fn str_at<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
